@@ -1,0 +1,83 @@
+/*
+ * Проза: всё, что приходит из MDX (абзацы, заголовки, списки, inline-код).
+ * Правила живут внутри @scope (.prose), поэтому не затрагивают оболочку сайта и компоненты.
+ * Вложенные компоненты (.code, .note, .toggle...) исключены из области через "to":
+ * внутри них свои стили, и прозе до них дела нет.
+ */
+@layer base {
+  @scope (.prose) to (.code, .note, .toggles, .flow, .cols, .summary, .glossary, .figure, .table, .tabs) {
+    :scope {
+      display: flow-root;
+    }
+
+    :scope > * + * {
+      margin-block-start: var(--space-4);
+    }
+
+    h2 {
+      font-size: var(--text-2xl);
+      line-height: var(--leading-tight);
+      font-weight: var(--weight-semibold);
+      margin-block-start: var(--space-7);
+      letter-spacing: -0.01em;
+    }
+
+    h3 {
+      font-size: var(--text-xl);
+      line-height: var(--leading-snug);
+      font-weight: var(--weight-semibold);
+      margin-block-start: var(--space-6);
+    }
+
+    h4 {
+      font-size: var(--text-l);
+      font-weight: var(--weight-semibold);
+      margin-block-start: var(--space-5);
+    }
+
+    :is(h2, h3, h4) {
+      scroll-margin-block-start: calc(var(--header-h) + 1rem);
+    }
+
+    p,
+    ul,
+    ol,
+    blockquote {
+      max-inline-size: var(--prose-max);
+    }
+
+    ul,
+    ol {
+      padding-inline-start: 1.4em;
+
+      & li + li {
+        margin-block-start: var(--space-1);
+      }
+    }
+
+    blockquote {
+      padding-inline-start: var(--space-4);
+      border-inline-start: 3px solid var(--border-strong);
+      color: var(--text-muted);
+    }
+
+    hr {
+      border: 0;
+      border-block-start: 1px solid var(--border);
+      margin-block: var(--space-6);
+    }
+
+    :not(pre) > code {
+      font-size: 0.88em;
+      padding: 0.12em 0.4em;
+      background: var(--code-inline-bg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-s);
+      overflow-wrap: break-word;
+    }
+
+    strong {
+      font-weight: var(--weight-semibold);
+    }
+  }
+}

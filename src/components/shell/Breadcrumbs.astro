@@ -1,0 +1,20 @@
+---
+import { trail, type NoteNode } from '../../lib/notes'
+import { noteUrl } from '../../lib/url'
+
+interface Props {
+  node?: NoteNode
+}
+const { node } = Astro.props
+const items = node ? trail(node) : []
+---
+
+{
+  items.length > 0 && (
+    <ol class="crumbs">
+      {items.map((item, i) => (
+        <li>{i === items.length - 1 ? item.title : <a href={noteUrl(item.locale, item.slug)}>{item.title}</a>}</li>
+      ))}
+    </ol>
+  )
+}

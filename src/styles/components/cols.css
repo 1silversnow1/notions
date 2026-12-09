@@ -1,0 +1,29 @@
+/*
+ * Колонки: два блока кода рядом («шаблон и пример», «было и стало»).
+ * Раскладка зависит от ширины самого контейнера (container query), а не экрана:
+ * на узкой колонке блоки встают друг под друга.
+ */
+@layer components {
+  .cols {
+    container: cols / inline-size;
+  }
+
+  @scope (.cols) {
+    :scope {
+      display: block;
+    }
+
+    .cols__grid {
+      --n: 2;
+      display: grid;
+      gap: var(--space-4);
+      grid-template-columns: minmax(0, 1fr);
+
+      @container cols (min-width: 62rem) {
+        grid-template-columns: repeat(var(--n), minmax(0, 1fr));
+      }
+    }
+
+    .cols__grid[data-cols='3'] { --n: 3; }
+  }
+}

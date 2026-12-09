@@ -1,0 +1,22 @@
+---
+/**
+ * Группа свёрнутых блоков. Внутри <Toggle title="..." sub="короткий ответ">.
+ * kind="myth" красит маркер как у заблуждений.
+ */
+import { localeFromPath } from '../../lib/url'
+import { defaultLocale } from '../../i18n/config'
+import { t } from '../../i18n/ui'
+
+interface Props {
+  kind?: 'case' | 'myth'
+}
+const { kind = 'case' } = Astro.props
+const locale = localeFromPath(Astro.url.pathname, defaultLocale)
+---
+
+<div class="toggles" data-kind={kind}>
+  <button type="button" class="toggles__all" data-toggles-all data-expand={t(locale, 'toggles.expand')} data-collapse={t(locale, 'toggles.collapse')}>
+    {t(locale, 'toggles.expand')}
+  </button>
+  <slot />
+</div>

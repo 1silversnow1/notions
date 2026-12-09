@@ -1,0 +1,62 @@
+---
+/**
+ * Блок кода с подсветкой Shiki. В MDX пишется обычным fenced block:
+ *
+ *   ```ts title="app/store.ts" role="a" mark="3,5-7" cap="Подпись над блоком"
+ *
+ * role: a..f цвет слоя (см. легенду страницы), mark: подсвеченные строки.
+ * Строку можно подсветить и комментарием в коде: // [!code highlight]
+ */
+import { Code as Shiki } from 'astro:components'
+import { transformerNotationHighlight } from '@shikijs/transformers'
+import type { ShikiTransformer } from 'shiki'
+import { localeFromPath } from '../../lib/url'
+import { defaultLocale } from '../../i18n/config'
+import { t } from '../../i18n/ui'
+
+interface Props {
+  code: string
+  lang?: string
+  title?: string
+  role?: 'a' | 'b' | 'c' | 'd' | 'e' | 'f'
+  mark?: string
+  cap?: string
+}
+
+const { code, lang = 'text', title, role, mark, cap } = Astro.props
+const locale = localeFromPath(Astro.url.pathname, defaultLocale)
+
+// "3,5-7" -> {3,5,6,7}
+const marked = new Set<number>()
+for (const part of (mark ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+  const [from, to = from] = part.split('-').map(Number)
+  for (let n = from; n <= to; n++) marked.add(n)
+}
+
+const markLines: ShikiTransformer = {
+  name: 'mark-lines',
+  line(node, line) {
+    if (marked.has(line)) this.addClassToHast(node, 'is-marked')
+  },
+}
+const transformers = [markLines, transformerNotationHighlight()]
+---
+
+<div class="code-wrap">
+  {cap && <span class="code__cap">{cap}</span>}
+  <figure class="code" data-role={role}>
+    <figcaption class="code__bar">
+      {title && <span class="code__title">{title}</span>}
+      <button class="code__copy" type="button" data-copy data-label={t(locale, 'code.copy')} data-done={t(locale, 'code.copied')}>
+        {t(locale, 'code.copy')}
+      </button>
+    </figcaption>
+    <Shiki
+      code={code}
+      lang={lang as any}
+      themes={{ light: 'github-light', dark: 'github-dark' }}
+      defaultColor={false}
+      transformers={transformers}
+    />
+  </figure>
+</div>

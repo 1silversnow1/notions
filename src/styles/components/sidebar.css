@@ -1,0 +1,128 @@
+/*
+ * Боковая панель в духе Notion: группы верхнего уровня, внутри вложенные страницы.
+ * Ветка раскрывается через <details>, активная страница и её предки раскрыты и подсвечены.
+ */
+@layer components {
+  @scope (.sidebar) {
+    :scope {
+      display: flex;
+      flex-direction: column;
+      block-size: 100dvh;
+      position: sticky;
+      inset-block-start: 0;
+      background: var(--surface);
+      border-inline-end: 1px solid var(--border);
+    }
+
+    .sidebar__brand {
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      padding-inline: var(--space-4);
+      block-size: var(--header-h);
+      flex: none;
+      color: var(--text);
+      font-weight: var(--weight-bold);
+      font-size: var(--text-l);
+      text-decoration: none;
+      border-block-end: 1px solid var(--border);
+
+      &:hover { color: var(--text); }
+    }
+
+    .sidebar__scroll {
+      overflow-y: auto;
+      padding: var(--space-3) var(--space-2) var(--space-6);
+      flex: 1;
+      overscroll-behavior: contain;
+    }
+
+    .tree,
+    .tree__children {
+      list-style: none;
+      padding: 0;
+      display: grid;
+      gap: 1px;
+    }
+
+    .tree__children {
+      margin-inline-start: 0.85rem;
+      padding-inline-start: 0.35rem;
+      border-inline-start: 1px solid var(--border);
+    }
+
+    .tree__row {
+      display: flex;
+      align-items: center;
+      gap: var(--space-1);
+      border-radius: var(--radius-s);
+
+      &:hover { background: var(--surface-hover); }
+      &[data-active] { background: var(--accent-soft); }
+    }
+
+    .tree__toggle {
+      flex: none;
+      inline-size: 1.4rem;
+      block-size: 1.7rem;
+      display: grid;
+      place-items: center;
+      color: var(--text-faint);
+      border-radius: var(--radius-s);
+
+      &::before {
+        content: '';
+        inline-size: 0.35rem;
+        block-size: 0.35rem;
+        border-inline-end: 1.5px solid currentColor;
+        border-block-end: 1.5px solid currentColor;
+        rotate: -45deg;
+        transition: rotate var(--dur-fast);
+      }
+
+      &[aria-expanded='true']::before { rotate: 45deg; }
+      &:hover { color: var(--text); }
+    }
+
+    .tree__spacer { flex: none; inline-size: 1.4rem; }
+
+    .tree__link {
+      flex: 1;
+      min-inline-size: 0;
+      display: flex;
+      align-items: center;
+      gap: var(--space-2);
+      padding: 0.3rem var(--space-2) 0.3rem 0;
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: var(--text-s);
+
+      &:hover { color: var(--text); }
+    }
+
+    .tree__row[data-active] .tree__link {
+      color: var(--accent-strong);
+      font-weight: var(--weight-medium);
+    }
+
+    .tree__icon {
+      flex: none;
+      inline-size: 1.2rem;
+      text-align: center;
+    }
+
+    .tree__label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Группы верхнего уровня: заголовок с иконкой, чуть крупнее вложенных */
+    .tree[data-level='0'] > .tree__item > .tree__row .tree__link {
+      font-weight: var(--weight-medium);
+      color: var(--text);
+    }
+
+    .tree__item[data-collapsed] > .tree__children { display: none; }
+  }
+}

@@ -1,0 +1,38 @@
+/* Глоссарий: список терминов страницы. */
+@layer components {
+  @scope (.glossary) {
+    :scope {
+      display: grid;
+      grid-template-columns: minmax(9rem, max-content) minmax(0, 1fr);
+      gap: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-m);
+      overflow: clip;
+      background: var(--surface);
+    }
+
+    .glossary__term,
+    .glossary__def {
+      padding: var(--space-2) var(--space-4);
+      border-block-end: 1px solid var(--border);
+    }
+
+    .glossary__term {
+      font-family: var(--font-mono);
+      font-size: var(--text-s);
+      font-weight: var(--weight-medium);
+      background: var(--surface-2);
+    }
+
+    .glossary__def {
+      color: var(--text-muted);
+    }
+
+    :scope > :nth-last-child(-n + 2) { border-block-end: 0; }
+
+    @media (max-width: 40rem) {
+      :scope { grid-template-columns: minmax(0, 1fr); }
+      .glossary__def { border-block-end: 1px solid var(--border); }
+    }
+  }
+}

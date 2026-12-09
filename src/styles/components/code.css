@@ -1,0 +1,106 @@
+/*
+ * Блок кода: рамка, заголовок с именем файла, цветная полоса роли, кнопка копирования.
+ * Раскраску токенов даёт Shiki через переменные --shiki-light и --shiki-dark.
+ */
+@layer components {
+  @scope (.code-wrap) {
+    :scope {
+      min-inline-size: 0;
+    }
+
+    .code__cap {
+      display: block;
+      margin-block-end: var(--space-2);
+      font-size: var(--text-s);
+      font-weight: var(--weight-medium);
+      color: var(--text-muted);
+    }
+
+    .code {
+      --stripe: var(--border-strong);
+      position: relative;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-inline-start: 4px solid var(--stripe);
+      border-radius: var(--radius-m);
+      overflow: hidden;
+
+      &[data-role='a'] { --stripe: var(--role-a); }
+      &[data-role='b'] { --stripe: var(--role-b); }
+      &[data-role='c'] { --stripe: var(--role-c); }
+      &[data-role='d'] { --stripe: var(--role-d); }
+      &[data-role='e'] { --stripe: var(--role-e); }
+      &[data-role='f'] { --stripe: var(--role-f); }
+    }
+
+    .code__bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-3);
+      padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+      border-block-end: 1px solid var(--border);
+      background: var(--surface-2);
+      min-block-size: 2.1rem;
+    }
+
+    .code__title {
+      font-family: var(--font-mono);
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .code__copy {
+      margin-inline-start: auto;
+      padding: 0.15rem 0.55rem;
+      border-radius: var(--radius-s);
+      font-size: var(--text-xs);
+      color: var(--text-muted);
+      transition: background var(--dur-fast), color var(--dur-fast);
+
+      &:hover {
+        background: var(--surface-hover);
+        color: var(--text);
+      }
+
+      &[data-copied] {
+        color: var(--good);
+      }
+    }
+
+    /* Shiki: фон задаёт рамка, а цвет токена выбирается по теме */
+    .astro-code {
+      margin: 0;
+      padding: var(--space-3) 0;
+      background: transparent;
+      overflow-x: auto;
+      font-size: var(--text-s);
+      line-height: var(--leading-code);
+      tab-size: 2;
+
+      & code {
+        display: grid;
+        min-inline-size: max-content;
+        font-family: var(--font-mono);
+      }
+
+      & span {
+        color: light-dark(var(--shiki-light), var(--shiki-dark));
+      }
+
+      & .line {
+        padding-inline: var(--space-4);
+        min-block-size: 1.2em;
+      }
+
+      & .line.is-marked,
+      & .line.highlighted {
+        background: var(--code-mark);
+        box-shadow: inset 3px 0 0 var(--accent);
+      }
+    }
+  }
+}

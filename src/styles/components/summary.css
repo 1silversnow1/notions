@@ -1,0 +1,37 @@
+/* Итог: единственная выжимка, стоит в конце страницы. */
+@layer components {
+  @scope (.summary) {
+    :scope {
+      padding: var(--space-4) var(--space-5);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-l);
+      background: var(--surface);
+      box-shadow: var(--shadow-s);
+    }
+
+    .summary__title {
+      display: block;
+      font-size: var(--text-xs);
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-caps);
+      color: var(--text-muted);
+      margin-block-end: var(--space-2);
+    }
+
+    .summary__body > * + * { margin-block-start: var(--space-2); }
+
+    /* Подсветка фрагмента цветом роли: <span data-role="a"> */
+    [data-role] {
+      padding-inline: 0.2em;
+      border-radius: var(--radius-s);
+      background: var(--role-bg, transparent);
+    }
+
+    [data-role='a'] { --role-bg: var(--role-a-bg); }
+    [data-role='b'] { --role-bg: var(--role-b-bg); }
+    [data-role='c'] { --role-bg: var(--role-c-bg); }
+    [data-role='d'] { --role-bg: var(--role-d-bg); }
+    [data-role='e'] { --role-bg: var(--role-e-bg); }
+    [data-role='f'] { --role-bg: var(--role-f-bg); }
+  }
+}

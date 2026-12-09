@@ -1,0 +1,38 @@
+---
+import SidebarNode from './SidebarNode.astro'
+import type { NoteNode } from '../../lib/notes'
+import { noteUrl } from '../../lib/url'
+
+interface Props {
+  nodes: NoteNode[]
+  activeSlug: string
+  level?: number
+}
+const { nodes, activeSlug, level = 0 } = Astro.props
+
+/** Узел раскрыт, если это активная страница или её предок. */
+const onPath = (node: NoteNode) => activeSlug === node.slug || activeSlug.startsWith(`${node.slug}/`)
+---
+
+<ul class={level === 0 ? 'tree' : 'tree__children'} data-level={level}>
+  {nodes.map((node) => {
+    const open = onPath(node)
+    const hasChildren = node.children.length > 0
+    return (
+      <li class="tree__item" data-collapsed={hasChildren && !open ? '' : undefined}>
+        <div class="tree__row" data-active={activeSlug === node.slug ? '' : undefined}>
+          {hasChildren ? (
+            <button class="tree__toggle" type="button" aria-expanded={open ? 'true' : 'false'} aria-label={node.title} data-tree-toggle />
+          ) : (
+            <span class="tree__spacer" />
+          )}
+          <a class="tree__link" href={noteUrl(node.locale, node.slug)} aria-current={activeSlug === node.slug ? 'page' : undefined}>
+            <span class="tree__icon" aria-hidden="true">{node.icon ?? '📄'}</span>
+            <span class="tree__label">{node.title}</span>
+          </a>
+        </div>
+        {hasChildren && <SidebarNode nodes={node.children} activeSlug={activeSlug} level={level + 1} />}
+      </li>
+    )
+  })}
+</ul>

@@ -1,0 +1,27 @@
+/* Врезка: важное, предупреждение, ошибка, решение. */
+@layer components {
+  @scope (.note) {
+    :scope {
+      --tone: var(--accent);
+      padding: var(--space-3) var(--space-4);
+      border: 1px solid color-mix(in oklab, var(--tone) 35%, var(--border));
+      border-inline-start: 4px solid var(--tone);
+      border-radius: var(--radius-m);
+      background: color-mix(in oklab, var(--tone) 8%, var(--surface));
+      max-inline-size: var(--prose-max);
+
+      &[data-kind='warn'] { --tone: var(--warn); }
+      &[data-kind='bad'] { --tone: var(--bad); }
+      &[data-kind='good'] { --tone: var(--good); }
+    }
+
+    .note__title {
+      display: block;
+      font-weight: var(--weight-semibold);
+      margin-block-end: var(--space-1);
+    }
+
+    .note__body > :first-child { margin-block-start: 0; }
+    .note__body > * + * { margin-block-start: var(--space-2); }
+  }
+}

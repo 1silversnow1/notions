@@ -1,0 +1,62 @@
+/* Страница конспекта: колонка статьи и справа оглавление. */
+@layer layouts {
+  .page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-6);
+    padding-inline: var(--gutter);
+    padding-block: var(--space-6) var(--space-8);
+    max-inline-size: var(--content-max);
+    margin-inline: auto;
+  }
+
+  @media (min-width: 82rem) {
+    .page--with-toc {
+      grid-template-columns: minmax(0, 1fr) var(--toc-w);
+      align-items: start;
+    }
+  }
+
+  .article {
+    min-inline-size: 0;
+  }
+
+  .article__head {
+    display: grid;
+    gap: var(--space-3);
+    margin-block-end: var(--space-5);
+  }
+
+  .article__title {
+    font-size: var(--text-3xl);
+    line-height: var(--leading-tight);
+    letter-spacing: -0.02em;
+    font-weight: var(--weight-bold);
+  }
+
+  .article__description {
+    color: var(--text-muted);
+    font-size: var(--text-l);
+    max-inline-size: var(--prose-max);
+  }
+
+  .article__empty {
+    padding: var(--space-6);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-l);
+    color: var(--text-muted);
+    text-align: center;
+  }
+
+  .article__children {
+    margin-block-start: var(--space-7);
+  }
+
+  .article__children-title {
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-caps);
+    color: var(--text-muted);
+    margin-block-end: var(--space-3);
+  }
+}

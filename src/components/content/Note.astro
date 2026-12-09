@@ -1,0 +1,13 @@
+---
+/** Врезка. kind: info (по умолчанию), warn, bad, good. */
+interface Props {
+  kind?: 'info' | 'warn' | 'bad' | 'good'
+  title?: string
+}
+const { kind = 'info', title } = Astro.props
+---
+
+<aside class="note" data-kind={kind}>
+  {title && <strong class="note__title">{title}</strong>}
+  <div class="note__body"><slot /></div>
+</aside>

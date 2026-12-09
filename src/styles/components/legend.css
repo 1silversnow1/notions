@@ -1,0 +1,35 @@
+/* Легенда ролей под заголовком страницы: что значит каждый цвет блоков кода. */
+@layer components {
+  @scope (.legend) {
+    :scope {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-2) var(--space-5);
+      list-style: none;
+      padding: 0;
+      font-size: var(--text-s);
+      color: var(--text-muted);
+    }
+
+    .legend__item {
+      display: inline-flex;
+      align-items: center;
+      gap: var(--space-2);
+    }
+
+    .legend__swatch {
+      --c: var(--role-f);
+      inline-size: 0.8rem;
+      block-size: 0.8rem;
+      border-radius: 0.2rem;
+      border: 1.5px solid var(--c);
+      background: color-mix(in oklab, var(--c) 18%, transparent);
+
+      &[data-role='a'] { --c: var(--role-a); }
+      &[data-role='b'] { --c: var(--role-b); }
+      &[data-role='c'] { --c: var(--role-c); }
+      &[data-role='d'] { --c: var(--role-d); }
+      &[data-role='e'] { --c: var(--role-e); }
+    }
+  }
+}

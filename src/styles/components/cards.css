@@ -1,0 +1,47 @@
+/* Карточки страниц: группы на главной и вложенные страницы внизу страницы. */
+@layer components {
+  .cards {
+    container: cards / inline-size;
+  }
+
+  @scope (.cards) {
+    :scope {
+      display: block;
+    }
+
+    .cards__grid {
+      display: grid;
+      gap: var(--space-3);
+      grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+      list-style: none;
+      padding: 0;
+    }
+
+    .card {
+      display: grid;
+      gap: var(--space-1);
+      align-content: start;
+      block-size: 100%;
+      padding: var(--space-4);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-l);
+      background: var(--surface);
+      color: var(--text);
+      text-decoration: none;
+      transition: border-color var(--dur-fast), box-shadow var(--dur-fast), translate var(--dur-fast);
+
+      &:hover {
+        border-color: var(--border-strong);
+        box-shadow: var(--shadow-m);
+        color: var(--text);
+        translate: 0 -1px;
+      }
+    }
+
+    .card__icon { font-size: var(--text-xl); line-height: 1; }
+    .card__title { font-weight: var(--weight-semibold); }
+    .card__meta { font-size: var(--text-s); color: var(--text-muted); }
+    .card[data-stub] { border-style: dashed; }
+    .card[data-stub] .card__title { color: var(--text-muted); }
+  }
+}

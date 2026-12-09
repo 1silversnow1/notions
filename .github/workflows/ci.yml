@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Проверка, что в репозиторий не попало ничего из рабочего проекта.
+  # Личный список слов хранится в секрете LEAKCHECK_TERMS (слова через запятую):
+  # Settings → Secrets and variables → Actions → New repository secret.
+  leakcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Leak check
+        env:
+          LEAKCHECK_TERMS: ${{ secrets.LEAKCHECK_TERMS }}
+        run: node scripts/leakcheck.mjs --all
+
+  build:
+    runs-on: ubuntu-latest
+    needs: leakcheck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build

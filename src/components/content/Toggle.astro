@@ -1,0 +1,19 @@
+---
+/** Один свёрнутый блок. title это название случая, sub короткий ответ под ним. open раскрывает сразу. */
+interface Props {
+  title: string
+  sub?: string
+  open?: boolean
+}
+const { title, sub, open = false } = Astro.props
+---
+
+<details class="toggle" open={open}>
+  <summary class="toggle__summary">
+    <span>
+      {title}
+      {sub && <span class="toggle__sub">{sub}</span>}
+    </span>
+  </summary>
+  <div class="toggle__body"><slot /></div>
+</details>

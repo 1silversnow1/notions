@@ -1,0 +1,44 @@
+/*
+ * Точка входа стилей. Порядок слоёв задаёт приоритет: поздний слой побеждает ранний
+ * независимо от специфичности селекторов. Поэтому в компонентах не нужны !important
+ * и вложенные цепочки селекторов.
+ *
+ *   reset       сброс браузерных стилей
+ *   tokens      дизайн-токены (custom properties), без правил для элементов
+ *   base        стили элементов: html, body, ссылки, заголовки, проза
+ *   layouts     каркасы страниц: сетка оболочки, статья, главная
+ *   components  компоненты, каждый внутри @scope
+ *   utilities   редкие вспомогательные классы
+ */
+@layer reset, tokens, base, layouts, components, utilities;
+
+@import './tokens/color.css';
+@import './tokens/type.css';
+@import './tokens/space.css';
+@import './tokens/elevation.css';
+
+@import './base/reset.css';
+@import './base/base.css';
+@import './base/prose.css';
+
+@import './layouts/shell.css';
+@import './layouts/article.css';
+@import './layouts/home.css';
+
+@import './components/code.css';
+@import './components/note.css';
+@import './components/toggle.css';
+@import './components/tabs.css';
+@import './components/cols.css';
+@import './components/flow.css';
+@import './components/summary.css';
+@import './components/glossary.css';
+@import './components/table.css';
+@import './components/figure.css';
+@import './components/page-link.css';
+@import './components/legend.css';
+@import './components/sidebar.css';
+@import './components/header.css';
+@import './components/toc.css';
+@import './components/search.css';
+@import './components/cards.css';

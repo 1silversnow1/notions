@@ -1,0 +1,13 @@
+---
+/** Легенда ролей. Выводится автоматически из frontmatter страницы (legend), вручную обычно не нужна. */
+interface Props {
+  items: { role: 'a' | 'b' | 'c' | 'd' | 'e' | 'f'; label: string }[]
+}
+const { items } = Astro.props
+---
+
+<ul class="legend">
+  {items.map((item) => (
+    <li class="legend__item"><i class="legend__swatch" data-role={item.role}></i>{item.label}</li>
+  ))}
+</ul>

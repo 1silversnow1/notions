@@ -1,0 +1,72 @@
+---
+/**
+ * Путь по шагам. Лейны это стороны процесса, сценарии это последовательности шагов.
+ *
+ * <Flow
+ *   lanes={[{ id: 'c', label: 'Component', where: 'React', role: 'c' }, ...]}
+ *   scenarios={[{ id: 'x', label: 'Название', steps: [{ lane: 'c', t: 'click', h: 'Заголовок', p: 'Текст с <code>HTML</code>' }] }]}
+ * />
+ */
+import { localeFromPath } from '../../lib/url'
+import { defaultLocale } from '../../i18n/config'
+import { t } from '../../i18n/ui'
+
+type Role = 'a' | 'b' | 'c' | 'd' | 'e' | 'f'
+interface Lane { id: string; label: string; where?: string; role?: Role }
+interface Step { lane: string; t: string; h: string; p: string }
+interface Scenario { id: string; label: string; steps: Step[] }
+interface Props { lanes: Lane[]; scenarios: Scenario[] }
+
+const { lanes, scenarios } = Astro.props
+const locale = localeFromPath(Astro.url.pathname, defaultLocale)
+const laneIndex = (id: string) => lanes.findIndex((l) => l.id === id)
+const laneOf = (id: string) => lanes.find((l) => l.id === id)
+---
+
+<div class="flow" data-flow>
+  <div class="flow__tabs" role="tablist">
+    {scenarios.map((s, i) => (
+      <button class="flow__tab" type="button" role="tab" data-scenario={s.id} aria-selected={i === 0 ? 'true' : 'false'}>{s.label}</button>
+    ))}
+  </div>
+
+  {scenarios.map((s, i) => (
+    <div class="flow__scenario" data-scenario={s.id} hidden={i !== 0}>
+      <div class="flow__stage" style={`--lanes:${lanes.length};--steps:${s.steps.length}`}>
+        {lanes.map((l, row) => (
+          <div class="flow__lane" data-role={l.role} style={`grid-row:${row + 1}`}>
+            <span class="flow__lane-label">{l.label}</span>
+            {l.where && <span class="flow__lane-where">{l.where}</span>}
+          </div>
+        ))}
+        <svg class="flow__lines" aria-hidden="true"></svg>
+        {s.steps.map((step, col) => (
+          <button
+            class="flow__node"
+            type="button"
+            data-step={col}
+            data-role={laneOf(step.lane)?.role}
+            style={`grid-row:${laneIndex(step.lane) + 1};grid-column:${col + 1}`}
+          >{step.t}</button>
+        ))}
+      </div>
+
+      <div class="flow__panel">
+        {s.steps.map((step, col) => (
+          <div class="flow__step" data-step={col} hidden={col !== 0}>
+            <div class="flow__meta">{t(locale, 'flow.step')} {col + 1} {t(locale, 'flow.of')} {s.steps.length} · {laneOf(step.lane)?.where ?? laneOf(step.lane)?.label}</div>
+            <h4 class="flow__heading">{step.h}</h4>
+            <p class="flow__text" set:html={step.p} />
+          </div>
+        ))}
+        <div class="flow__nav">
+          <button class="flow__btn" type="button" data-prev>{t(locale, 'flow.prev')}</button>
+          <button class="flow__btn" type="button" data-next data-primary>{t(locale, 'flow.next')}</button>
+          <div class="flow__dots">
+            {s.steps.map((_, col) => <button class="flow__dot" type="button" data-step={col} aria-label={`${t(locale, 'flow.step')} ${col + 1}`}>{col + 1}</button>)}
+          </div>
+        </div>
+      </div>
+    </div>
+  ))}
+</div>

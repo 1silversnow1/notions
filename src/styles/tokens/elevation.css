@@ -1,0 +1,19 @@
+/* Тени и длительности анимаций. */
+@layer tokens {
+  :root {
+    --shadow-s: 0 1px 2px light-dark(oklch(0.2 0.02 260 / 0.06), oklch(0 0 0 / 0.35));
+    --shadow-m: 0 6px 20px light-dark(oklch(0.2 0.02 260 / 0.1), oklch(0 0 0 / 0.5));
+    --shadow-l: 0 18px 50px light-dark(oklch(0.2 0.02 260 / 0.18), oklch(0 0 0 / 0.65));
+
+    --dur-fast: 120ms;
+    --dur-base: 200ms;
+    --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --dur-fast: 0ms;
+      --dur-base: 0ms;
+    }
+  }
+}

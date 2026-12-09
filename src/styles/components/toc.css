@@ -1,0 +1,45 @@
+/* Оглавление справа: заголовки текущей страницы, активный подсвечивается при прокрутке. */
+@layer components {
+  @scope (.toc) {
+    :scope {
+      position: sticky;
+      inset-block-start: calc(var(--header-h) + var(--space-5));
+      max-block-size: calc(100dvh - var(--header-h) - var(--space-7));
+      overflow-y: auto;
+      font-size: var(--text-s);
+      display: none;
+
+      @media (min-width: 82rem) { display: block; }
+    }
+
+    .toc__title {
+      font-size: var(--text-xs);
+      text-transform: uppercase;
+      letter-spacing: var(--tracking-caps);
+      color: var(--text-muted);
+      margin-block-end: var(--space-2);
+    }
+
+    .toc__list {
+      list-style: none;
+      padding: 0;
+      border-inline-start: 1px solid var(--border);
+    }
+
+    .toc__link {
+      display: block;
+      padding: 0.2rem var(--space-3);
+      margin-inline-start: -1px;
+      border-inline-start: 2px solid transparent;
+      color: var(--text-muted);
+      text-decoration: none;
+
+      &:hover { color: var(--text); }
+      &[data-depth='3'] { padding-inline-start: var(--space-5); }
+      &[aria-current='true'] {
+        color: var(--accent-strong);
+        border-inline-start-color: var(--accent);
+      }
+    }
+  }
+}
