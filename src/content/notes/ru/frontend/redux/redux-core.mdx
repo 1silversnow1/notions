@@ -1,0 +1,673 @@
+---
+title: Redux Core
+icon: 🧱
+order: 10
+status: draft
+description: Публичный API ядра Redux и устройство store, reducers, enhancers и middleware изнутри.
+legend:
+  - role: a
+    label: Store и enhancers
+  - role: b
+    label: Reducers и состояние
+  - role: d
+    label: Actions, middleware, async
+---
+
+Здесь разобрано ядро библиотеки `redux`: что она экспортирует и как работает внутри. У каждой части есть упрощённая реализация, результаты в комментариях получены её запуском. Общая картина, принципы и организация состояния лежат на странице <PageLink to="frontend/redux" />, современный способ настройки через Redux Toolkit на странице <PageLink to="frontend/redux/redux-toolkit" />.
+
+## Публичный API
+
+```ts title="Публичный API ядра" role="a"
+// createStore(rootReducer, preloadedState?, enhancer?)
+// Создаёт store. Возвращает { getState, dispatch, subscribe }.
+// В новом коде используют configureStore из Redux Toolkit: createStore в Redux помечен устаревшим,
+// есть алиас legacy_createStore без предупреждения
+const store = createStore(rootReducer, preloadedState, enhancer)
+
+// combineReducers(reducers)
+// Фабрика root reducer. Принимает объект reducers и возвращает функцию (state, action).
+// Вызывает ВСЕ reducers на каждый action. Не маршрутизирует action только в нужный reducer
+const rootReducer = combineReducers({ todos: todosReducer, users: usersReducer })
+
+// applyMiddleware(...middlewares)
+// Store enhancer: оборачивает dispatch. Позволяет перехватывать actions ДО reducer.
+// Не меняет reducers, работает до них
+const enhancer = applyMiddleware(thunk, logger)
+
+// compose(...enhancers)
+// Склеивает несколько enhancers в один (createStore принимает только один)
+const composed = compose(applyMiddleware(thunk), devToolsEnhancer)
+
+// store.getState()      синхронно возвращает текущее состояние
+const state = store.getState()
+
+// store.dispatch(action)   единственный способ изменить состояние
+store.dispatch({ type: 'todo/added', payload: 'Learn Redux' })
+
+// store.subscribe(listener)   подписка на изменения. Возвращает функцию отписки
+const unsubscribe = store.subscribe(() => {
+  console.log(store.getState())
+})
+```
+
+## Store изнутри
+
+Store это замыкание с тремя вещами: текущим состоянием, списком подписчиков и reducer. Упрощённая реализация показывает всё, что делает `createStore`:
+
+```ts title="Упрощённый createStore" role="a"
+function createStore(reducer, preloadedState, enhancer) {
+  // Второй аргумент может быть enhancer, если preloadedState не нужен
+  if (typeof preloadedState === 'function' && enhancer === undefined) {
+    enhancer = preloadedState
+    preloadedState = undefined
+  }
+  // Enhancer получает createStore и возвращает свою версию createStore
+  if (enhancer) return enhancer(createStore)(reducer, preloadedState)
+
+  let state = preloadedState
+  let listeners = []
+
+  const getState = () => state
+
+  const subscribe = (listener) => {
+    listeners.push(listener)
+    return () => { listeners = listeners.filter((l) => l !== listener) } // отписка
+  }
+
+  const dispatch = (action) => {
+    state = reducer(state, action)        // 1. посчитать новое состояние
+    listeners.forEach((l) => l())         // 2. позвать всех подписчиков
+    return action                         // 3. вернуть тот же action
+  }
+
+  // Служебный action: каждый reducer возвращает свой initial state
+  dispatch({ type: '@@INIT' })
+  return { getState, dispatch, subscribe }
+}
+```
+
+Настоящий `createStore` дополнительно копирует список подписчиков на время dispatch и запрещает вызывать `dispatch` изнутри reducer.
+
+```ts role="a"
+const store = createStore(rootReducer)
+
+let calls = 0
+const unsubscribe = store.subscribe(() => { calls++ })
+
+store.dispatch({ type: 'todos/added', payload: 'a' })
+store.dispatch({ type: 'filter/set', payload: 'done' })
+unsubscribe()
+store.dispatch({ type: 'other' })      // подписчик уже отписан
+
+calls                // 2
+store.getState()     // { todos: ['a'], filter: 'done' }
+```
+
+## Дерево reducers
+
+Reducers образуют дерево. В листьях стоят leaf reducers: они принимают конкретный кусок состояния, смотрят на `action.type` и возвращают новое значение. Вся бизнес-логика живёт там. Domain reducer или root reducer это компоновщик: он режет состояние на куски, раздаёт их дочерним reducers и собирает новое состояние из результатов. Своей логики у него нет.
+
+`combineReducers` можно вызывать внутри другого `combineReducers`, поэтому дерево бывает многоуровневым. Один и тот же action проходит по всем веткам, и каждый reducer работает только со своим куском.
+
+```ts title="Упрощённый combineReducers" role="b"
+function combineReducers(reducers) {
+  return function rootReducer(state = {}, action) {
+    let changed = false
+    const next = {}
+
+    for (const key in reducers) {
+      const prev = state[key]                  // только свой кусок состояния
+      next[key] = reducers[key](prev, action)
+      changed = changed || next[key] !== prev
+    }
+
+    // Ни один кусок не поменялся: вернуть прежний объект.
+    // От этого зависит, перерисуются ли компоненты
+    return changed ? next : state
+  }
+}
+```
+
+```ts role="b"
+const todos  = (s = [], a) => (a.type === 'todos/added' ? [...s, a.payload] : s)
+const filter = (s = 'all', a) => (a.type === 'filter/set' ? a.payload : s)
+const root = combineReducers({ todos, filter })
+
+const s0 = root(undefined, { type: '@@INIT' })
+
+root(s0, { type: 'other' }) === s0             // true: чужой action, тот же объект
+const s1 = root(s0, { type: 'todos/added', payload: 'milk' })
+s1 !== s0                                       // true: корень новый
+s1.filter === s0.filter                         // true: нетронутый кусок остался той же ссылкой
+s1.todos === s0.todos                           // false: кусок todos заменён
+```
+
+### Ручная композиция и combineReducers
+
+Пример дерева: у `users` два вложенных куска, `posts` и `comments` простые.
+
+```ts title="Leaf и domain reducers" role="b"
+// Состояние:
+// { users: { list: [], meta: { loading: false, error: null } }, posts: [], comments: [] }
+
+// Leaf reducer
+function usersListReducer(state = [], action) {
+  switch (action.type) {
+    case 'ADD_USER':
+      return [...state, action.payload]
+    default:
+      return state
+  }
+}
+
+// Leaf reducer
+function usersMetaReducer(state = { loading: false, error: null }, action) {
+  switch (action.type) {
+    case 'USERS_LOADING':
+      return { ...state, loading: true }
+    case 'USERS_ERROR':
+      return { ...state, loading: false, error: action.error }
+    default:
+      return state
+  }
+}
+
+const postsReducer = (state = [], action) => state
+const commentsReducer = (state = [], action) => state
+```
+
+<Cols>
+
+```ts cap="Вручную" role="b"
+// Domain reducer
+function usersReducer(state = {}, action) {
+  return {
+    list: usersListReducer(state.list, action),
+    meta: usersMetaReducer(state.meta, action),
+  }
+}
+
+// Root reducer
+function rootReducer(state = {}, action) {
+  return {
+    users: usersReducer(state.users, action),
+    posts: postsReducer(state.posts, action),
+    comments: commentsReducer(state.comments, action),
+  }
+}
+```
+
+```ts cap="Через combineReducers" role="b"
+// Domain reducer
+const usersReducer = combineReducers({
+  list: usersListReducer,
+  meta: usersMetaReducer,
+})
+
+// Root reducer
+const rootReducer = combineReducers({
+  users: usersReducer,
+  posts: postsReducer,
+  comments: commentsReducer,
+})
+```
+
+</Cols>
+
+Ручной вариант при любом action создаёт новый корневой объект, даже если ничего не изменилось. `combineReducers` возвращает прежний объект, когда ни один кусок не поменялся.
+
+### Higher order reducer
+
+Обратная композиции идея: reducer оборачивается в другой reducer, который добавляет поведение вокруг вызова.
+
+```ts role="b"
+function doNothingWith(reducer) {
+  return function (state, action) {
+    return reducer(state, action) // здесь можно добавить логику до и после
+  }
+}
+```
+
+Пример такой обёртки с историей: `undoable` на странице <PageLink to="frontend/redux" />.
+
+## Preloaded state
+
+`createStore` принимает `preloadedState` вторым аргументом. Через него передают начальные данные: пришедшие в HTML от сервера или прочитанные из `localStorage`.
+
+<Note kind="warn" title="Только синхронно и только один раз">`preloadedState` применяется в момент `createStore`. Получить данные асинхронно и подставить их как `preloadedState` нельзя: store к тому времени уже создан. Асинхронные данные загружают dispatch-ем после создания.</Note>
+
+Redux находит в `preloadedState` ключи, которые совпадают с slices, и подставляет их вместо initial state этих reducers. Ключи, которых нет, остаются со своим initial state.
+
+```ts title="store.ts" role="a"
+import { createStore } from 'redux'
+import rootReducer from './reducer'
+import { TODOS_INITIAL_STATE } from './todosSlice'
+
+let preloadedState = undefined
+
+// 1. Синхронный preload из localStorage: только slice todos
+const persistedTodos = localStorage.getItem('todos')
+if (persistedTodos) {
+  preloadedState = {
+    // Redux заменит initial state slice todos этим значением
+    todos: { ...TODOS_INITIAL_STATE, ...JSON.parse(persistedTodos) },
+  }
+}
+
+const store = createStore(rootReducer, preloadedState)
+
+// 2. Асинхронные данные для другого slice: после создания store, обычными actions
+async function loadUser() {
+  store.dispatch({ type: 'user/loading' })
+  try {
+    const response = await fetch('/api/me')
+    const data = await response.json()
+    store.dispatch({ type: 'user/loaded', payload: { id: data.id, name: data.name } })
+  } catch {
+    store.dispatch({ type: 'user/error' })
+  }
+}
+
+loadUser()
+```
+
+```ts role="a"
+createStore(root, { todos: ['saved'], filter: 'done' }).getState()
+// { todos: ['saved'], filter: 'done' }
+
+createStore(root, { todos: ['saved'] }).getState()
+// { todos: ['saved'], filter: 'all' }: filter не передан и взял свой initial state
+```
+
+## Enhancers
+
+Enhancer это особая версия `createStore`: она оборачивает исходный store и может подменить его методы `dispatch`, `getState` и `subscribe`. Почти в любом приложении на Redux есть хотя бы один enhancer. `createStore` принимает только один, а несколько склеивает функция `compose`.
+
+```ts title="Упрощённый compose" role="a"
+// compose(f, g, h)(x) = f(g(h(x))): первый в списке оборачивает все остальные
+const compose = (...fns) =>
+  fns.length === 0 ? (a) => a : fns.reduce((a, b) => (...args) => a(b(...args)))
+```
+
+Два enhancers: один подменяет `dispatch`, другой `getState`.
+
+```ts title="enhancers.ts" role="a"
+const sayHiOnDispatch = (createStore) => (reducer, preloadedState) => {
+  const store = createStore(reducer, preloadedState)
+
+  function newDispatch(action) {
+    const result = store.dispatch(action)   // настоящий dispatch
+    console.log('Hi!')
+    return result
+  }
+  return { ...store, dispatch: newDispatch }
+}
+
+const includeMeaningOfLife = (createStore) => (reducer, preloadedState) => {
+  const store = createStore(reducer, preloadedState)
+
+  function newGetState() {
+    return { ...store.getState(), meaningOfLife: 42 }
+  }
+  return { ...store, getState: newGetState }
+}
+
+const composedEnhancers = compose(sayHiOnDispatch, includeMeaningOfLife)
+
+// Если preloadedState не нужен, enhancer передают вторым аргументом
+const store = createStore(rootReducer, composedEnhancers)
+
+store.dispatch({ type: 'x' })   // в консоли: Hi!
+store.getState()                // { todos: [], filter: 'all', meaningOfLife: 42 }
+```
+
+## Middleware
+
+Enhancers могут подменить любой метод store, но чаще нужно изменить только поведение `dispatch`. Для этого есть middleware: расширение между моментом dispatch и моментом, когда action доходит до reducer. Middleware применяют для логирования, отчётов об ошибках, работы с асинхронным API и маршрутизации.
+
+Идея похожа на middleware в Express и Koa, а задачи другие. Redux middleware построен на встроенном enhancer `applyMiddleware`.
+
+```ts role="a"
+import { createStore, applyMiddleware, compose } from 'redux'
+
+const middlewareEnhancer = applyMiddleware(middleware1, middleware2)
+// Если есть и другие enhancers, всё склеивается через compose
+const storeEnhancer = compose(enhancer1, enhancer2, middlewareEnhancer)
+
+const store = createStore(reducer, preloadedState, storeEnhancer)
+```
+
+Middleware образуют цепочку вокруг `dispatch`. Вызов `store.dispatch(action)` на самом деле вызывает первый middleware. Он смотрит на action, при необходимости запускает свою логику и передаёт action следующему. В отличие от reducer, middleware может иметь побочные эффекты: таймеры, запросы, асинхронную логику.
+
+```ts title="Упрощённый applyMiddleware" role="a"
+const applyMiddleware = (...middlewares) => (createStore) => (reducer, preloadedState) => {
+  const store = createStore(reducer, preloadedState)
+
+  // Во время сборки цепочки dispatch вызывать нельзя
+  let dispatch = () => { throw new Error('dispatch во время сборки цепочки') }
+
+  // storeAPI: то, что middleware получает на входе. dispatch идёт через ВСЮ цепочку с начала
+  const storeAPI = { getState: store.getState, dispatch: (action) => dispatch(action) }
+
+  const chain = middlewares.map((middleware) => middleware(storeAPI))  // (next) => (action) => ...
+  dispatch = compose(...chain)(store.dispatch)   // последний next это настоящий dispatch
+
+  return { ...store, dispatch }
+}
+```
+
+### Свой middleware
+
+Форма `storeAPI => next => action => {}`. Три вложенные функции это три момента жизни middleware, и выполняются они разное число раз.
+
+```ts title="Три функции middleware" role="d"
+function exampleMiddleware(storeAPI) {
+  // 1. OUTER: один раз при создании store, внутри applyMiddleware.
+  // Здесь можно сохранить storeAPI, создать кэш, таймер, подписку
+  return function wrapDispatch(next) {
+    // 2. MIDDLE: один раз при сборке цепочки, после outer.
+    // next это следующий middleware или настоящий store.dispatch, если этот последний
+    return function handleAction(action) {
+      // 3. INNER: на каждый dispatch, строго в порядке middleware.
+      // Здесь можно читать state и управлять потоком выполнения
+      return next(action)
+    }
+  }
+}
+
+// Счётчик вызовов в упрощённой реализации: три dispatch
+// outer 1 раз, middle 1 раз, inner 3 раза
+```
+
+Шесть типичных сценариев внутри `handleAction`. Каждый разобран отдельно:
+
+<Toggles>
+<Toggle title="Пропустить action дальше" sub="return next(action)">
+
+```ts role="d"
+// Цепочка продолжается: следующий middleware получит action, в конце вызовется reducer
+return next(action)
+```
+
+</Toggle>
+<Toggle title="Остановить action" sub="Не вызывать next">
+
+```ts role="d"
+if (action.type === 'BLOCKED') {
+  return // reducer не будет вызван, цепочка прервана
+}
+return next(action)
+
+// Проверка: dispatch({ type: 'BLOCKED' }) не вызвал ни одного reducer
+```
+
+</Toggle>
+<Toggle title="Изменить action" sub="Передать next новый объект">
+
+```ts role="d"
+const newAction = { ...action, meta: { tracked: true } }
+return next(newAction)
+```
+
+</Toggle>
+<Toggle title="Запустить новую цепочку" sub="storeAPI.dispatch">
+
+```ts role="d"
+storeAPI.dispatch({ type: 'SIDE_EFFECT' })
+// Текущая цепочка ставится на паузу, новый action проходит через ВСЕ middleware с начала.
+// После этого выполнение возвращается сюда
+return next(action)
+```
+
+</Toggle>
+<Toggle title="Асинхронная логика" sub="await next(action)">
+
+```ts role="d"
+return (async () => {
+  await next(action)                 // если дальше по цепочке вернули promise
+  const stateAfter = storeAPI.getState()
+})()
+```
+
+</Toggle>
+<Toggle title="Логика после reducer" sub="Код после next(action)">
+
+```ts role="d"
+// Код до next(action) выполняется до reducer, код после него после reducer
+console.log('before', storeAPI.getState())
+const result = next(action)
+console.log('after', storeAPI.getState())
+return result
+```
+
+</Toggle>
+</Toggles>
+
+Порядок вызовов двух middleware, `A` и `B`, при одном dispatch:
+
+```ts role="d"
+const mw = (name) => (storeAPI) => (next) => (action) => {
+  log.push(`${name} before ${action.type}`)
+  const result = next(action)
+  log.push(`${name} after ${action.type}`)
+  return result
+}
+createStore(root, applyMiddleware(mw('A'), mw('B'))).dispatch({ type: 'todos/added', payload: 'x' })
+
+// A before todos/added | B before todos/added | B after todos/added | A after todos/added
+// Вход идёт слева направо, возврат справа налево
+```
+
+### Что возвращает dispatch
+
+По умолчанию `store.dispatch(action)` возвращает переданный action. Middleware может подменить результат.
+
+```ts role="d"
+const alwaysReturnHelloMiddleware = (storeAPI) => (next) => (action) => {
+  const originalResult = next(action)
+  return 'Hello!'             // исходный результат отброшен
+}
+
+const store = createStore(rootReducer, applyMiddleware(alwaysReturnHelloMiddleware))
+store.dispatch({ type: 'some/action' })   // 'Hello!'
+```
+
+### Задержать или отменить action
+
+```ts cap="Вернуть promise" role="d"
+const delayedMessageMiddleware = (storeAPI) => (next) => (action) => {
+  if (action.type === 'todos/todoAdded') {
+    // Promise разрешится через секунду, и только тогда action дойдёт до reducer
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        console.log('Added a new todo: ', action.payload)
+        resolve(next(action))
+      }, 1000)
+    })
+  }
+  return next(action)
+}
+```
+
+```ts cap="Ничего не возвращать" role="d"
+const delayedActionMiddleware = (storeAPI) => (next) => (action) => {
+  if (action.type === 'todos/todoAdded') {
+    setTimeout(() => next(action), 1000)   // задержать на секунду
+    return                                  // dispatch сразу вернёт undefined
+  }
+  return next(action)
+}
+```
+
+## Асинхронная логика
+
+Middleware были задуманы как место для логики с побочными эффектами: запросов, изменения аргументов, случайных значений. Middleware добавляют лишний шаг в поток данных Redux. Они перехватывают любые значения, переданные в `dispatch`, имеют доступ к `dispatch` и `getState` и могут отправлять новые actions по ходу асинхронной логики.
+
+Первый вариант: middleware под одну задачу.
+
+```ts role="d"
+import { client } from '../api/client'
+
+const fetchTodosMiddleware = (storeAPI) => (next) => (action) => {
+  if (action.type === 'todos/fetchTodos') {
+    client.get('todos').then((todos) => {
+      storeAPI.dispatch({ type: 'todos/todosLoaded', payload: todos })
+    })
+  }
+  return next(action)
+}
+```
+
+Он делает одно дело. Хотелось бы писать любую асинхронную логику заранее, отдельно от middleware, и при этом иметь `dispatch` и `getState`. Для этого middleware принимает функцию вместо action-объекта: если «action» это функция, она вызывается сразу.
+
+```ts title="Упрощённый thunk middleware" role="d"
+const asyncFunctionMiddleware = (storeAPI) => (next) => (action) => {
+  // Если «action» на самом деле функция...
+  if (typeof action === 'function') {
+    // ...вызвать её и отдать dispatch и getState. Результат функции станет результатом dispatch
+    return action(storeAPI.dispatch, storeAPI.getState)
+  }
+  // Обычный action идёт дальше
+  return next(action)
+}
+```
+
+```ts role="d"
+const store = createStore(rootReducer, applyMiddleware(asyncFunctionMiddleware))
+
+// Функция с dispatch и getState в аргументах
+const fetchSomeData = (dispatch, getState) => {
+  client.get('todos').then((todos) => {
+    dispatch({ type: 'todos/todosLoaded', payload: todos })
+    // Состояние после dispatch
+    console.log('Number of todos after loading: ', getState().todos.length)
+  })
+}
+
+// В dispatch передаём саму функцию
+store.dispatch(fetchSomeData)
+```
+
+Готовая официальная версия этого middleware называется Redux Thunk. Thunk это кусок кода с отложенной работой: функция, которая сама ничего не делает, пока её явно не вызовут.
+
+```ts title="store.ts" role="a"
+import { createStore, applyMiddleware } from 'redux'
+import thunkMiddleware from 'redux-thunk'
+import rootReducer from './reducer'
+
+// Для DevTools enhancer оборачивает middleware: composeWithDevTools из @redux-devtools/extension
+const store = createStore(rootReducer, applyMiddleware(thunkMiddleware))
+export default store
+```
+
+Вызвать thunk можно из `useEffect` в `<App>` или `<TodoList>`, а можно прямо в `index.js` после импорта store:
+
+```ts title="index.js" role="d"
+import store from './store'
+import { fetchTodos } from './features/todos/todosSlice'
+
+store.dispatch(fetchTodos)
+```
+
+Thunk видит состояние до и после `dispatch` в одном месте:
+
+```ts title="todosSlice.js" role="d"
+export async function fetchTodos(dispatch, getState) {
+  const response = await client.get('/fakeApi/todos')
+
+  const stateBefore = getState()
+  console.log('Todos before dispatch: ', stateBefore.todos.length)
+
+  dispatch({ type: 'todos/todosLoaded', payload: response.todos })
+
+  const stateAfter = getState()
+  console.log('Todos after dispatch: ', stateAfter.todos.length)
+}
+```
+
+### Передать данные в thunk
+
+Внешняя синхронная функция получает аргументы и возвращает асинхронную thunk-функцию.
+
+```ts title="todosSlice.js" role="d"
+// Внешняя функция принимает text и создаёт thunk
+export function saveNewTodo(text) {
+  return async function saveNewTodoThunk(dispatch, getState) {
+    const initialTodo = { text }
+    const response = await client.post('/fakeApi/todos', { todo: initialTodo })
+    dispatch({ type: 'todos/todoAdded', payload: response.todo })
+  }
+}
+```
+
+```ts title="Header.js" role="c"
+const handleKeyDown = (e) => {
+  const trimmedText = text.trim()
+  if (e.key === 'Enter' && trimmedText) {
+    // Диспатчим саму thunk-функцию
+    dispatch(saveNewTodo(trimmedText))
+    setText('')
+  }
+}
+```
+
+Что возвращает `dispatch(thunk)`: promise, который разрешается результатом функции.
+
+```ts role="d"
+const store = createStore(root, applyMiddleware(thunk))
+
+const fetchTodos = async (dispatch, getState) => {
+  const before = getState().todos.length
+  await Promise.resolve()
+  dispatch({ type: 'todos/added', payload: 'loaded' })
+  return { before, after: getState().todos.length }
+}
+
+const promise = store.dispatch(fetchTodos)   // promise, потому что функция async
+await promise                                 // { before: 0, after: 1 }
+```
+
+## Итог
+
+<Summary title="Что делает каждая часть">
+<span data-role="a">Store держит состояние и вызывает reducer,</span> <span data-role="b">reducers считают новое состояние из старого и action,</span> <span data-role="a">enhancers подменяют методы store,</span> <span data-role="d">middleware стоит между dispatch и reducer, а thunk даёт передавать в dispatch функции.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="combineReducers отправляет action только в нужный reducer.">
+
+Он вызывает все reducers на каждый action. Каждый reducer работает со своим куском, а чужие actions пропускает, возвращая ту же ссылку.
+
+</Toggle>
+<Toggle title="dispatch всегда возвращает action.">
+
+Это значение по умолчанию. Middleware может вернуть что угодно: thunk middleware возвращает результат функции, и поэтому `dispatch(thunk)` даёт promise.
+
+</Toggle>
+<Toggle title="Middleware меняет reducers.">
+
+Middleware работает до reducers и reducers не затрагивает. Он видит action и решает, передать его, изменить, задержать или остановить.
+
+</Toggle>
+<Toggle title="Все три функции middleware вызываются на каждый dispatch.">
+
+На каждый dispatch выполняется только внутренняя функция. Внешняя и средняя выполняются по одному разу при создании store.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="enhancer">A function that takes <code>createStore</code> and returns a customized <code>createStore</code>. It can replace <code>dispatch</code>, <code>getState</code> and <code>subscribe</code>.</Term>
+<Term name="compose">A utility that joins several functions into one: <code>compose(f, g)(x)</code> is <code>f(g(x))</code>.</Term>
+<Term name="middleware">A function <code>storeAPI =&gt; next =&gt; action =&gt; result</code> that runs on every dispatch before the reducer.</Term>
+<Term name="applyMiddleware">The built-in enhancer that builds the middleware chain around <code>dispatch</code>.</Term>
+<Term name="thunk">A function dispatched instead of an action. Thunk middleware calls it with <code>dispatch</code> and <code>getState</code> and returns its result.</Term>
+<Term name="preloadedState">Initial state passed to <code>createStore</code>. It is applied once, synchronously.</Term>
+<Term name="leaf reducer">A reducer at the leaf of the reducer tree. It holds the real update logic for one piece of state.</Term>
+</Glossary>
+
+Версии: Redux 5.x, по состоянию на 09.12.2026.

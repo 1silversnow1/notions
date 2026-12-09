@@ -2,5 +2,627 @@
 title: Redux
 icon: 🗃️
 order: 20
-status: stub
+status: draft
+description: Идея Redux, поток данных, организация и нормализация состояния, паттерны.
+legend:
+  - role: a
+    label: Store и настройка
+  - role: b
+    label: Reducers и состояние
+  - role: c
+    label: React-компонент
+  - role: d
+    label: Actions, middleware, async
+  - role: e
+    label: Selectors
 ---
+
+## Из чего состоит Redux
+
+Redux хранит состояние приложения в одном объекте и меняет его только по событиям. Весь механизм состоит из шести частей. Ниже они собраны в одном маленьком счётчике.
+
+```ts title="counter.ts" role="d"
+// Action: обычный объект, который описывает, что произошло
+const incremented = { type: 'counter/increment' }
+
+// Action creator: функция, которая создаёт action
+const incrementBy = (amount: number) => ({ type: 'counter/incrementBy', payload: amount })
+```
+
+```ts title="counterReducer.ts" role="b"
+const initialState = { value: 0 }
+
+// Reducer: чистая функция (предыдущее состояние, action) => следующее состояние.
+// Не мутирует state, не делает запросов и не генерирует случайные значения
+function counterReducer(state = initialState, action) {
+  switch (action.type) {
+    case 'counter/increment':
+      return { value: state.value + 1 }
+    case 'counter/incrementBy':
+      return { value: state.value + action.payload }
+    default:
+      return state // чужой action: вернуть ту же ссылку
+  }
+}
+
+// Название «reducer» пришло из Array.reduce: состояние это накопитель,
+// а actions это элементы массива
+const actions = [{ type: 'counter/increment' }, { type: 'counter/increment' }, { type: 'counter/increment' }]
+actions.reduce(counterReducer, initialState) // { value: 3 }
+```
+
+```ts title="store.ts" role="a"
+import { configureStore } from '@reduxjs/toolkit'
+
+// Store держит состояние и вызывает reducer при каждом dispatch
+const store = configureStore({ reducer: counterReducer })
+
+store.getState() // { value: 0 }
+
+// Dispatch: единственный способ изменить состояние
+store.dispatch({ type: 'counter/increment' })
+store.getState() // { value: 1 }
+```
+
+```ts title="selectors.ts" role="e"
+// Selector: функция, которая достаёт нужный кусок из состояния.
+// Когда части приложения читают одни и те же данные, логика не дублируется
+const selectCounterValue = (state) => state.value
+
+selectCounterValue(store.getState()) // 1
+```
+
+<Note title="Откуда это">Идея пришла из Flux: архитектурного паттерна Facebook, где данные текут в одном направлении и никогда не меняются напрямую из представления. Redux можно считать и паттерном, и его реализацией. Он добавляет жёсткие правила: единственный store, чистые reducers и явные actions. Благодаря им каждое изменение состояния можно воспроизвести и проверить тестом.</Note>
+
+## Поток данных
+
+В приложении есть view (React). Он читает данные из store через selector и сообщает об изменениях через action. Store принимает actions и отдаёт их reducers. Reducer решает, каким станет состояние.
+
+<Flow
+  lanes={[
+    { id: 'view', label: 'View', where: 'React-компонент', role: 'c' },
+    { id: 'store', label: 'Store', where: 'dispatch и подписки', role: 'a' },
+    { id: 'root', label: 'Root reducer', where: 'собирает состояние', role: 'b' },
+    { id: 'slice', label: 'Slice reducers', where: 'логика одной части', role: 'b' },
+  ]}
+  scenarios={[
+    {
+      id: 'dispatch',
+      label: 'Один dispatch',
+      steps: [
+        { lane: 'view', t: 'dispatch', h: 'Приложение отправляет action', p: 'Например <code>dispatch(todoAdded(text))</code>. Action описывает, что произошло, и не знает, что изменится.' },
+        { lane: 'store', t: 'root(state, action)', h: 'Store вызывает root reducer', p: 'Передаёт ему текущее состояние и этот action.' },
+        { lane: 'root', t: 'делегирует', h: 'Root reducer раздаёт куски состояния', p: 'Каждому slice reducer достаётся только его кусок: <code>state.todos</code> уходит в <code>todosReducer</code>, <code>state.filters</code> в <code>filtersReducer</code>.' },
+        { lane: 'slice', t: 'новый кусок', h: 'Slice reducer считает своё состояние', p: 'По предыдущему куску и action. Если action чужой, возвращает ту же ссылку.' },
+        { lane: 'root', t: 'собирает', h: 'Root reducer собирает новое состояние', p: 'Если хотя бы один кусок поменялся, возвращает новый корневой объект, иначе прежний.' },
+        { lane: 'store', t: 'сохраняет', h: 'Store сохраняет результат', p: 'Новое состояние становится текущим.' },
+        { lane: 'view', t: 'уведомление', h: 'Подписчики узнают об изменении', p: 'Store вызывает все listeners. Компонент снова читает состояние через selector и перерисовывается, если результат изменился.' },
+      ],
+    },
+  ]}
+/>
+
+Как именно store, reducers и middleware устроены внутри, разобрано на странице <PageLink to="frontend/redux/redux-core" />.
+
+## Три принципа
+
+### Единый источник истины
+
+Всё глобальное состояние лежит в одном объекте внутри одного store. Каждый кусок данных существует в одном месте и не дублируется.
+
+```ts role="b"
+store.getState()
+// {
+//   todos:   { items: [...] },
+//   filters: { status: 'all' },
+//   user:    { name: 'Alice' }
+// }
+```
+
+### Состояние только для чтения
+
+Менять состояние можно только отправкой action.
+
+```ts cap="Так нельзя" role="f"
+// Прямая запись обходит reducer: store не узнает об изменении,
+// подписчики не вызовутся, компонент не перерисуется
+store.getState().todos.items.push(newTodo)
+```
+
+```ts cap="Так правильно" role="d"
+store.dispatch({ type: 'todos/todoAdded', payload: newTodo })
+```
+
+### Изменения делают чистые reducers
+
+Reducer получает предыдущее состояние и action и возвращает следующее состояние. Большой reducer делится на маленькие, общую логику выносят в переиспользуемые reducers. Это называется композицией reducers.
+
+## Когда Redux нужен
+
+Redux полезен, когда:
+
+- Состояния много, и оно нужно во многих местах приложения.
+- Логика его обновления сложная.
+- Кодовая база средняя или большая, и над ней работают несколько человек.
+
+Redux лучше не брать, если задача решается проще:
+
+| Задача | Чем решать |
+| --- | --- |
+| Передать props через пятнадцать уровней | React Context |
+| Сложное локальное состояние компонента | `useReducer`, это локальный Redux |
+| Запросить данные с backend и хранить их в кэше | Специальные системы: Apollo для GraphQL, TanStack Query и RTK Query для REST |
+
+Отдельно про кэш запросов: <PageLink to="frontend/client-cache" />.
+
+Нужное глобально хранится в Redux, нужное в одном месте остаётся в состоянии компонента.
+
+## Что обычно добавляют к Redux
+
+Это не обязательно, но почти любое приложение на Redux включает:
+
+- Action creators, которые создают action-объекты.
+- Middleware для побочных эффектов.
+- Thunk-функции с синхронной или асинхронной логикой и побочными эффектами.
+- Нормализованное состояние, чтобы находить элементы по ID.
+- Мемоизированные selectors из библиотеки Reselect.
+- Redux DevTools: история actions и изменений состояния.
+- Типы TypeScript для actions и состояния.
+
+С React Redux подключается к компонентам: <PageLink to="frontend/redux/react-redux" />. Современный способ всё это настроить без шаблонного кода: <PageLink to="frontend/redux/redux-toolkit" />.
+
+## Прослойка между событием и изменением
+
+Главный компромисс Redux: между тем, что произошло, и тем, как меняется состояние, появляется отдельный слой. Компонент не меняет данные сам, а сообщает о событии.
+
+<Cols>
+
+```ts cap="Напрямую: компонент знает, как менять данные" role="f"
+function AddButton({ text }) {
+  const [todos, setTodos] = useState([])
+  // Логика изменения живёт в компоненте
+  return <button onClick={() => setTodos([...todos, { text, done: false }])}>Add</button>
+}
+```
+
+```ts cap="Через Redux: компонент сообщает о факте" role="c"
+function AddButton({ text }) {
+  const dispatch = useDispatch()
+  // Что произошло: пользователь нажал кнопку. Как меняется состояние, решает reducer
+  return <button onClick={() => dispatch({ type: 'todos/todoAdded', payload: text })}>Add</button>
+}
+```
+
+</Cols>
+
+Action это событие: нажали кнопку, отправили форму, пришёл ответ сервера. Он не содержит логики и не знает, что обновится. Логика изменения собрана в reducers и не зависит от компонентов.
+
+Прослойка увеличивает объём кода, зато даёт разделение ответственности, предсказуемость и возможность проследить каждое изменение. Поэтому Redux хорош в сложных приложениях и избыточен там, где прямое управление состоянием проще.
+
+## Организация данных
+
+Структура Redux следует функциональным областям приложения (features), а не структуре интерфейса. Всё, что относится к одной области, лежит вместе. Код области обычно собран в одном slice-файле: reducer и связанные actions для её части состояния.
+
+```text title="Структура проекта"
+src/
+├── app/
+│   ├── store.ts
+│   └── rootReducer.ts
+├── features/
+│   ├── todos/
+│   │   ├── todosSlice.ts
+│   │   ├── todosSelectors.ts
+│   │   └── TodosPage.tsx
+│   ├── auth/
+│   │   ├── authSlice.ts
+│   │   └── authSelectors.ts
+│   └── cart/
+│       ├── cartSlice.ts
+│       └── cartSelectors.ts
+├── ui/
+│   ├── modal/modalSlice.ts
+│   └── theme/themeSlice.ts
+└── main.tsx
+```
+
+Action type начинается с имени области и описывает событие: `todos/todoAdded`. `todos` это область, `todoAdded` это то, что произошло.
+
+Ключ состояния называется по области, а не по месту в интерфейсе: `state.todos`, а не `state.leftPane.todoList.todos`. Задачи это самостоятельное понятие приложения, оно не принадлежит конкретной панели.
+
+Данные приложения делятся на три категории:
+
+- **Domain data**: сущности предметной области (пользователи, посты, заказы). Современные приложения хранят данные backend в API-кэше, и с точки зрения концепции API cache и domain data одно и то же.
+- **Application data**: данные самого приложения: текущая страница, параметры маршрута, аутентификация, корзина, тема, язык.
+- **UI data**: состояние форм, открытые модальные окна, выбранные элементы списка.
+
+```ts title="app/store.ts" role="a"
+import { configureStore } from '@reduxjs/toolkit'
+import todosReducer from '../features/todos/todosSlice'
+import authReducer from '../features/auth/authSlice'
+import cartReducer from '../features/cart/cartSlice'
+import modalReducer from '../ui/modal/modalSlice'
+import themeReducer from '../ui/theme/themeSlice'
+
+export const store = configureStore({
+  reducer: {
+    todos: todosReducer, // Domain data (или API cache)
+    auth: authReducer,   // Application data
+    cart: cartReducer,   // Application data
+    modal: modalReducer, // UI data
+    theme: themeReducer, // UI data
+  },
+})
+
+export type RootState = ReturnType<typeof store.getState>
+export type AppDispatch = typeof store.dispatch
+```
+
+## Нормализованное состояние
+
+Нормализация означает три вещи: у каждого куска данных одна копия, элементы хранятся так, что их можно найти по ID, а на другие элементы ссылаются по ID вместо копирования. Состояние плоское, вложенности reducers стоит избегать.
+
+<Cols>
+
+```ts cap="Вложенно: автор скопирован в каждый пост" role="f"
+{
+  posts: [
+    { id: 'p1', title: 'Hello', author: { id: 'u1', name: 'Alice' } },
+    { id: 'p2', title: 'Redux', author: { id: 'u1', name: 'Alice' } },
+  ]
+}
+// Alice переименовали: нужно найти и обновить автора в каждом посте.
+// Забыли один: один человек выглядит по-разному на двух экранах
+```
+
+```ts cap="Нормализованно: ссылки по ID" role="b" mark="11-12"
+{
+  users: {
+    byId: {
+      u1: { id: 'u1', name: 'Alice', email: 'alice@example.com' },
+      u2: { id: 'u2', name: 'Bob', email: 'bob@example.com' },
+    },
+    allIds: ['u1', 'u2'],
+  },
+  posts: {
+    byId: {
+      p1: { id: 'p1', title: 'Hello', authorId: 'u1' },
+      p2: { id: 'p2', title: 'Redux', authorId: 'u1' },
+    },
+    allIds: ['p1', 'p2'],
+  },
+  comments: {
+    byId: { c1: { id: 'c1', text: 'Nice post', postId: 'p1', authorId: 'u2' } },
+    allIds: ['c1'],
+  },
+}
+// Alice переименовали: одно место, users.byId.u1
+```
+
+</Cols>
+
+В store лежит сырая доменная модель в плоском виде: факты предметной области без форматирования и без привязки к UI. Store это источник истины, а не слой удобства.
+
+Компоненты не работают с формой store напрямую. Между ними стоят selectors: они берут сырые данные и собирают форму, нужную компоненту (склеивают связи, считают производные значения). Selectors выступают адаптерами между доменом и UI, а компонент получает готовый контракт данных.
+
+```ts title="selectors.ts" role="e"
+import { createSelector } from '@reduxjs/toolkit'
+
+const selectPosts = (state) => state.posts.byId
+const selectUsers = (state) => state.users.byId
+const selectPostIds = (state) => state.posts.allIds
+
+// Домен: посты и авторы лежат отдельно.
+// Контракт для компонента: список постов с именем автора внутри
+export const selectPostsWithAuthors = createSelector(
+  [selectPostIds, selectPosts, selectUsers],
+  (ids, posts, users) =>
+    ids.map((id) => ({ ...posts[id], authorName: users[posts[id].authorId].name })),
+)
+```
+
+Для готовых нормализованных коллекций с CRUD-методами и selectors в Redux Toolkit есть entity adapter: <PageLink to="frontend/redux/redux-toolkit" />.
+
+## Паттерны
+
+Каталог приёмов, которые встречаются в приложениях на Redux. Название подсказывает задачу, под ним короткий ответ.
+
+<Toggles>
+<Toggle title="Не писать action руками" sub="Action creator">
+
+```ts role="d"
+// Вместо
+store.dispatch({ type: 'todos/todoAdded', payload: data })
+// Пишем
+store.dispatch(todoAdded(data))
+```
+
+Тип action задан в одном месте, опечатку в строке не сделать.
+
+</Toggle>
+<Toggle title="Не перерисовывать компонент без причины" sub="shallowEqual или мемоизированный selector">
+
+```ts role="e"
+// Селектор возвращает новый массив на каждый вызов.
+// Вариант 1: сравнить результат поверхностно
+const selectTodoIds = (state) => state.entities.todos.map((todo) => todo.id)
+const todoIds = useSelector(selectTodoIds, shallowEqual)
+
+// Вариант 2: мемоизация. Результат пересчитывается только при смене входов
+const selectTodos = (state) => state.entities.todos
+const selectTodoIdsMemo = createSelector([selectTodos], (todos) => todos.map((todo) => todo.id))
+```
+
+Как `useSelector` принимает решение о перерисовке: <PageLink to="frontend/redux/react-redux" />.
+
+</Toggle>
+<Toggle title="Считать дорогие значения только при изменении данных" sub="Композиция мемоизированных selectors">
+
+Тяжёлое вычисление разбивают на шаги, и каждый шаг мемоизируют. Дешёвые selectors выполняются всегда, тяжёлые только когда изменились их входы.
+
+```ts title="selectors.ts" role="e"
+const selectShopItems = (state) => state.shop.items        // всегда
+const selectTaxPercent = (state) => state.shop.taxPercent  // всегда
+
+// Считается, только если ссылка на items изменилась
+const selectSubtotal = createSelector([selectShopItems], (items) =>
+  items.reduce((subtotal, item) => subtotal + item.value, 0),
+)
+
+// Считается, только если изменился subtotal или taxPercent
+const selectTax = createSelector([selectSubtotal, selectTaxPercent], (subtotal, taxPercent) =>
+  subtotal * (taxPercent / 100),
+)
+```
+
+Идея мемоизации в упрощённом виде, с проверкой на счётчике вычислений:
+
+```ts title="Упрощённый createSelector" role="e"
+function createSelector(inputs, resultFunc) {
+  let lastArgs, lastResult
+  return (state, ...rest) => {
+    const args = inputs.map((input) => input(state, ...rest))      // значения входов
+    if (lastArgs && args.every((a, i) => a === lastArgs[i])) return lastResult // те же ссылки: кэш
+    lastArgs = args
+    lastResult = resultFunc(...args)                               // иначе считаем заново
+    return lastResult
+  }
+}
+
+// computed считает, сколько раз сработали вычисления
+selectTax(shop)                              // 15, computed = 2 (subtotal и tax)
+selectTax(shop)                              // 15, computed = 2: те же входы, из кэша
+selectTax({ shop: { ...shop.shop, taxPercent: 20 } })
+// 30, computed = 3: пересчитался только tax, subtotal взят из кэша
+```
+
+</Toggle>
+<Toggle title="Различать состояние сети и состояние данных" sub="Два независимых набора статусов">
+
+Статус запроса и статус данных это разные вещи: запрос может быть в ошибке, а старые данные при этом ещё годятся.
+
+```ts role="b"
+// Состояние сети (запрос): idle, loading, paused, rejected
+// Состояние данных:        pending, fulfilled, failed
+
+interface EntityState<Entity> {
+  ids: EntityId[]
+  entities: Record<EntityId, Entity>
+
+  data: { status: 'pending' | 'fulfilled' | 'failed'; error: string | null }
+  request: {
+    status: 'idle' | 'loading' | 'paused' | 'rejected'
+    requestId: string | null
+    error: string | null
+  }
+  meta: { total: number; [key: string]: unknown }
+}
+```
+
+</Toggle>
+<Toggle title="Единая форма actions" sub="Flux Standard Actions">
+
+```ts role="d"
+type FSAAction<TPayload = unknown, TMeta = unknown> = {
+  type: string
+  payload?: TPayload
+  error?: boolean            // payload это ошибка
+  meta?: { requestId?: string; arg?: unknown } & TMeta
+}
+```
+
+</Toggle>
+<Toggle title="Дождаться результата async-логики в компоненте" sub="Thunk возвращает promise">
+
+`dispatch(action)` возвращает сам action. Middleware умеет подменить результат, и thunk middleware возвращает то, что вернула функция. Поэтому thunk может вернуть promise, а компонент дождётся его.
+
+```ts role="d"
+const fetchUser = (userId: string) => async (dispatch: Dispatch) => {
+  dispatch({ type: 'users/fetchStarted' })
+
+  const response = await fetch(`/api/users/${userId}`)
+  const user = await response.json()
+
+  dispatch({ type: 'users/fetchSuccess', payload: user })
+  return user // станет результатом dispatch
+}
+
+// Компонент
+const handleClick = async () => {
+  const user = await dispatch(fetchUser('123'))
+  console.log(user)
+}
+```
+
+Устройство thunk middleware: <PageLink to="frontend/redux/redux-core" />.
+
+</Toggle>
+<Toggle title="Настроить store отдельным модулем" sub="Фабрика store">
+
+```ts title="configureStore.ts" role="a"
+export default function configureStore(preloadedState) {
+  // Middleware и enhancers собраны в массивы отдельно от функций, которые их применяют
+  const middlewares = [loggerMiddleware, thunkMiddleware]
+  if (process.env.NODE_ENV === 'development') {
+    middlewares.push(secretMiddleware)
+  }
+  const middlewareEnhancer = applyMiddleware(...middlewares)
+
+  const enhancers = [middlewareEnhancer, monitorReducersEnhancer]
+  const composedEnhancers = compose(...enhancers)
+
+  return createStore(rootReducer, preloadedState, composedEnhancers)
+}
+```
+
+Один модуль отвечает за сборку store, а `index.js` только подключает его. В Redux Toolkit эту работу делает `configureStore`.
+
+</Toggle>
+<Toggle title="Изолировать часть интерфейса со своим store" sub="Sub-apps">
+
+```tsx title="SubApp.tsx" role="c"
+import { useState } from 'react'
+import { configureStore, createSlice } from '@reduxjs/toolkit'
+import { Provider, useDispatch, useSelector } from 'react-redux'
+
+const counterSlice = createSlice({
+  name: 'counter',
+  initialState: { value: 0 },
+  reducers: { increment: (state) => { state.value += 1 } },
+})
+const { increment } = counterSlice.actions
+const reducer = counterSlice.reducer
+
+const SubApp = () => {
+  // Свой store на экземпляр: три SubApp не знают друг о друге
+  const [store] = useState(() => configureStore({ reducer }))
+  return (
+    <Provider store={store}>
+      <Counter />
+    </Provider>
+  )
+}
+
+const Counter = () => {
+  const value = useSelector((state: ReturnType<typeof reducer>) => state.value)
+  const dispatch = useDispatch()
+  return (
+    <div>
+      <p>Counter: {value}</p>
+      <button onClick={() => dispatch(increment())}>Increment</button>
+    </div>
+  )
+}
+
+export default () => (
+  <div><SubApp /><SubApp /><SubApp /></div>
+)
+```
+
+</Toggle>
+<Toggle title="Сделать undo и redo" sub="Reducer-обёртка с историей">
+
+Обычный reducer оборачивается в reducer, который хранит прошлое, настоящее и будущее.
+
+```ts title="undoable.ts" role="b"
+function undoable(reducer) {
+  // Пустой action нужен, чтобы получить начальное состояние обёрнутого reducer
+  const initialState = { past: [], present: reducer(undefined, {}), future: [] }
+
+  return function (state = initialState, action) {
+    const { past, present, future } = state
+
+    switch (action.type) {
+      case 'UNDO': {
+        if (past.length === 0) return state
+        return { past: past.slice(0, -1), present: past.at(-1), future: [present, ...future] }
+      }
+      case 'REDO': {
+        if (future.length === 0) return state
+        return { past: [...past, present], present: future[0], future: future.slice(1) }
+      }
+      default: {
+        // Остальные actions обрабатывает обёрнутый reducer
+        const newPresent = reducer(present, action)
+        if (present === newPresent) return state
+        return { past: [...past, present], present: newPresent, future: [] }
+      }
+    }
+  }
+}
+
+// Проверка на счётчике: два increment, undo, redo
+// после двух increment и undo: { past: [0],    present: 1, future: [2] }
+// после redo:                  { past: [0, 1], present: 2, future: []  }
+```
+
+</Toggle>
+</Toggles>
+
+## Тест reducer
+
+Reducer это чистая функция, поэтому его тест не требует ни store, ни моков.
+
+```ts title="todosSlice.test.ts" role="b"
+import todosReducer from './todosSlice'
+
+test('Toggles a todo based on id', () => {
+  const initialState = [{ id: 0, text: 'Test text', completed: false }]
+
+  const action = { type: 'todos/todoToggled', payload: 0 }
+  const result = todosReducer(initialState, action)
+
+  expect(result[0].completed).toBe(true)
+})
+```
+
+## Итог
+
+<Summary title="Путь данных в Redux">
+<span data-role="c">Компонент сообщает о событии через action,</span> <span data-role="a">store отдаёт его root reducer,</span> <span data-role="b">slice reducers считают новые куски состояния,</span> <span data-role="a">store сохраняет результат и уведомляет подписчиков,</span> <span data-role="e">selectors достают данные в форме, нужной компоненту.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Redux нужен любому приложению с глобальным состоянием.">
+
+Он оправдан при большом объёме общего состояния и сложной логике обновления. Передача props решается Context, локальное сложное состояние решает `useReducer`, а кэш запросов лучше отдать Apollo или TanStack Query.
+
+</Toggle>
+<Toggle title="В reducer можно сделать запрос или взять случайное число.">
+
+Reducer должен быть чистой функцией: одинаковые аргументы дают одинаковый результат. Асинхронность и побочные эффекты живут в middleware и thunks.
+
+</Toggle>
+<Toggle title="Данные из store можно показывать в компоненте как есть.">
+
+В store лежит сырая нормализованная модель. Форму для экрана собирают selectors, и компонент получает готовый контракт.
+
+</Toggle>
+<Toggle title="Store можно создать, подождав асинхронных данных, и передать их как preloadedState.">
+
+`preloadedState` применяется один раз, синхронно, в момент создания store. Данные, которые приходят позже, загружаются dispatch-ем после создания. Подробно: <PageLink to="frontend/redux/redux-core" />.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Flux">An architecture pattern from Facebook built on one-way data flow: state changes only through actions and never directly from the view.</Term>
+<Term name="Redux">A state management library based on Flux with a single store, plain-object actions and pure reducers.</Term>
+<Term name="action">A plain object that describes an event, usually shaped as <code>{'{ type, payload }'}</code>.</Term>
+<Term name="action creator">A function that returns an action object.</Term>
+<Term name="reducer">A pure function <code>(state, action) =&gt; newState</code> that never mutates the old state.</Term>
+<Term name="slice reducer">A reducer that owns one part of the state tree. The root reducer passes it only its part.</Term>
+<Term name="store">The object that holds the state, calls the reducer on dispatch and notifies subscribers.</Term>
+<Term name="dispatch">The store method that sends an action through middleware to the reducer.</Term>
+<Term name="selector">A function <code>(state) =&gt; value</code> that reads a piece of the state.</Term>
+<Term name="memoized selector">A selector that returns the previous result while its input values are the same references.</Term>
+<Term name="middleware">A function between dispatch and the reducer that can inspect, change or stop an action.</Term>
+<Term name="thunk">A function that is dispatched instead of an action object. Middleware calls it with <code>dispatch</code> and <code>getState</code>.</Term>
+<Term name="normalized state">State stored flat, with one copy of every entity found by ID and references by ID between entities.</Term>
+<Term name="feature">A functional area of the app. Its reducer, actions and selectors live together in a slice file.</Term>
+</Glossary>
+
+Версии: Redux 5.x, Redux Toolkit 2.x, по состоянию на 09.12.2026.

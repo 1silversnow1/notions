@@ -2,5 +2,479 @@
 title: React Redux
 icon: 🔗
 order: 20
-status: stub
+status: draft
+description: Provider, хуки useSelector и useDispatch, перерисовка по результату selector, устаревший connect.
+legend:
+  - role: a
+    label: Store и подключение
+  - role: c
+    label: React-компонент
+  - role: e
+    label: Selectors
+  - role: d
+    label: Actions
 ---
+
+React Redux это официальная библиотека, которая связывает store с React-компонентами: кладёт store в контекст, подписывает компоненты на изменения и отдаёт им `dispatch`. Ядро Redux разобрано на странице <PageLink to="frontend/redux/redux-core" />, общая картина на странице <PageLink to="frontend/redux" />.
+
+## Базовая настройка
+
+`Provider` кладёт store в React Context: все компоненты внутри него могут читать состояние и отправлять actions.
+
+```tsx title="main.tsx" role="a"
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { Provider } from 'react-redux'
+import { store } from './app/store'
+import App from './App'
+
+const root = createRoot(document.getElementById('root')!)
+
+root.render(
+  <React.StrictMode>
+    <Provider store={store}>
+      <App />
+    </Provider>
+  </React.StrictMode>,
+)
+```
+
+Сам store собирается одним из двух способов. Старый ручной вариант (слева) и современный через Redux Toolkit (справа):
+
+<Cols>
+
+```ts cap="Вручную: createStore, thunk и DevTools" role="a"
+import { createStore, applyMiddleware, compose } from 'redux'
+import thunk from 'redux-thunk'
+import rootReducer from './reducers'
+
+// Подключение Redux DevTools: если расширение установлено, берём его compose
+const composeEnhancers =
+  window.__REDUX_DEVTOOLS_EXTENSION_COMPOSE__ || compose
+
+const store = createStore(
+  rootReducer,
+  composeEnhancers(applyMiddleware(thunk)),
+)
+```
+
+```ts cap="Современно: configureStore" role="a"
+import { configureStore } from '@reduxjs/toolkit'
+import rootReducer from './reducers'
+
+// thunk, проверки в dev-режиме и DevTools уже подключены
+export const store = configureStore({
+  reducer: rootReducer,
+})
+```
+
+</Cols>
+
+Что именно добавляет `configureStore`: <PageLink to="frontend/redux/redux-toolkit" />.
+
+## Hooks API
+
+Три хука покрывают основные задачи компонента: прочитать часть состояния, отправить action и (редко) получить сам store.
+
+```tsx title="Counter.tsx" role="c"
+import React from 'react'
+import { useSelector, useDispatch, useStore } from 'react-redux'
+
+// Простой selector: достаёт одно значение из состояния
+const selectCount = (state) => state.counter.value
+
+export default function CounterComponent() {
+  // Читает часть состояния. Компонент перерисуется, когда результат selector изменится
+  const count = useSelector(selectCount)
+
+  // Функция dispatch из store
+  const dispatch = useDispatch()
+
+  // Сам store: используется редко, например чтобы прочитать состояние в обработчике
+  const store = useStore()
+
+  const increment = () => dispatch({ type: 'counter/increment' })
+  const decrement = () => dispatch({ type: 'counter/decrement' })
+  const logState = () => console.log(store.getState())
+
+  return (
+    <div>
+      <div>Count: {count}</div>
+      <button onClick={increment}>+</button>
+      <button onClick={decrement}>–</button>
+      <button onClick={logState}>Log Store</button>
+    </div>
+  )
+}
+```
+
+## Как useSelector решает, перерисовывать ли компонент
+
+После каждого dispatch React Redux заново вызывает selector и сравнивает результат с прошлым. Если результат равен, компонент не перерисовывается. По умолчанию сравнение идёт через `===`. Упрощённо, без React, вся логика такая:
+
+```ts title="Упрощённая идея useSelector" role="e"
+// Подписаться на store, вызвать selector и сравнить результат с прошлым
+function select(store, selector, equalityFn = Object.is, onChange) {
+  let last = selector(store.getState())
+
+  return store.subscribe(() => {
+    const next = selector(store.getState())
+    if (!equalityFn(last, next)) {   // изменилось: запомнить и сообщить компоненту
+      last = next
+      onChange(next)                 // в хуке это запуск перерисовки
+    }
+  })
+}
+
+// Поверхностное сравнение: объекты равны, если равны значения их полей
+const shallowEqual = (a, b) => {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b) return false
+  const ka = Object.keys(a), kb = Object.keys(b)
+  return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && Object.is(a[k], b[k]))
+}
+```
+
+В самой библиотеке подписку и сравнение выполняет `useSyncExternalStore` с selector. Хук в виде набросока:
+
+```tsx title="Набросок хука" role="c"
+import { useSyncExternalStoreWithSelector } from 'use-sync-external-store/with-selector'
+
+function useSelector(selector, equalityFn = Object.is) {
+  const { store } = useContext(ReactReduxContext)   // store из Provider
+  // React подписывается на store.subscribe и вызывает selector;
+  // перерисовка идёт, только если equalityFn считает результат изменившимся
+  return useSyncExternalStoreWithSelector(
+    store.subscribe, store.getState, store.getState, selector, equalityFn,
+  )
+}
+```
+
+Проверка на примере. Selector собирает объект с двумя полями, и он каждый раз новый:
+
+```ts role="e"
+const pick = (state) => ({ name: state.user.name, age: state.user.age })
+
+select(store, pick, Object.is,   () => strictRenders++)
+select(store, pick, shallowEqual, () => shallowRenders++)
+
+store.dispatch({ type: 'other' }) // два action, которые не касаются user
+store.dispatch({ type: 'other' })
+// strictRenders: 2, shallowRenders: 0
+
+store.dispatch({ type: 'age' })   // изменился user.age
+// strictRenders: 3, shallowRenders: 1
+```
+
+Без поверхностного сравнения новый объект при `===` всегда «изменился», и компонент перерисовывался на каждый action, даже не связанный с его данными.
+
+## Объекты в selectors
+
+Лучше, когда selector возвращает примитив: число, строку, boolean. Сравнение по `===` предсказуемо, лишних перерисовок нет и оптимизации не нужны.
+
+Если по логике нужен объект, есть два разных способа его оптимизировать.
+
+**Первый способ.** Selector каждый раз возвращает новый объект. Сравнение указывается явно: `shallowEqual` или своя функция. Оно выполняется после вычисления selector, и перерисовка идёт, только если значения полей действительно изменились.
+
+```ts role="e"
+useSelector(
+  // Selector возвращает новый объект
+  (state) => ({ name: state.user.name, age: state.user.age }),
+  shallowEqual,
+)
+```
+
+**Второй способ.** Selector опирается на referential equality и возвращает ту же ссылку, пока входы не изменились. Для этого используется Reselect.
+
+```ts role="e"
+const selectUserInfo = createSelector(
+  // Входы: ссылка на объект
+  [(state) => state.user],
+  // Срабатывает только если входы изменились
+  (user) => ({ name: user.name, age: user.age }),
+)
+
+useSelector(selectUserInfo)
+```
+
+Три варианта рядом:
+
+<Cols n={3}>
+
+```ts cap="Своя функция сравнения" role="e"
+import { useSelector } from 'react-redux'
+
+const userInfo = useSelector(
+  (state) => ({
+    name: state.user.name,
+    age: state.user.age,
+  }),
+  (prev, next) =>
+    prev.name === next.name &&
+    prev.age === next.age,
+)
+```
+
+```ts cap="shallowEqual" role="e"
+import { useSelector, shallowEqual } from 'react-redux'
+
+const userInfo = useSelector(
+  (state) => ({
+    name: state.user.name,
+    age: state.user.age,
+  }),
+  shallowEqual,
+)
+```
+
+```ts cap="Мемоизированный selector" role="e"
+import { useSelector } from 'react-redux'
+import { createSelector } from 'reselect'
+
+const selectUser = (state) => state.user
+const selectTheme = (state) => state.settings.theme
+
+// Если входы вернули старые ссылки, callback не вызывается
+const selectUserInfo = createSelector(
+  [selectUser, selectTheme],
+  (user, theme) => ({ name: user.name, age: user.age, theme }),
+)
+
+const userInfo = useSelector(selectUserInfo)
+```
+
+</Cols>
+
+## Connect API
+
+`connect` это старый способ подключить компонент к store через функцию высшего порядка. В React Redux 9.3 `connect` помечен устаревшим, и новый код пишут на хуках. Знать его нужно, чтобы читать существующий код.
+
+`connect(mapStateToProps, mapDispatchToProps)(Component)` создаёт обёртку, которая подписывается на store и передаёт компоненту props.
+
+```tsx title="UserCard.tsx" role="c"
+import { connect } from 'react-redux'
+
+// Берёт данные из state. Вызывается при каждом изменении store
+const mapStateToProps = (state, ownProps) => ({
+  userName: state.users.byId[ownProps.userId].name,
+})
+
+// Функциональная форма: есть доступ к dispatch и ownProps
+const mapDispatchToProps = (dispatch, ownProps) => ({
+  increment: () => dispatch({ type: 'INCREMENT', userId: ownProps.userId }),
+  renameUser: (name) =>
+    dispatch({ type: 'RENAME_USER', payload: { id: ownProps.userId, name } }),
+})
+
+function UserCard({ userName, increment, renameUser }) {
+  return (
+    <div>
+      <div>{userName}</div>
+      <button onClick={increment}>+</button>
+      <button onClick={() => renameUser('Alice')}>Rename</button>
+    </div>
+  )
+}
+
+export default connect(mapStateToProps, mapDispatchToProps)(UserCard)
+```
+
+<Note title="Как mapStateToProps и mapDispatchToProps связаны со store">`mapStateToProps` вызывается при изменении store, чтобы получить актуальные props. Его результат сравнивается с прошлым через shallow equality, и если props не изменились, компонент не обновляется. `mapDispatchToProps` при каждом изменении store не вызывается: он выполняется один раз при инициализации `connect`, а если зависит от `ownProps`, повторно при смене этих props. Цепочка такая: изменение store, вызов `mapStateToProps`, сравнение результата, возможный re-render.</Note>
+
+### mapDispatchToProps
+
+Второй аргумент `connect` бывает в двух формах. Функциональная гибче, объектная проще.
+
+<Cols>
+
+```ts cap="Функциональная форма" role="d"
+// Доступ к dispatch и, при желании, к ownProps
+const mapDispatchToProps = (dispatch) => {
+  return {
+    increment: () => dispatch({ type: 'INCREMENT' }),
+    decrement: () => dispatch({ type: 'DECREMENT' }),
+    reset: () => dispatch({ type: 'RESET' }),
+    onClick: (event) => dispatch(trackClick(event)),
+  }
+}
+```
+
+```ts cap="Объектная форма" role="d"
+import { increment, decrement, reset } from './counterActions'
+
+// Действия-создатели передаются как есть,
+// connect сам оборачивает каждый в dispatch
+export default connect(mapState, { increment, decrement, reset })(Counter)
+```
+
+</Cols>
+
+Объектная форма это упрощённое использование `bindActionCreators`. Он оборачивает action creators в вызов `dispatch`. Упрощённая реализация:
+
+```ts title="Упрощённый bindActionCreators" role="d"
+function bindActionCreators(creators, dispatch) {
+  // Одна функция: вернуть её обёрнутую версию
+  if (typeof creators === 'function') return (...args) => dispatch(creators(...args))
+
+  // Объект функций: обернуть каждую
+  return Object.fromEntries(
+    Object.entries(creators).map(([key, creator]) => [key, (...args) => dispatch(creator(...args))]),
+  )
+}
+
+const bound = bindActionCreators(
+  { increment: () => ({ type: 'INCREMENT' }), add: (n) => ({ type: 'ADD', n }) },
+  dispatch,
+)
+bound.increment()   // dispatch({ type: 'INCREMENT' })
+bound.add(5)        // dispatch({ type: 'ADD', n: 5 })
+```
+
+```ts role="d"
+import { bindActionCreators } from 'redux'
+
+function mapDispatchToProps(dispatch) {
+  return bindActionCreators({ increment, decrement, reset }, dispatch)
+}
+
+// Компонент получает props.increment, props.decrement, props.reset
+connect(null, mapDispatchToProps)(Counter)
+```
+
+Когда вызывается `mapDispatchToProps`:
+
+<Cols>
+
+```ts cap="Один параметр: при монтировании" role="d"
+const mapDispatchToProps = (dispatch) => {
+  return {
+    toggleTodo: (todoId) => dispatch(toggleTodo(todoId)),
+  }
+}
+```
+
+```ts cap="Два параметра: и при смене props" role="d"
+// Функция объявлена с ownProps: вызывается при монтировании
+// и при каждом изменении props компонента
+const mapDispatchToProps = (dispatch, ownProps) => {
+  return {
+    toggleTodo: () => dispatch(toggleTodo(ownProps.todoId)),
+  }
+}
+```
+
+</Cols>
+
+Количество объявленных аргументов влияет на поведение и у `mapStateToProps`. С одним `(state)` функция запускается, когда изменился корневой объект состояния. С двумя `(state, ownProps)` она запускается и при изменении состояния, и при изменении props обёртки.
+
+### Рекомендации
+
+<Toggles>
+<Toggle title="Пусть mapStateToProps меняет форму данных" sub="Он должен делать больше, чем вернуть state.someSlice">
+
+Функция отвечает за то, чтобы привести данные store к виду, нужному компоненту: вернуть значение под нужным именем, собрать данные из разных частей состояния, преобразовать их.
+
+</Toggle>
+<Toggle title="Доставайте данные selector-функциями" sub="Инкапсуляция пути и мемоизация">
+
+Selectors инкапсулируют извлечение значений из конкретных мест дерева состояния. Мемоизированные selectors ещё и ускоряют приложение.
+
+</Toggle>
+<Toggle title="mapStateToProps должен быть быстрым" sub="Он запускается для всех подключённых компонентов на каждое изменение store">
+
+Медленная функция становится узким местом всего приложения. Преобразования данных (фильтр массива, замена массива ID объектами) дороги и по времени, и по перерисовкам. Тяжёлое должно выполняться, только когда изменились входные значения.
+
+</Toggle>
+<Toggle title="mapStateToProps чистая и синхронная" sub="Никаких запросов и async внутри">
+
+Как и reducer, она принимает только `state` и `ownProps`, ничего не мутирует и возвращает данные для props. Запросы за данными в ней не делают, и объявлять её `async` нельзя.
+
+</Toggle>
+<Toggle title="Возвращайте новую ссылку, только если нужно" sub="Иначе лишние перерисовки">
+
+React Redux сравнивает результаты `mapStateToProps` поверхностно. Легко случайно вернуть новый объект или массив на каждый вызов, и компонент будет перерисовываться при тех же данных. Новые ссылки создают `map`, `filter`, `concat`, `slice`, `Object.assign` и spread. Такие операции стоит выносить в мемоизированные selectors: если входы не менялись, результат остаётся той же ссылкой, и `connect` пропускает перерисовку.
+
+</Toggle>
+<Toggle title="Дорогие операции только при смене данных" sub="Три места для вычислений">
+
+Есть три варианта: посчитать преобразование в action creator или reducer и хранить результат в store, сделать его в `render()` компонента или выполнять в `mapStateToProps` через мемоизированный selector.
+
+</Toggle>
+<Toggle title="mapStateToProps не запустится, если state тот же" sub="Сравнение корня по ссылке">
+
+Обёртка `connect` на каждый action вызывает `store.getState()` и проверяет `lastState === currentState`. Если ссылки равны, она считает, что остальное состояние тоже не менялось, и `mapStateToProps` не запускает. `combineReducers` старается вернуть прежний объект, если ни один slice не изменился. Поэтому мутация состояния в reducer может оставить корень прежним, и интерфейс не обновится.
+
+</Toggle>
+</Toggles>
+
+Идея `connect` в упрощённом виде:
+
+```tsx title="Упрощённый connect" role="c"
+function connect(mapStateToProps, mapDispatchToProps) {
+  return (Component) => function Connected(ownProps) {
+    const { store } = useContext(ReactReduxContext)
+
+    // Связанные action creators: пересчитываются только если меняются ownProps
+    const dispatchProps = useMemo(
+      () => bindActionCreators(mapDispatchToProps, store.dispatch),
+      [store, ownProps],
+    )
+
+    // Подписка на store, результат mapStateToProps сравнивается поверхностно
+    const stateProps = useSyncExternalStoreWithSelector(
+      store.subscribe, store.getState, store.getState,
+      (state) => mapStateToProps(state, ownProps),
+      shallowEqual,
+    )
+
+    return <Component {...ownProps} {...stateProps} {...dispatchProps} />
+  }
+}
+```
+
+## Итог
+
+<Summary title="Как компонент получает данные">
+<span data-role="a">Provider кладёт store в контекст,</span> <span data-role="e">selector достаёт значение из состояния,</span> <span data-role="c">компонент перерисовывается, только если результат selector изменился по выбранному сравнению,</span> <span data-role="d">а dispatch отправляет actions обратно в store.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="useSelector перерисовывает компонент на каждый dispatch.">
+
+Он вызывает selector после каждого dispatch, но перерисовывает компонент, только если результат изменился по `===` или по переданной функции сравнения.
+
+</Toggle>
+<Toggle title="Selector, который возвращает объект, безопасен.">
+
+Если объект новый на каждый вызов, `===` всегда видит изменение, и компонент перерисовывается на любой action. Нужен `shallowEqual` или мемоизированный selector.
+
+</Toggle>
+<Toggle title="mapDispatchToProps выполняется на каждое изменение store.">
+
+Он выполняется один раз при инициализации `connect` и повторно только при изменении `ownProps`, если функция их объявляет.
+
+</Toggle>
+<Toggle title="Мутация в reducer безопасна, state ведь обновится.">
+
+Если reducer мутирует state и возвращает ту же ссылку, `combineReducers` и `connect` считают, что ничего не менялось, и интерфейс не обновляется.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Provider">A component that puts the store into React Context for all components inside it.</Term>
+<Term name="useSelector">A hook that reads a value from the store state and re-renders the component when the selector result changes.</Term>
+<Term name="useDispatch">A hook that returns the store's <code>dispatch</code> function.</Term>
+<Term name="shallowEqual">A comparison that treats two objects as equal when the values of their own fields are strictly equal.</Term>
+<Term name="referential equality">Comparing values by reference with <code>===</code>. The same reference means unchanged data.</Term>
+<Term name="connect">A legacy higher-order component that passes state and dispatch to a component as props.</Term>
+<Term name="mapStateToProps">A <code>connect</code> function that turns store state into props. It runs on every store change.</Term>
+<Term name="mapDispatchToProps">A <code>connect</code> function or object that turns <code>dispatch</code> into props. It is not re-run on store changes.</Term>
+<Term name="ownProps">The props passed to a connected component from its parent.</Term>
+</Glossary>
+
+Версии: React Redux 9.x, по состоянию на 09.12.2026.
