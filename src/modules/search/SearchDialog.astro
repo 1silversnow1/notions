@@ -1,0 +1,151 @@
+---
+import { t } from '../../i18n/ui'
+import type { Locale } from '../../i18n/config'
+
+interface Props {
+  locale: Locale
+}
+const { locale } = Astro.props
+const base = import.meta.env.BASE_URL.replace(/\/$/, '')
+---
+
+<dialog
+  class="search"
+  data-search
+  data-base={base}
+  data-empty={t(locale, 'search.empty')}
+  data-hint={t(locale, 'search.hint')}
+  data-loading={t(locale, 'search.loading')}
+  data-unavailable={t(locale, 'search.unavailable')}
+  data-all={t(locale, 'search.all')}
+>
+  <input class="search__input" type="search" placeholder={t(locale, 'search.placeholder')} autocomplete="off" spellcheck="false" />
+  <div class="search__filters" hidden></div>
+  <div class="search__results" role="listbox"></div>
+</dialog>
+
+<script>
+  import { loadSearch, type SearchApi, type SearchHit } from './pagefind'
+
+  const dialog = document.querySelector<HTMLDialogElement>('[data-search]')
+  if (dialog) {
+    const input = dialog.querySelector<HTMLInputElement>('.search__input')!
+    const filters = dialog.querySelector<HTMLElement>('.search__filters')!
+    const results = dialog.querySelector<HTMLElement>('.search__results')!
+    const text = dialog.dataset as Record<string, string>
+
+    let api: SearchApi | null | undefined
+    let group: string | undefined
+    let selected = -1
+    let timer: number | undefined
+    let ticket = 0
+
+    const status = (message: string) => {
+      results.innerHTML = ''
+      const el = document.createElement('p')
+      el.className = 'search__status'
+      el.textContent = message
+      results.append(el)
+    }
+
+    const render = (hits: SearchHit[]) => {
+      results.innerHTML = ''
+      selected = -1
+      if (hits.length === 0) return status(text.empty)
+      for (const hit of hits) {
+        const a = document.createElement('a')
+        a.className = 'search__hit'
+        a.href = hit.url
+        a.setAttribute('role', 'option')
+        a.innerHTML =
+          '<span class="search__hit-head"><span class="search__hit-title"></span><span class="search__hit-group"></span></span>' +
+          '<span class="search__hit-excerpt"></span>'
+        a.querySelector('.search__hit-title')!.textContent = hit.title
+        a.querySelector('.search__hit-group')!.textContent = hit.group ?? ''
+        // excerpt приходит от Pagefind с <mark>, это наш собственный индекс
+        a.querySelector('.search__hit-excerpt')!.innerHTML = hit.excerpt
+        results.append(a)
+      }
+    }
+
+    const run = async () => {
+      if (!api) return
+      const query = input.value.trim()
+      const mine = ++ticket
+      if (!query) return status(text.hint)
+      const hits = await api.search(query, group)
+      if (mine === ticket) render(hits)
+    }
+
+    const buildFilters = async () => {
+      if (!api) return
+      const groups = await api.groups()
+      const names = Object.keys(groups)
+      if (names.length === 0) return
+      filters.hidden = false
+      filters.innerHTML = ''
+      const chip = (label: string, value?: string) => {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = 'search__chip'
+        b.textContent = label
+        b.setAttribute('aria-pressed', String(group === value))
+        b.addEventListener('click', () => {
+          group = value
+          filters.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', 'false'))
+          b.setAttribute('aria-pressed', 'true')
+          void run()
+        })
+        filters.append(b)
+      }
+      chip(text.all)
+      names.sort().forEach((name) => chip(name, name))
+      filters.firstElementChild?.setAttribute('aria-pressed', 'true')
+    }
+
+    const open = async () => {
+      if (!dialog.open) dialog.showModal()
+      input.focus()
+      input.select()
+      if (api === undefined) {
+        status(text.loading)
+        api = await loadSearch(text.base ?? '')
+        if (api) await buildFilters()
+      }
+      if (api === null) return status(text.unavailable)
+      void run()
+    }
+
+    document.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('[data-search-open]')) void open()
+    })
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        dialog.open ? dialog.close() : void open()
+      }
+    })
+
+    input.addEventListener('input', () => {
+      clearTimeout(timer)
+      timer = window.setTimeout(run, 140)
+    })
+
+    input.addEventListener('keydown', (e) => {
+      const hits = [...results.querySelectorAll<HTMLAnchorElement>('.search__hit')]
+      if (hits.length === 0) return
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault()
+        selected = (selected + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length
+        hits.forEach((h, i) => h.setAttribute('aria-selected', String(i === selected)))
+        hits[selected].scrollIntoView({ block: 'nearest' })
+      }
+      if (e.key === 'Enter') hits[Math.max(selected, 0)].click()
+    })
+
+    // Клик по подложке закрывает диалог
+    dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close() })
+    results.addEventListener('click', () => dialog.close())
+  }
+</script>

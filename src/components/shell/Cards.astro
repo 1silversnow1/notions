@@ -1,0 +1,24 @@
+---
+import { noteUrl } from '../../lib/url'
+import type { NoteNode } from '../../lib/notes'
+
+interface Props {
+  nodes: NoteNode[]
+}
+const { nodes } = Astro.props
+---
+
+<div class="cards">
+  <ul class="cards__grid">
+    {nodes.map((node) => (
+      <li>
+        <a class="card" href={noteUrl(node.locale, node.slug)} data-stub={node.status === 'stub' ? '' : undefined}>
+          <span class="card__icon" aria-hidden="true">{node.icon ?? '📄'}</span>
+          <span class="card__title">{node.title}</span>
+          {node.description && <span class="card__meta">{node.description}</span>}
+          {node.children.length > 0 && <span class="card__meta">{node.children.length}</span>}
+        </a>
+      </li>
+    ))}
+  </ul>
+</div>

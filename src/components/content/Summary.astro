@@ -1,0 +1,12 @@
+---
+/** Итог страницы. Одна выжимка в конце, когда всё уже разобрано. Фрагменты можно красить <span data-role="a">. */
+interface Props {
+  title?: string
+}
+const { title } = Astro.props
+---
+
+<section class="summary">
+  {title && <span class="summary__title">{title}</span>}
+  <div class="summary__body"><slot /></div>
+</section>

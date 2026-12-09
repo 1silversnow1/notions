@@ -1,0 +1,33 @@
+/* Вкладки (npm и yarn, варианты одного кода). Панель кнопок строит скрипт. */
+@layer components {
+  @scope (.tabs) {
+    :scope {
+      min-inline-size: 0;
+    }
+
+    .tabs__list {
+      display: flex;
+      gap: var(--space-1);
+      border-block-end: 1px solid var(--border);
+      margin-block-end: var(--space-3);
+      overflow-x: auto;
+    }
+
+    .tabs__tab {
+      padding: var(--space-2) var(--space-3);
+      color: var(--text-muted);
+      font-weight: var(--weight-medium);
+      border-block-end: 2px solid transparent;
+      margin-block-end: -1px;
+      white-space: nowrap;
+
+      &:hover { color: var(--text); }
+      &[aria-selected='true'] {
+        color: var(--text);
+        border-block-end-color: var(--accent);
+      }
+    }
+
+    .tab[hidden] { display: none; }
+  }
+}

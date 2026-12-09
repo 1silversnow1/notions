@@ -1,0 +1,12 @@
+---
+/** Схема или картинка с подписью. Внутри inline SVG или <img>. */
+interface Props {
+  caption?: string
+}
+const { caption } = Astro.props
+---
+
+<figure class="figure">
+  <slot />
+  {caption && <figcaption class="figure__cap">{caption}</figcaption>}
+</figure>

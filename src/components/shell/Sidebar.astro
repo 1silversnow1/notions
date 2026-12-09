@@ -1,0 +1,24 @@
+---
+import SidebarNode from './SidebarNode.astro'
+import { getGroups } from '../../lib/notes'
+import { noteUrl } from '../../lib/url'
+import { t } from '../../i18n/ui'
+import type { Locale } from '../../i18n/config'
+
+interface Props {
+  locale: Locale
+  activeSlug?: string
+}
+const { locale, activeSlug = '' } = Astro.props
+const groups = await getGroups(locale)
+---
+
+<nav class="sidebar" aria-label={t(locale, 'site.title')}>
+  <a class="sidebar__brand" href={noteUrl(locale)}>
+    <span aria-hidden="true">📚</span>
+    <span>{t(locale, 'site.title')}</span>
+  </a>
+  <div class="sidebar__scroll">
+    <SidebarNode nodes={groups} activeSlug={activeSlug} />
+  </div>
+</nav>

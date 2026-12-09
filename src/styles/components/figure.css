@@ -1,0 +1,21 @@
+/* Схема или картинка с подписью. Широкая схема прокручивается внутри рамки. */
+@layer components {
+  @scope (.figure) {
+    :scope {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-m);
+      background: var(--surface);
+      padding: var(--space-4);
+      overflow-x: auto;
+    }
+
+    svg { margin-inline: auto; }
+
+    .figure__cap {
+      margin-block-start: var(--space-3);
+      font-size: var(--text-s);
+      color: var(--text-muted);
+      text-align: center;
+    }
+  }
+}

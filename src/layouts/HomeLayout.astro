@@ -1,0 +1,27 @@
+---
+/** Слой «главная»: приветствие и сетка групп верхнего уровня. */
+import ShellLayout from './ShellLayout.astro'
+import Cards from '../components/shell/Cards.astro'
+import { getGroups } from '../lib/notes'
+import { t } from '../i18n/ui'
+import type { Locale } from '../i18n/config'
+
+interface Props {
+  locale: Locale
+}
+const { locale } = Astro.props
+const groups = await getGroups(locale)
+---
+
+<ShellLayout title={t(locale, 'site.title')} locale={locale} description={t(locale, 'site.lead')}>
+  <div class="home">
+    <header>
+      <h1 class="home__title">{t(locale, 'site.title')}</h1>
+      <p class="home__lead">{t(locale, 'site.lead')}</p>
+    </header>
+    <section>
+      <h2 class="article__children-title">{t(locale, 'home.groups')}</h2>
+      <Cards nodes={groups} />
+    </section>
+  </div>
+</ShellLayout>

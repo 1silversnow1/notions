@@ -1,0 +1,16 @@
+{
+  "_comment": "Общие правила проверки утечек. Здесь только форматы. Конкретные названия проекта живут в .leakcheck.local.json (в .gitignore) и в секрете LEAKCHECK_TERMS.",
+  "skipFiles": ["package-lock.json", ".leakcheck.json"],
+  "patterns": [
+    {
+      "name": "номер тикета (например ABC-1234)",
+      "regex": "\\b[A-Z][A-Z0-9]{1,9}-\\d{2,6}\\b",
+      "allow": ["^(UTF|ISO|SHA|RFC|ES|CVE|MD|HTTP|TLS|SSL|IEEE|ECMA|ARIA|WCAG|CSS|HTML|SQL|MIME|UUID|X|GPT|PNG|JPEG|SVG|WGS|EN|RU|UK|BCP|IANA|AES|RSA|ECDSA|TS)-"]
+    },
+    { "name": "абсолютный путь на машине разработчика", "regex": "/(Users|home)/[A-Za-z0-9._-]+/" },
+    { "name": "внутренний адрес (git-хостинг, трекер, вики)", "regex": "https?://[\\w.-]*(gitlab|jira|confluence|atlassian\\.net|bitbucket|sentry\\.io/organizations)[\\w./?=&%-]*" },
+    { "name": "адрес электронной почты", "regex": "[\\w.+-]+@[\\w-]+\\.[\\w.-]+", "allow": ["@example\\.", "noreply@"] },
+    { "name": "ключ доступа или токен", "regex": "(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)" },
+    { "name": "значение секрета в присваивании", "regex": "(api[_-]?key|secret|token|password)\\s*[:=]\\s*['\"][A-Za-z0-9_\\-]{16,}['\"]", "flags": "gi" }
+  ]
+}

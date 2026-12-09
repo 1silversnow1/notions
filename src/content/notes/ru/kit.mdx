@@ -1,0 +1,202 @@
+---
+title: Компоненты
+description: Живая витрина компонентов конспектов. Разметку отсюда копируют в новые страницы.
+icon: 🧩
+order: 900
+legend:
+  - role: a
+    label: Store и настройка
+  - role: b
+    label: Slice и state
+  - role: c
+    label: React-компонент
+  - role: d
+    label: Сеть и async
+---
+
+Все компоненты доступны в любом `.mdx` без импортов. Текст пишется обычным Markdown, а повторяемые куски (код, врезки, схемы) берутся отсюда. Новый общий компонент добавляется в `src/components/content/` и стили в `src/styles/components/`.
+
+## Блок кода
+
+Обычный fenced block превращается в компонент `Code`. Мета-ключи: `title` (имя файла), `role` (цвет полосы слева по легенде страницы), `mark` (подсвеченные строки), `cap` (подпись над блоком).
+
+```ts title="app/store.ts" role="a" mark="6-8"
+import { configureStore } from '@reduxjs/toolkit'
+import todosReducer from '../features/todos/todosSlice'
+
+export const store = configureStore({
+  reducer: {
+    // Ключ объекта становится именем ветки в state
+    todos: todosReducer,
+  },
+})
+
+export type RootState = ReturnType<typeof store.getState>
+```
+
+Строку можно подсветить и комментарием прямо в коде:
+
+```tsx title="TodoList.tsx" role="c"
+export function TodoList() {
+  const items = useSelector(selectItems) // [!code highlight]
+  return <ul>{items.map((t) => <li key={t.id}>{t.title}</li>)}</ul>
+}
+```
+
+## Две колонки
+
+Шаблон рядом с примером, «было» рядом с «стало». На узкой колонке блоки встают друг под друга.
+
+<Cols>
+
+```ts cap="Шаблон" role="f"
+function withSomething(Wrapped) {
+  return function Enhanced(props) {
+    return <Wrapped {...props} />
+  }
+}
+```
+
+```ts cap="Пример: доступ только после входа" role="c"
+function withAuth(Wrapped) {
+  return function Authenticated(props) {
+    if (!props.user) return <p>Access denied</p>
+    return <Wrapped {...props} />
+  }
+}
+```
+
+</Cols>
+
+## Вкладки
+
+<Tabs>
+<Tab label="npm">
+
+```bash
+npm install @reduxjs/toolkit react-redux
+```
+
+</Tab>
+<Tab label="yarn">
+
+```bash
+yarn add @reduxjs/toolkit react-redux
+```
+
+</Tab>
+</Tabs>
+
+## Врезки
+
+<Note title="Важно">Immer замораживает результат, поэтому запись в state вне reducer падает с `TypeError`.</Note>
+
+<Note kind="warn" title="Осторожно">`thunk: false` в `getDefaultMiddleware` ломает все `createAsyncThunk`.</Note>
+
+<Note kind="good" title="Решение">Теги связывают запросы и мутации: после мутации список обновляется сам.</Note>
+
+## Свёрнутые блоки
+
+Каталог однотипных случаев. Под названием короткий ответ, чтобы найти нужное, не раскрывая остальное.
+
+<Toggles>
+<Toggle title="Не запускать запрос, пока нет id" sub="Опция skip">
+
+```tsx role="c"
+const { data } = useGetPostQuery(id, { skip: !id })
+```
+
+</Toggle>
+<Toggle title="Загрузить данные по клику" sub="useLazyQuery">
+
+Хук возвращает `trigger`, пока он не вызван, запрос не стартует.
+
+</Toggle>
+</Toggles>
+
+## Путь по шагам
+
+<Flow
+  lanes={[
+    { id: 'c', label: 'Component', where: 'React-компонент', role: 'c' },
+    { id: 'a', label: 'Store', where: 'dispatch и middleware', role: 'a' },
+    { id: 'b', label: 'Reducer', where: 'slice + Immer', role: 'b' },
+    { id: 'd', label: 'Server', where: 'REST API', role: 'd' },
+  ]}
+  scenarios={[
+    {
+      id: 'sync',
+      label: 'Отметить задачу',
+      steps: [
+        { lane: 'c', t: 'onChange', h: 'Клик по чекбоксу', p: 'Обработчик вызывает <code>dispatch(todoToggled(id))</code>.' },
+        { lane: 'a', t: 'middleware', h: 'Action идёт через цепочку', p: 'Это plain object, поэтому thunk пропускает его дальше.' },
+        { lane: 'b', t: 'reducer', h: 'Reducer получает draft', p: 'Immer превращает мутацию в новый immutable state.' },
+        { lane: 'c', t: 're-render', h: 'Перерисовывается затронутое', p: '<code>useSelector</code> вернул новое значение.' },
+      ],
+    },
+    {
+      id: 'fetch',
+      label: 'Загрузка списка',
+      steps: [
+        { lane: 'c', t: 'useEffect', h: 'Компонент вызывает thunk', p: '<code>dispatch(fetchTodos())</code>.' },
+        { lane: 'd', t: 'GET /todos', h: 'Сервер отвечает', p: 'Список приходит в payload action <code>fulfilled</code>.' },
+        { lane: 'b', t: 'setAll', h: 'Reducer кладёт список в state', p: '<code>todosAdapter.setAll(state, payload)</code>.' },
+        { lane: 'c', t: 're-render', h: 'Список на экране', p: 'Компонент получил новые данные.' },
+      ],
+    },
+  ]}
+/>
+
+## Таблица
+
+| Событие | Как включить | По умолчанию |
+| --- | --- | --- |
+| Маунт компонента | `refetchOnMountOrArgChange: true` | Данные есть в кэше, запрос не идёт |
+| Возврат фокуса | `refetchOnFocus: true` и `setupListeners` | Выключено |
+| Polling | `pollingInterval: ms` | 0, выключено |
+
+## Схема
+
+<Figure caption="Три слоя: компонент, store, сервер">
+<svg viewBox="0 0 480 90" width="480" height="90" role="img" aria-label="Component, Store, Server">
+  <rect x="10" y="20" width="120" height="50" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2" />
+  <text x="70" y="50" text-anchor="middle" fill="currentColor" font-size="14">Component</text>
+  <rect x="180" y="20" width="120" height="50" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <text x="240" y="50" text-anchor="middle" fill="currentColor" font-size="14">Store</text>
+  <rect x="350" y="20" width="120" height="50" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <text x="410" y="50" text-anchor="middle" fill="currentColor" font-size="14">Server</text>
+  <path d="M130 45h50M300 45h50" stroke="currentColor" stroke-width="1.5" />
+</svg>
+</Figure>
+
+## Ссылки на страницы
+
+Бейдж подтягивает название и иконку из frontmatter страницы: <PageLink to="frontend/redux/redux-toolkit" />, <PageLink to="frontend/client-cache/rtk-query" />, <PageLink to="frontend/angular" />.
+
+## Итог
+
+<Summary title="Путь одного действия">
+<span data-role="c">Компонент вызывает `dispatch`,</span> <span data-role="a">middleware обрабатывает action,</span> <span data-role="b">reducer строит новый state,</span> <span data-role="c">`useSelector` перерисовывает компонент.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Reducer в RTK мутирует state.">
+
+Запись идёт в draft от Immer, исходный state не меняется.
+
+</Toggle>
+<Toggle title="После ошибки запроса await dispatch(thunk()) бросит исключение.">
+
+Promise резолвится в rejected action, бросает только `.unwrap()`.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="action">A plain object that describes what happened.</Term>
+<Term name="reducer">A pure function <code>(state, action) =&gt; newState</code>.</Term>
+</Glossary>

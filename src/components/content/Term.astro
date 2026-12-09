@@ -1,0 +1,9 @@
+---
+interface Props {
+  name: string
+}
+const { name } = Astro.props
+---
+
+<dt class="glossary__term">{name}</dt>
+<dd class="glossary__def"><slot /></dd>

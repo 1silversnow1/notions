@@ -1,0 +1,67 @@
+/*
+ * Цветовые токены.
+ * Тема задаётся через color-scheme, а пары значений пишутся в light-dark(светлая, тёмная).
+ * Переключатель темы ставит data-theme="light|dark" на <html>, без него работает системная тема.
+ * Имена семантические (что значит цвет), а не описательные (какой он).
+ */
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    /* Поверхности */
+    --bg: light-dark(oklch(0.965 0.006 260), oklch(0.175 0.012 260));
+    --surface: light-dark(oklch(1 0 0), oklch(0.215 0.014 260));
+    --surface-2: light-dark(oklch(0.982 0.004 260), oklch(0.25 0.015 260));
+    --surface-hover: light-dark(oklch(0.95 0.008 260), oklch(0.28 0.016 260));
+    --border: light-dark(oklch(0.9 0.008 260), oklch(0.33 0.016 260));
+    --border-strong: light-dark(oklch(0.82 0.01 260), oklch(0.42 0.018 260));
+
+    /* Текст */
+    --text: light-dark(oklch(0.24 0.02 260), oklch(0.93 0.008 260));
+    --text-muted: light-dark(oklch(0.48 0.02 260), oklch(0.72 0.015 260));
+    --text-faint: light-dark(oklch(0.62 0.015 260), oklch(0.58 0.015 260));
+
+    /* Акцент: ссылки, активный пункт меню, фокус */
+    --accent: light-dark(oklch(0.52 0.19 262), oklch(0.76 0.13 262));
+    --accent-strong: light-dark(oklch(0.44 0.19 262), oklch(0.84 0.11 262));
+    --accent-soft: color-mix(in oklab, var(--accent) 13%, transparent);
+
+    /* Код */
+    --code-bg: light-dark(oklch(0.975 0.005 260), oklch(0.2 0.012 260));
+    --code-inline-bg: light-dark(oklch(0.95 0.008 260), oklch(0.27 0.014 260));
+    --code-mark: color-mix(in oklab, var(--accent) 16%, transparent);
+
+    /* Статусы */
+    --good: light-dark(oklch(0.52 0.14 150), oklch(0.76 0.14 150));
+    --warn: light-dark(oklch(0.58 0.14 70), oklch(0.8 0.13 80));
+    --bad: light-dark(oklch(0.52 0.19 25), oklch(0.74 0.15 25));
+
+    /*
+     * Роли: цвет одной стороны процесса. Одна роль значит одно и то же на всей странице.
+     * Типичная раскладка: a store и настройка, b slice и state, c компонент,
+     * d сеть и async, e чтение данных, f общее.
+     * Для каждой роли есть цвет (--role-x) и мягкий фон (--role-x-bg).
+     */
+    --role-a: light-dark(oklch(0.5 0.2 295), oklch(0.76 0.14 295));
+    --role-b: light-dark(oklch(0.56 0.14 70), oklch(0.8 0.13 80));
+    --role-c: light-dark(oklch(0.5 0.1 185), oklch(0.78 0.11 185));
+    --role-d: light-dark(oklch(0.5 0.17 255), oklch(0.76 0.13 255));
+    --role-e: light-dark(oklch(0.52 0.2 350), oklch(0.77 0.14 350));
+    --role-f: light-dark(oklch(0.5 0.02 260), oklch(0.74 0.02 260));
+
+    --role-a-bg: color-mix(in oklab, var(--role-a) 11%, var(--surface));
+    --role-b-bg: color-mix(in oklab, var(--role-b) 12%, var(--surface));
+    --role-c-bg: color-mix(in oklab, var(--role-c) 11%, var(--surface));
+    --role-d-bg: color-mix(in oklab, var(--role-d) 11%, var(--surface));
+    --role-e-bg: color-mix(in oklab, var(--role-e) 11%, var(--surface));
+    --role-f-bg: color-mix(in oklab, var(--role-f) 10%, var(--surface));
+  }
+
+  :root[data-theme='light'] {
+    color-scheme: light;
+  }
+
+  :root[data-theme='dark'] {
+    color-scheme: dark;
+  }
+}

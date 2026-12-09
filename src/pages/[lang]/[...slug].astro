@@ -1,0 +1,31 @@
+---
+/**
+ * Одна страница конспекта. Маршрутов столько, сколько узлов в дереве на каждом языке.
+ * Страница тонкая: данные достаёт из lib/notes, вид задаёт ArticleLayout.
+ */
+import { render } from 'astro:content'
+import ArticleLayout from '../../layouts/ArticleLayout.astro'
+import { mdxComponents } from '../../components/content'
+import { findNode, getAllNodes } from '../../lib/notes'
+import { locales, type Locale } from '../../i18n/config'
+
+export async function getStaticPaths() {
+  const paths = []
+  for (const lang of locales) {
+    for (const node of await getAllNodes(lang)) {
+      paths.push({ params: { lang, slug: node.slug } })
+    }
+  }
+  return paths
+}
+
+const locale = Astro.params.lang as Locale
+const node = (await findNode(locale, Astro.params.slug ?? ''))!
+const rendered = node.entry ? await render(node.entry) : undefined
+const Content = rendered?.Content
+const hasContent = node.status !== 'stub' && !!Content
+---
+
+<ArticleLayout node={node} locale={locale} headings={rendered?.headings} hasContent={hasContent}>
+  {hasContent && Content && <Content components={mdxComponents} />}
+</ArticleLayout>

@@ -1,0 +1,35 @@
+/* Таблица из Markdown: рамка с горизонтальной прокруткой внутри, страница не раздвигается. */
+@layer components {
+  @scope (.table) {
+    :scope {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-m);
+      background: var(--surface);
+    }
+
+    table {
+      inline-size: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-s);
+    }
+
+    th,
+    td {
+      padding: var(--space-2) var(--space-4);
+      text-align: start;
+      vertical-align: top;
+      border-block-end: 1px solid var(--border);
+    }
+
+    th {
+      background: var(--surface-2);
+      font-weight: var(--weight-semibold);
+      white-space: nowrap;
+    }
+
+    tr:last-child td { border-block-end: 0; }
+
+    code { white-space: nowrap; }
+  }
+}

@@ -1,0 +1,37 @@
+---
+/**
+ * Слой «оболочка»: боковая панель, шапка, диалог поиска. Содержимое страницы приходит в slot.
+ * Сетка и размеры оболочки лежат в src/styles/layouts/shell.css.
+ */
+import BaseLayout from './BaseLayout.astro'
+import Sidebar from '../components/shell/Sidebar.astro'
+import Header from '../components/shell/Header.astro'
+import SearchDialog from '../modules/search/SearchDialog.astro'
+import { localesOf, type NoteNode } from '../lib/notes'
+import { noteUrl } from '../lib/url'
+import type { Locale } from '../i18n/config'
+
+interface Props {
+  title: string
+  locale: Locale
+  description?: string
+  /** Текущая страница, если это не главная. */
+  node?: NoteNode
+}
+const { title, locale, description, node } = Astro.props
+const slug = node?.slug ?? ''
+const translated = slug ? await localesOf(slug) : []
+const alternates = translated.map((l) => ({ locale: l, href: new URL(noteUrl(l, slug), Astro.site ?? Astro.url).href }))
+---
+
+<BaseLayout title={title} locale={locale} description={description} alternates={alternates}>
+  <div class="shell">
+    <div class="shell__sidebar"><Sidebar locale={locale} activeSlug={slug} /></div>
+    <div class="shell__main">
+      <Header locale={locale} node={node} slug={slug} />
+      <div class="shell__content"><slot /></div>
+    </div>
+    <div class="shell__backdrop"></div>
+  </div>
+  <SearchDialog locale={locale} />
+</BaseLayout>

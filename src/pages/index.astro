@@ -1,0 +1,23 @@
+---
+// Корень сайта ведёт на язык по умолчанию. Язык браузера выбирается скриптом, если он поддержан.
+import { defaultLocale } from '../i18n/config'
+import { noteUrl } from '../lib/url'
+const target = noteUrl(defaultLocale)
+---
+
+<!doctype html>
+<html lang={defaultLocale}>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="refresh" content={`0; url=${target}`} />
+    <link rel="canonical" href={target} />
+    <title>Redirect</title>
+    <script is:inline define:vars={{ target }}>
+      const supported = ['ru', 'uk', 'en']
+      const preferred = (navigator.language || '').slice(0, 2)
+      const base = target.replace(/ru\/$/, '')
+      location.replace(supported.includes(preferred) ? `${base}${preferred}/` : target)
+    </script>
+  </head>
+  <body></body>
+</html>

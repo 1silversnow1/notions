@@ -1,0 +1,34 @@
+---
+/**
+ * Ссылка на другую страницу конспектов в виде бейджа.
+ * to это путь без языка: <PageLink to="frontend/redux/redux-toolkit" />.
+ * Язык берётся из адреса текущей страницы, название и иконка из frontmatter целевой страницы.
+ */
+import { findNode } from '../../lib/notes'
+import { localeFromPath, noteUrl } from '../../lib/url'
+import { defaultLocale } from '../../i18n/config'
+import { t } from '../../i18n/ui'
+
+interface Props {
+  to: string
+  label?: string
+}
+const { to, label } = Astro.props
+const locale = localeFromPath(Astro.url.pathname, defaultLocale)
+const node = (await findNode(locale, to)) ?? (await findNode(defaultLocale, to))
+const href = node ? noteUrl(node.locale, node.slug) : undefined
+---
+
+{
+  node ? (
+    <a class="page-link" href={href}>
+      <span class="page-link__icon" aria-hidden="true">{node.icon ?? '📄'}</span>
+      <span>{label ?? node.title}</span>
+    </a>
+  ) : (
+    <span class="page-link" data-missing title={t(locale, 'link.missing')}>
+      <span class="page-link__icon" aria-hidden="true">📄</span>
+      <span>{label ?? to}</span>
+    </span>
+  )
+}

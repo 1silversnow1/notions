@@ -1,0 +1,22 @@
+---
+import { locales, localeNames, type Locale } from '../../i18n/config'
+import { localesOf } from '../../lib/notes'
+import { noteUrl } from '../../lib/url'
+
+interface Props {
+  locale: Locale
+  /** Путь страницы без языка. Пустой на главной. */
+  slug?: string
+}
+const { locale, slug = '' } = Astro.props
+
+// Ведёт на ту же страницу на другом языке, а если перевода нет, на главную этого языка.
+const available = slug ? await localesOf(slug) : [...locales]
+const href = (target: Locale) => noteUrl(target, available.includes(target) ? slug : '')
+---
+
+<nav class="lang" aria-label="Language">
+  {locales.map((l) => (
+    <a class="lang__item" href={href(l)} hreflang={l} lang={l} title={localeNames[l]} aria-current={l === locale ? 'true' : undefined}>{l}</a>
+  ))}
+</nav>
