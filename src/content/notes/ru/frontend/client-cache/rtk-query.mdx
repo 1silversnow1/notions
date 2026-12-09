@@ -2,5 +2,1371 @@
 title: RTK Query
 icon: 🔁
 order: 10
-status: stub
+status: draft
+description: Быстрый старт, один полный пример с тегами, кэш и триггеры запросов, use cases и справочник API по RTK Query.
+legend:
+  - role: a
+    label: "API-слой: createApi и endpoints"
+  - role: b
+    label: "Кэш в Redux store"
+  - role: c
+    label: "React-компонент и хуки"
+  - role: d
+    label: "Сеть: baseQuery и сервер"
+  - role: e
+    label: "Чтение кэша через selectors"
+  - role: f
+    label: "Общее"
 ---
+
+RTK Query это инструмент Redux Toolkit для запросов и кэша данных. Store, slice, dispatch и selectors разобраны в конспекте <PageLink to="frontend/redux/redux-toolkit" />.
+
+## Подключение
+
+RTK Query входит в пакет `@reduxjs/toolkit`, отдельной установки нет. Нужны три вещи: описание API, подключение к store и хуки в компонентах.
+
+```ts title="services/api.ts" role="a"
+import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react'
+
+export type Post = { id: number; title: string }
+
+export const api = createApi({
+  reducerPath: 'api',   // ключ в state: state.api
+  // baseQuery: общая функция для всех HTTP-запросов
+  baseQuery: fetchBaseQuery({ baseUrl: 'https://api.example.com/api' }),
+
+  endpoints: (build) => ({
+    // build.query: чтение. Хук появится сам: useGetPostsQuery
+    getPosts: build.query<Post[], void>({
+      query: () => 'posts',
+    }),
+    // Первый generic: что вернёт сервер. Второй: тип аргумента
+    getPost: build.query<Post, number>({
+      query: (id) => `posts/${id}`,
+    }),
+    // build.mutation: изменение. Хук: useAddPostMutation
+    addPost: build.mutation<Post, Partial<Post>>({
+      query: (body) => ({ url: 'posts', method: 'POST', body }),
+    }),
+    deletePost: build.mutation<void, number>({
+      query: (id) => ({ url: `posts/${id}`, method: 'DELETE' }),
+    }),
+  }),
+})
+
+// Имя хука собирается так: use + имя endpoint + Query | Mutation
+export const {
+  useGetPostsQuery,
+  useGetPostQuery,
+  useAddPostMutation,
+  useDeletePostMutation,
+} = api
+```
+
+```ts title="app/store.ts" role="a"
+import { configureStore } from '@reduxjs/toolkit'
+import { setupListeners } from '@reduxjs/toolkit/query'
+import { api } from '../services/api'
+
+export const store = configureStore({
+  reducer: {
+    // reducer, который хранит весь кэш запросов
+    [api.reducerPath]: api.reducer,
+  },
+  // middleware, который запускает запросы, считает подписчиков и чистит кэш
+  middleware: (getDefaultMiddleware) => getDefaultMiddleware().concat(api.middleware),
+})
+
+// Включает refetchOnFocus и refetchOnReconnect. Без этой строки они не работают
+setupListeners(store.dispatch)
+```
+
+`Provider` оборачивает приложение так же, как в обычном Redux.
+
+## Компонент
+
+```tsx title="App.tsx" role="c"
+import { useGetPostQuery, useUpdatePostMutation } from './services/api'
+
+export default function PostPage({ id }: { id: number }) {
+  // useQuery = запустить запрос + подписаться на кэш + прочитать результат
+  const {
+    data,            // последние успешные данные (могут быть от прошлого arg)
+    currentData,     // данные строго для текущего arg
+    error,           // ошибка последнего запроса (после transformErrorResponse)
+    isUninitialized, // запрос ещё ни разу не запускался
+    isLoading,       // первый запрос идёт, данных ещё нет
+    isFetching,      // идёт любой запрос, в том числе refetch при уже имеющихся data
+    isSuccess,       // последний запрос завершился успешно
+    isError,         // последний запрос завершился ошибкой
+    refetch,         // принудительно перезапросить, игнорируя кэш
+  } = useGetPostQuery(id, {
+    skip: !id,                       // true: запрос не запускается вообще
+    refetchOnMountOrArgChange: true, // по умолчанию при маунте берётся кэш, без запроса
+    refetchOnFocus: true,            // перезапрос при возврате на вкладку (нужен setupListeners)
+    refetchOnReconnect: true,        // перезапрос при восстановлении сети (нужен setupListeners)
+    pollingInterval: 10000,          // автоперезапрос каждые 10 с, пока есть подписчик
+    selectFromResult: ({ data }) => ({ title: data?.title }), // подписаться только на title
+  })
+
+  // useMutation = [функция запуска, состояние последнего запуска]
+  const [updatePost, { isLoading: isSaving, reset }] = useUpdatePostMutation()
+
+  if (isLoading) return <p>Loading...</p>
+  if (isError) return <p>Error</p>
+  return <h1>{data?.title}</h1>
+}
+```
+
+## Posts с тегами
+
+Список постов, карточка поста и форма создания. Теги связывают запросы и мутации: после создания или удаления списки обновляются сами, без ручных `refetch`.
+
+```ts title="services/api.ts" role="a"
+import { createApi, fetchBaseQuery } from '@reduxjs/toolkit/query/react'
+
+// Базовый api без endpoints: их добавляют файлы по доменам через injectEndpoints
+export const api = createApi({
+  reducerPath: 'api',
+  baseQuery: fetchBaseQuery({ baseUrl: 'https://api.example.com/api' }),
+
+  // Глобальные настройки для всех endpoints. Можно переопределить ниже
+  refetchOnFocus: true,       // перезапрос при возврате на вкладку
+  refetchOnReconnect: true,   // перезапрос при восстановлении сети
+  keepUnusedDataFor: 60,      // секунд хранить кэш, когда подписчиков нет
+
+  // Какие теги вообще существуют в приложении
+  tagTypes: ['Posts'],
+  endpoints: () => ({}),
+})
+```
+
+```ts title="services/postsApi.ts" role="a"
+import { api, Post } from './api'
+
+export const postsApi = api.injectEndpoints({
+  endpoints: (build) => ({
+    getPosts: build.query<Post[], void>({
+      query: () => 'posts',
+      // Какими тегами помечен результат. Теги по id связывают список с карточками,
+      // тег LIST помечает «весь список»
+      providesTags: (result) =>
+        result
+          ? [...result.map((p) => ({ type: 'Posts' as const, id: p.id })), { type: 'Posts', id: 'LIST' }]
+          : [{ type: 'Posts', id: 'LIST' }],
+    }),
+
+    getPost: build.query<Post, number>({
+      query: (id) => `posts/${id}`,
+      providesTags: (result, error, id) => [{ type: 'Posts', id }],
+    }),
+
+    addPost: build.mutation<Post, Partial<Post>>({
+      query: (body) => ({ url: 'posts', method: 'POST', body }),
+      // После создания список устарел: все запросы с этим тегом перезапросятся
+      invalidatesTags: [{ type: 'Posts', id: 'LIST' }],
+    }),
+
+    deletePost: build.mutation<void, number>({
+      query: (id) => ({ url: `posts/${id}`, method: 'DELETE' }),
+      // Устарели и карточка, и список
+      invalidatesTags: (result, error, id) => [
+        { type: 'Posts', id },
+        { type: 'Posts', id: 'LIST' },
+      ],
+    }),
+  }),
+  overrideExisting: false,   // не затирать endpoint с тем же именем из другого файла
+})
+
+export const {
+  useGetPostsQuery, useGetPostQuery, useAddPostMutation, useDeletePostMutation,
+} = postsApi
+```
+
+```tsx title="features/posts/PostsList.tsx" role="c"
+import { useDeletePostMutation, useGetPostsQuery } from '../../services/postsApi'
+
+export function PostsList() {
+  // Первый вызов: запрос уходит на сервер. Второй компонент с теми же аргументами возьмёт кэш
+  const { data: posts = [], isLoading, isFetching, error } = useGetPostsQuery()
+  const [deletePost, { isLoading: isDeleting }] = useDeletePostMutation()
+
+  if (isLoading) return <p>Loading...</p>
+  if (error) return <p>Error</p>
+
+  return (
+    <>
+      {isFetching && <small>Updating…</small>}   {/* фоновый refetch: данные уже на экране */}
+      <ul>
+        {posts.map((p) => (
+          <li key={p.id}>
+            {p.title}
+            {/* После удаления теги сами перезапросят список */}
+            <button disabled={isDeleting} onClick={() => deletePost(p.id)}>×</button>
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+```
+
+```tsx title="features/posts/AddPostForm.tsx" role="c"
+import { useState } from 'react'
+import { useAddPostMutation } from '../../services/postsApi'
+
+export function AddPostForm() {
+  const [title, setTitle] = useState('')
+  const [addPost, { isLoading, error }] = useAddPostMutation()
+
+  const onSubmit = async () => {
+    try {
+      // unwrap: успех возвращает данные, ошибка бросает исключение
+      await addPost({ title }).unwrap()
+      setTitle('')
+    } catch {
+      /* error уже лежит в состоянии мутации */
+    }
+  }
+
+  return (
+    <>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} />
+      <button disabled={isLoading} onClick={onSubmit}>Add</button>
+      {error && <p>Failed to create</p>}
+    </>
+  )
+}
+```
+
+## Что происходит при вызове
+
+Четыре сценария на этом же коде. Видно, в каком слое выполняется каждый шаг и когда RTK Query идёт в сеть.
+
+<Flow
+  lanes={[
+  {
+    "id": "c",
+    "label": "Component",
+    "where": "React-компонент",
+    "role": "c"
+  },
+  {
+    "id": "a",
+    "label": "Hook и middleware",
+    "where": "useQuery, api.middleware",
+    "role": "a"
+  },
+  {
+    "id": "b",
+    "label": "Cache",
+    "where": "state.api",
+    "role": "b"
+  },
+  {
+    "id": "d",
+    "label": "Server",
+    "where": "REST API",
+    "role": "d"
+  }
+]}
+  scenarios={[
+  {
+    "id": "first",
+    "label": "Первый показ списка",
+    "steps": [
+      {
+        "lane": "c",
+        "t": "mount",
+        "h": "Компонент вызывает хук",
+        "p": "<code>useGetPostsQuery()</code> выполняется при первом render <code>PostsList</code>."
+      },
+      {
+        "lane": "a",
+        "t": "subscribe",
+        "h": "Хук подписывается на запись кэша",
+        "p": "Ключ записи собирается из имени endpoint и аргументов: <code>getPosts(undefined)</code>. Хук диспатчит запуск запроса и регистрирует подписчика."
+      },
+      {
+        "lane": "b",
+        "t": "pending",
+        "h": "Запись создана",
+        "p": "В <code>state.api.queries</code> появляется запись со статусом <code>pending</code>. Данных пока нет, поэтому <code>isLoading</code> равен <code>true</code>."
+      },
+      {
+        "lane": "d",
+        "t": "GET /posts",
+        "h": "Сервер отвечает",
+        "p": "<code>fetchBaseQuery</code> делает запрос и возвращает список."
+      },
+      {
+        "lane": "b",
+        "t": "fulfilled",
+        "h": "Данные и теги записаны",
+        "p": "Ответ кладётся в запись. Для тегов из <code>providesTags</code> запоминается, какая запись ими помечена."
+      },
+      {
+        "lane": "c",
+        "t": "re-render",
+        "h": "Список на экране",
+        "p": "<code>isLoading</code> стал <code>false</code>, <code>data</code> содержит посты."
+      }
+    ]
+  },
+  {
+    "id": "second",
+    "label": "Второй компонент, те же аргументы",
+    "steps": [
+      {
+        "lane": "c",
+        "t": "mount",
+        "h": "Другой компонент вызывает тот же хук",
+        "p": "<code>useGetPostsQuery()</code> с теми же аргументами, например в боковой панели."
+      },
+      {
+        "lane": "a",
+        "t": "subscribe",
+        "h": "Подписчиков стало два",
+        "p": "Ключ тот же, <code>getPosts(undefined)</code>. Хук добавляет подписчика к существующей записи."
+      },
+      {
+        "lane": "b",
+        "t": "hit",
+        "h": "Данные уже в записи",
+        "p": "Запись заполнена, и по умолчанию новый подписчик не вызывает запрос. Если запрос ещё идёт, подписчик ждёт тот же ответ."
+      },
+      {
+        "lane": "c",
+        "t": "data",
+        "h": "Данные сразу",
+        "p": "Компонент получает <code>data</code> без сети. Для <code>useGetPostQuery(2)</code> ключ был бы другим: <code>getPost(2)</code> это отдельная запись."
+      }
+    ]
+  },
+  {
+    "id": "mutate",
+    "label": "Создание поста",
+    "steps": [
+      {
+        "lane": "c",
+        "t": "addPost",
+        "h": "Форма вызывает мутацию",
+        "p": "<code>addPost({ title })</code>. Запускается мутация, подписки у неё нет."
+      },
+      {
+        "lane": "d",
+        "t": "POST /posts",
+        "h": "Сервер создаёт пост",
+        "p": "Ответ приходит в <code>data</code> мутации."
+      },
+      {
+        "lane": "a",
+        "t": "invalidate",
+        "h": "Middleware сверяет теги",
+        "p": "<code>invalidatesTags: [{ type: 'Posts', id: 'LIST' }]</code> сравнивается с <code>providesTags</code> всех записей. Совпадает запись <code>getPosts(undefined)</code>."
+      },
+      {
+        "lane": "b",
+        "t": "subscribers",
+        "h": "Проверка подписчиков",
+        "p": "У записи есть подписчики, поэтому она перезапрашивается. Если бы их не было, запись была бы удалена."
+      },
+      {
+        "lane": "d",
+        "t": "GET /posts",
+        "h": "Перезапрос списка",
+        "p": "Тот же запрос, что при первом показе."
+      },
+      {
+        "lane": "c",
+        "t": "re-render",
+        "h": "Новый пост в списке",
+        "p": "<code>isFetching</code> на время запроса был <code>true</code>, а <code>isLoading</code> остался <code>false</code>, поэтому список не мигает."
+      }
+    ]
+  },
+  {
+    "id": "unmount",
+    "label": "Уход со страницы",
+    "steps": [
+      {
+        "lane": "c",
+        "t": "unmount",
+        "h": "Компонент размонтирован",
+        "p": "Хук отписывается от записи."
+      },
+      {
+        "lane": "b",
+        "t": "0 subscribers",
+        "h": "Запись без подписчиков",
+        "p": "Данные остаются в кэше и запускается таймер <code>keepUnusedDataFor</code> (по умолчанию 60 секунд)."
+      },
+      {
+        "lane": "c",
+        "t": "back < 60s",
+        "h": "Возврат до конца таймера",
+        "p": "Новый подписчик берёт те же данные. Сеть не нужна."
+      },
+      {
+        "lane": "b",
+        "t": "removed",
+        "h": "Таймер истёк",
+        "p": "Запись удаляется. Следующий подписчик создаст её заново и сделает запрос."
+      }
+    ]
+  }
+]}
+/>
+
+## Как устроен кэш
+
+В RTK Query нет состояния «устарело по времени». Данные в записи считаются верными, пока их кто-то использует или пока их явно не признали недействительными. Время само по себе не причина идти в сеть. Запись и её подписчики хранятся в обычном Redux state:
+
+```ts title="state.api (упрощённо)" role="b"
+state.api = {
+  queries: {
+    // Ключ = имя endpoint + сериализованные аргументы. Разные аргументы дают разные записи
+    'getPosts(undefined)': {
+      endpointName: 'getPosts',
+      originalArgs: undefined,
+      status: 'fulfilled',            // uninitialized | pending | fulfilled | rejected
+      data: [{ id: 1, title: 'A' }],
+      requestId: 'q7F1a9xZ',
+      startedTimeStamp: 1730000000000,
+      fulfilledTimeStamp: 1730000001200,
+    },
+    'getPost(2)': { /* отдельная запись, не связанная с getPost(1) */ },
+  },
+  mutations: { /* состояния запущенных мутаций */ },
+  subscriptions: {
+    // Кто сейчас использует запись. Нет подписчиков: запись кандидат на удаление
+    'getPosts(undefined)': { 'sub-1': {}, 'sub-2': {} },
+  },
+  // provided: какие теги какими записями предоставлены (для invalidatesTags)
+}
+```
+
+Что решает судьбу записи:
+
+```ts role="a"
+// 1. Есть хотя бы один подписчик
+//    запись держится, и она может перезапрашиваться (focus, reconnect, polling, теги)
+// 2. Подписчиков нет
+//    запись живёт ещё keepUnusedDataFor секунд (по умолчанию 60), потом удаляется
+// 3. Теги инвалидированы
+//    с подписчиками: перезапрос сразу
+//    без подписчиков: запись удаляется сразу, следующий подписчик загрузит свежие данные
+
+createApi({
+  keepUnusedDataFor: 60,   // про память, а не про свежесть: Infinity хранит вечно
+  // ...
+})
+```
+
+## Когда RTK Query идёт в сеть
+
+Запрос уходит только по событию. Фоновой проверки «не старые ли данные» нет.
+
+| Событие | Как включить | По умолчанию |
+| --- | --- | --- |
+| Маунт компонента | `refetchOnMountOrArgChange: true` или число секунд | Данные есть в кэше, запрос не идёт |
+| Смена аргументов | Тот же флаг `refetchOnMountOrArgChange` | Новая запись запрашивается, уже заполненная отдаётся из кэша |
+| Возврат фокуса на вкладку | `refetchOnFocus: true` и `setupListeners` | Выключено |
+| Восстановление сети | `refetchOnReconnect: true` и `setupListeners` | Выключено |
+| Polling | `pollingInterval: ms` | 0, выключено |
+| Инвалидация тегов | `invalidatesTags` у мутации | Работает всегда |
+| Ручной вызов | `refetch()` | Всегда доступен |
+
+```ts role="a"
+// Числа вместо true значат «не чаще, чем раз в N секунд»
+refetchOnMountOrArgChange: 30   // при маунте перезапрос, если данным больше 30 секунд
+refetchOnFocus: true            // и в createApi, и в хуке; хук переопределяет createApi
+pollingInterval: 10000          // мс; можно функцией (cacheEntry) => number
+skipPollingIfUnfocused: true    // не опрашивать, пока вкладка не в фокусе
+```
+
+## Хуки запросов
+
+Хук `useQuery` совмещает три роли: запускает запрос, подписывается на запись и читает её. Остальные хуки разделяют эти роли. На `api` с готовым именем (`api.useGetPostQuery`) доступны `useQuery`, `useLazyQuery`, `useMutation` и `useInfiniteQuery`. Остальные есть только в `api.endpoints.getPost.*`.
+
+<Toggles>
+<Toggle title="useQuery" sub="Запускает запрос, подписывает компонент и отдаёт состояние записи" open>
+
+```tsx role="c"
+function PostPage({ id }: { id: number }) {
+  // То же самое: api.endpoints.getPost.useQuery(id)
+  const { data, isLoading, isFetching, error, refetch } = api.useGetPostQuery(id)
+
+  if (isLoading) return <div>Loading...</div>
+  if (error) return <div>Error</div>
+
+  return (
+    <div>
+      <h1>{data.title}</h1>
+      <button onClick={refetch} disabled={isFetching}>Refresh</button>
+      {isFetching && <small> Updating…</small>}
+    </div>
+  )
+}
+// Подписка появляется при маунте и исчезает при unmount.
+// Компонент перерисовывается каждый раз, когда меняется состояние записи
+```
+
+</Toggle>
+<Toggle title="useQuerySubscription" sub="Только запуск и подписка, данные не читает и не вызывает ререндер">
+
+```tsx role="c"
+function KeepPostWarm({ id }: { id: number }) {
+  // Запрос идёт, подписка держит запись живой, polling работает.
+  // Компонент не подписан на data и status, поэтому не перерисовывается
+  const { refetch } = api.endpoints.getPost.useQuerySubscription(id, { pollingInterval: 10000 })
+  return <button onClick={refetch}>Refetch</button>
+}
+```
+
+Запуск запроса и чтение данных это разные задачи. Иногда компонент должен держать запись живой, но не показывать её.
+
+</Toggle>
+<Toggle title="useQueryState" sub="Только читает запись из store, ничего не запускает и ни на что не подписывает">
+
+```tsx role="e"
+function PostTitle({ id }: { id: number }) {
+  // Под капотом useSelector. Если запись не существует, вернёт пустое состояние
+  const { data, isFetching, isSuccess } = api.endpoints.getPost.useQueryState(id)
+
+  if (!isSuccess) return <span>—</span>
+  return <span>{isFetching ? '… ' : ''}{data.title}</span>
+}
+// Запрос, ради которого запись появилась, запущен где-то ещё
+```
+
+</Toggle>
+<Toggle title="useLazyQuery" sub="Как useQuery, но запрос стартует только при вызове trigger">
+
+```tsx role="c"
+function LoadOnClick() {
+  // До вызова trigger запись не создаётся
+  const [trigger, { data, isFetching, isUninitialized, error }] = api.endpoints.getPost.useLazyQuery()
+
+  return (
+    <div>
+      <button onClick={() => trigger(1)}>Load post #1</button>
+      {/* trigger(arg, true): взять кэш, если запись уже есть */}
+      {isUninitialized && <div>Not started</div>}
+      {isFetching && <div>Loading...</div>}
+      {error && <div>Error</div>}
+      {data && <pre>{JSON.stringify(data, null, 2)}</pre>}
+    </div>
+  )
+}
+```
+
+</Toggle>
+<Toggle title="useLazyQuerySubscription" sub="Ленивый запуск и подписка без чтения данных">
+
+```tsx role="c"
+function ManualLoaderAndReader({ id }: { id: number }) {
+  const [trigger] = api.endpoints.getPost.useLazyQuerySubscription()
+  // Читаем запись отдельным хуком, он ничего не запускает
+  const { data, isFetching, isSuccess } = api.endpoints.getPost.useQueryState(id)
+
+  return (
+    <div>
+      <button onClick={() => trigger(id, true)}>Load (prefer cache)</button>
+      {!isSuccess && <div>No data yet</div>}
+      {isFetching && <div>Updating...</div>}
+      {data && <div>{data.title}</div>}
+    </div>
+  )
+}
+```
+
+</Toggle>
+</Toggles>
+
+## Мутации
+
+```tsx role="c"
+const [updatePost, result] = useUpdatePostMutation()
+// result: data, error, isUninitialized, isLoading, isSuccess, isError, originalArgs, reset
+
+const onSave = async () => {
+  // Вызов возвращает promise с результатом { data } или { error }
+  const res = await updatePost({ id: 1, title: 'New' })
+  if ('error' in res) { /* ошибка */ }
+
+  // unwrap: данные или исключение
+  try {
+    const post = await updatePost({ id: 1, title: 'New' }).unwrap()
+  } catch (e) { /* ошибка */ }
+}
+
+// fixedCacheKey: несколько компонентов делят состояние одной мутации
+const [login] = useLoginMutation({ fixedCacheKey: 'login' })      // в форме
+const [, { isLoading }] = useLoginMutation({ fixedCacheKey: 'login' }) // в шапке: видит тот же isLoading
+```
+
+<Note title="Мутации не кэшируются">У мутации нет записи с подписчиками. Её состояние живёт, пока жив компонент или пока не вызван `reset`. Хуков `useMutationState` и `useMutationSubscription` в API нет.</Note>
+
+## Теги
+
+Теги описывают зависимости между запросами и мутациями. Запрос говорит, какие данные он представляет (`providesTags`), мутация говорит, какие данные меняет (`invalidatesTags`). Теги не обновляют данные внутри записи: инвалидация всегда перезапускает запрос целиком.
+
+```ts role="a"
+// Тег: строка или объект { type, id? }. type объявлен в tagTypes, id любой
+providesTags: ['Posts']                                   // только type
+providesTags: [{ type: 'Posts', id: 5 }]                  // конкретная сущность
+providesTags: [{ type: 'Posts', id: 'LIST' }]             // договорённость: «весь список»
+providesTags: (result, error, arg) => [{ type: 'Posts', id: arg }]  // из результата и аргумента
+
+invalidatesTags: ['Posts']                                // все записи, где есть любой Posts
+invalidatesTags: [{ type: 'Posts', id: 5 }]               // только записи с type Posts и id 5
+```
+
+<Cols>
+
+```ts role="a" cap="Инвалидация по типу"
+// Тег без id инвалидирует все записи этого type
+getPosts: build.query({
+  providesTags: ['Posts'],
+})
+addPost: build.mutation({
+  invalidatesTags: ['Posts'],
+})
+// Перезапросятся getPosts и все getPost(id)
+```
+
+```ts role="a" cap="Инвалидация по id"
+getPost: build.query({
+  providesTags: (r, e, id) => [{ type: 'Posts', id }],
+})
+updatePost: build.mutation({
+  invalidatesTags: (r, e, { id }) => [{ type: 'Posts', id }],
+})
+// Перезапросится только getPost(id), список не тронут
+```
+
+</Cols>
+
+RTK Query не знает, что такое `Posts` и `id`. Он сравнивает пары на точное совпадение, а смысл тегов описываешь ты. Зачем теги по id, если список всё равно перезапрашивается: они связывают разные запросы, которые возвращают одну сущность. Если список и карточка помечены тегом `{ type: 'Posts', id: 5 }`, мутация с этим тегом перезапросит оба.
+
+<Note kind="warn" title="Без подписчиков">Если у инвалидированной записи нет подписчиков, она удаляется сразу, а не помечается устаревшей. Следующий подписчик загрузит свежие данные. Если запрос в этот момент ещё идёт, RTK Query дожидается его конца, а потом перезапрашивает или удаляет запись.</Note>
+
+По умолчанию инвалидация откладывается, пока в этом api идёт хотя бы один запрос или мутация, и применяется разом (`invalidationBehavior: 'delayed'`). Значение `'immediately'` применяет её сразу после мутации.
+
+## Опции endpoint
+
+```ts title="services/postsApi.ts" role="a"
+getPost: build.query<Post, number>({
+  // query: описание HTTP-запроса. Строка или объект { url, method, params, body, headers }
+  // Вместо query можно передать queryFn: своя функция вместо baseQuery
+  query: (id) => `posts/${id}`,
+
+  // Преобразует успешный ответ ДО записи в кэш
+  // response: данные из baseQuery; meta: request и response; arg: аргумент вызова
+  transformResponse: (response: { data: Post }, meta, arg) => response.data,
+
+  // Преобразует ошибку ДО того, как она попадёт в error
+  transformErrorResponse: (response, meta, arg) => response.status,
+
+  // result: то, что вернул transformResponse; error: ошибка baseQuery; id: аргумент вызова
+  providesTags: (result, error, id) => [{ type: 'Posts', id }],
+
+  keepUnusedDataFor: 300,   // переопределяет значение из createApi для этого endpoint
+
+  // Вызывается сразу при старте запроса, до ответа
+  async onQueryStarted(id, { dispatch, getState, queryFulfilled, updateCachedData }) {
+    try {
+      const { data, meta } = await queryFulfilled   // resolve, когда данные попали в кэш
+    } catch {
+      // queryFulfilled отклонился: запрос упал
+    }
+  },
+
+  // Вызывается, когда запись создана. Для стримов и cleanup
+  async onCacheEntryAdded(id, { cacheDataLoaded, cacheEntryRemoved, updateCachedData }) {
+    await cacheDataLoaded                  // первые данные уже в кэше
+    const ws = new WebSocket(`wss://api.example.com/posts/${id}`)
+    ws.onmessage = (e) => {
+      // updateCachedData: Immer-патч записи этого endpoint и аргумента
+      updateCachedData((draft) => { Object.assign(draft, JSON.parse(e.data)) })
+    }
+    await cacheEntryRemoved                // запись удалена: подписчиков не осталось
+    ws.close()
+  },
+}),
+
+addPost: build.mutation<Post, NewPost>({
+  query: (body) => ({ url: 'posts', method: 'POST', body }),
+  transformResponse: (response: { data: Post }) => response.data,
+  transformErrorResponse: (response) => response.status,
+  // result: результат transformResponse; newPost: аргумент вызова
+  invalidatesTags: (result, error, newPost) => [{ type: 'Posts', id: 'LIST' }],
+  async onQueryStarted(newPost, { dispatch, queryFulfilled }) { /* как у query */ },
+}),
+```
+
+## Ручное обновление кэша
+
+Теги перезапрашивают запрос целиком. Если это дорого или нужен мгновенный отклик, кэш правят вручную.
+
+```ts title="services/postsApi.ts" role="b"
+updatePost: build.mutation<Post, Partial<Post> & Pick<Post, 'id'>>({
+  query: ({ id, ...patch }) => ({ url: `posts/${id}`, method: 'PATCH', body: patch }),
+
+  // Оптимистичное обновление: показать результат до ответа сервера
+  async onQueryStarted({ id, ...patch }, { dispatch, queryFulfilled }) {
+    const patchResult = dispatch(
+      // updateQueryData(endpoint, arg, recipe): Immer-патч существующей записи
+      api.util.updateQueryData('getPost', id, (draft) => {
+        Object.assign(draft, patch)
+      }),
+    )
+    try {
+      await queryFulfilled
+    } catch {
+      patchResult.undo()   // откат: применяет обратные патчи
+      // или: dispatch(api.util.invalidateTags([{ type: 'Posts', id }]))
+    }
+  },
+}),
+```
+
+```ts role="b"
+// Если записи в кэше нет, recipe не запустится: updateQueryData меняет только существующее
+api.util.updateQueryData('getPost', 1, (draft) => { draft.title = 'X' })
+
+// upsertQueryData: создать запись или перезаписать (после transformResponse и merge)
+await dispatch(api.util.upsertQueryData('getPost', 1, { id: 1, title: 'X' }))
+
+// patchQueryData: применить готовый список JSON-патчей (например inversePatches)
+api.util.patchQueryData('getPost', 1, patchResult.inversePatches)
+
+// patchResult.undo({ ifUnchanged: true }): откатить, только если запись после патча не менялась
+
+// Принудительно пометить теги устаревшими (обычный action)
+dispatch(api.util.invalidateTags([{ type: 'Posts', id: 'LIST' }]))
+
+// Прогреть кэш до перехода на страницу
+dispatch(api.util.prefetch('getPost', 1, { force: false }))
+```
+
+## Чтение кэша
+
+Один и тот же кэш читается двумя способами. Хуки управляют запросом и подпиской, а селекторы читают state как обычное Redux-состояние: ничего не запускают и работают вне React.
+
+```tsx title="features/posts/PostPreview.tsx" role="e"
+import { createSelector } from '@reduxjs/toolkit'
+import { useSelector } from 'react-redux'
+import { api } from '../../services/api'
+
+// api.endpoints.getPost.select(id) возвращает селектор записи для аргумента id.
+// Каждый вызов select создаёт НОВЫЙ селектор, поэтому его оборачивают
+const selectPostResult = (state: RootState, id: number) => api.endpoints.getPost.select(id)(state)
+
+const selectPostData = createSelector([selectPostResult], (result) => result.data)
+
+function PostPreview({ id }: { id: number }) {
+  // Читает уже прогретый кэш. Если записи нет, data будет undefined
+  const post = useSelector((state: RootState) => selectPostData(state, id))
+  return <pre>{JSON.stringify(post, null, 2)}</pre>
+}
+```
+
+Хук подходит компоненту, который отвечает за данные. Селектор подходит компоненту, который гарантированно читает уже загруженный кэш, и коду вне React.
+
+```tsx role="c"
+// selectFromResult: подписать компонент только на нужную часть результата.
+// Без него любое поле результата (isFetching, requestId...) вызывает ререндер
+const { post } = api.useGetPostsQuery(undefined, {
+  selectFromResult: ({ data }) => ({
+    post: data?.find((p) => p.id === id),   // результат сравнивается поверхностно: нужен стабильный
+  }),
+})
+```
+
+## Пагинация
+
+Три способа запрашивать страницами. Сервер принимает номер страницы и размер, либо смещение и лимит, либо курсор: маркер последнего элемента, который стабильнее при вставках и удалениях.
+
+```ts role="d"
+// page-based:   GET /items?page=3&pageSize=20     → items, page, totalPages
+// offset-based: GET /items?offset=40&limit=20     → items, offset, totalCount
+// cursor-based: GET /items?limit=20&cursor=abc123 → items, nextCursor, hasMore
+```
+
+`build.infiniteQuery` хранит все загруженные страницы в одной записи. Функция `query` получает `queryArg` от компонента и `pageParam` от RTK Query.
+
+<Cols>
+
+```ts role="a" cap="Page-based"
+getUsers: build.infiniteQuery<
+  UserPage,                          // ответ сервера на одну страницу
+  { limit: number; search: string }, // queryArg: задаёт компонент
+  number                             // pageParam: номер страницы
+>({
+  query: ({ queryArg, pageParam }) => ({
+    url: '/users',
+    params: { ...queryArg, page: pageParam },
+  }),
+  infiniteQueryOptions: {
+    initialPageParam: 1,
+    // Решает твой код: что считать следующей страницей
+    getNextPageParam: (lastPage, allPages, lastPageParam) =>
+      lastPage.hasNext ? lastPageParam + 1 : undefined,   // undefined: страниц больше нет
+  },
+}),
+```
+
+```ts role="a" cap="Cursor-based"
+getUsers: build.infiniteQuery<
+  UserPage,
+  { limit: number; search: string },
+  string | null                      // pageParam: курсор
+>({
+  query: ({ queryArg, pageParam }) => ({
+    url: '/users',
+    params: { ...queryArg, cursor: pageParam },
+  }),
+  infiniteQueryOptions: {
+    initialPageParam: null,          // у первой страницы курсора нет
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+  },
+}),
+```
+
+</Cols>
+
+```tsx role="c"
+const { data, fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } =
+  api.endpoints.getUsers.useInfiniteQuery({ limit: 20, search: 'john' })
+
+// data = { pages: UserPage[], pageParams: number[] }
+const users = data?.pages.flatMap((p) => p.items) ?? []
+
+// Первый запрос: GET /users?limit=20&search=john&page=1
+// fetchNextPage(): getNextPageParam вернул 2, уходит GET ...&page=2
+
+<button disabled={!hasNextPage || isFetching} onClick={() => fetchNextPage()}>
+  {isFetchingNextPage ? 'Loading...' : 'Load more'}
+</button>
+```
+
+## baseQuery
+
+`fetchBaseQuery` это тонкая обёртка над `fetch`. Она настраивается один раз, а каждый endpoint описывает только свою часть запроса.
+
+```ts title="services/api.ts" role="d"
+const baseQuery = fetchBaseQuery({
+  baseUrl: '/api',
+  // Вызывается перед каждым запросом: общее место для токена
+  prepareHeaders: (headers, { getState, endpoint, type, forced }) => {
+    const token = (getState() as RootState).auth.token
+    if (token) headers.set('authorization', `Bearer ${token}`)
+    return headers
+  },
+  timeout: 10000,             // мс
+  credentials: 'include',     // как у fetch
+})
+
+// Что endpoint возвращает из query: строку или объект
+query: () => ({
+  url: '/users',
+  method: 'POST',
+  params: { page: 1 },            // query string
+  body: { name: 'John' },         // JSON
+  headers: { 'x-custom': '1' },
+  responseHandler: 'json',        // 'json' | 'text' | 'content-type' | (response) => Promise
+  validateStatus: (res, body) => res.status === 200,   // что считать успехом
+  timeout: 5000,                  // переопределяет значение из fetchBaseQuery
+})
+```
+
+## Типовые задачи
+
+Каждый случай построен на примере с постами из части 2.
+
+<Toggles>
+<Toggle title="Не запускать запрос, пока нет id" sub="Опция skip или skipToken">
+
+```tsx role="c"
+import { skipToken } from '@reduxjs/toolkit/query'
+
+// skip: хук возвращает isUninitialized, запрос не идёт
+const { data } = useGetPostQuery(id, { skip: !id })
+
+// skipToken: то же, но TypeScript знает, что аргумент не нужен (id может быть undefined)
+const { data: post } = useGetPostQuery(id ?? skipToken)
+```
+
+</Toggle>
+<Toggle title="Загрузить данные по клику" sub="useLazyQuery и await trigger">
+
+```tsx role="c"
+const [trigger, { isFetching }] = useLazyGetPostsQuery()
+
+const onSearch = async () => {
+  // Promise с результатом именно этого вызова
+  const result = await trigger({ search: 'john' })
+  console.log(result.data)
+}
+// trigger(args)  — новый запуск с этими аргументами
+// refetch()      — повторить текущий запрос
+```
+
+</Toggle>
+<Toggle title="Обновить пост мгновенно, откатить при ошибке" sub="updateQueryData в onQueryStarted">
+
+```ts role="b"
+updatePost: build.mutation<Post, Partial<Post> & Pick<Post, 'id'>>({
+  query: ({ id, ...patch }) => ({ url: `posts/${id}`, method: 'PATCH', body: patch }),
+  async onQueryStarted({ id, ...patch }, { dispatch, queryFulfilled }) {
+    // 1. Меняем и карточку, и строку в списке
+    const patches = [
+      dispatch(api.util.updateQueryData('getPost', id, (d) => { Object.assign(d, patch) })),
+      dispatch(api.util.updateQueryData('getPosts', undefined, (d) => {
+        const item = d.find((p) => p.id === id)
+        if (item) Object.assign(item, patch)
+      })),
+    ]
+    // 2. Сервер отказал: откатываем оба патча
+    queryFulfilled.catch(() => patches.forEach((p) => p.undo()))
+  },
+}),
+```
+
+</Toggle>
+<Toggle title="Опрашивать сервер, пока вкладка активна" sub="pollingInterval и skipPollingIfUnfocused">
+
+```tsx role="c"
+const { data } = useGetPostsQuery(undefined, {
+  pollingInterval: 10000,        // каждые 10 секунд, пока есть подписчик
+  skipPollingIfUnfocused: true,  // вкладка в фоне: не опрашивать
+})
+// Если нужно регулировать частоту динамически:
+// pollingInterval: (cacheEntry) => (cacheEntry?.data?.length ? 5000 : 30000)
+```
+
+</Toggle>
+<Toggle title="Получать обновления по WebSocket" sub="onCacheEntryAdded и updateCachedData">
+
+```ts role="d"
+getPosts: build.query<Post[], void>({
+  query: () => 'posts',
+  async onCacheEntryAdded(_arg, { cacheDataLoaded, cacheEntryRemoved, updateCachedData }) {
+    const ws = new WebSocket('wss://api.example.com/posts')
+    try {
+      await cacheDataLoaded            // сначала дождаться обычного ответа
+      ws.onmessage = (event) => {
+        const post: Post = JSON.parse(event.data)
+        updateCachedData((draft) => { draft.unshift(post) })   // дописать в кэш
+      }
+    } catch {
+      // cacheDataLoaded отклонился: запись удалили до загрузки
+    }
+    await cacheEntryRemoved            // подписчиков не осталось
+    ws.close()                         // cleanup
+  },
+}),
+```
+
+</Toggle>
+<Toggle title="Прогреть кэш до перехода на страницу" sub="usePrefetch">
+
+```tsx role="c"
+function PostLink({ id }: { id: number }) {
+  const prefetchPost = api.usePrefetch('getPost')
+
+  return (
+    <a
+      href={`/posts/${id}`}
+      // Наведение: запрос идёт заранее. ifOlderThan: не чаще, чем раз в 35 секунд
+      onMouseEnter={() => prefetchPost(id, { ifOlderThan: 35 })}
+    >
+      Open
+    </a>
+  )
+}
+// { force: true } запрашивает всегда
+```
+
+</Toggle>
+<Toggle title="Один компонент читает, другой загружает" sub="useQuerySubscription и useQueryState">
+
+```tsx role="c"
+// Layout держит запись живой и опрашивает, но не перерисовывается из-за данных
+function Layout() {
+  api.endpoints.getPosts.useQuerySubscription(undefined, { pollingInterval: 30000 })
+  return <Outlet />
+}
+
+// Страница только читает то, что уже загружено
+function PostsCounter() {
+  const { data } = api.endpoints.getPosts.useQueryState()
+  return <span>{data?.length ?? 0}</span>
+}
+```
+
+</Toggle>
+<Toggle title="Реагировать на ответ API в обычном slice" sub="matchFulfilled в extraReducers">
+
+```ts title="features/auth/authSlice.ts" role="b"
+const authSlice = createSlice({
+  name: 'auth',
+  initialState: { token: null as string | null },
+  reducers: {},
+  extraReducers: (builder) => {
+    // Любой endpoint даёт matchPending, matchFulfilled и matchRejected
+    builder.addMatcher(authApi.endpoints.login.matchFulfilled, (state, action) => {
+      state.token = action.payload.token
+    })
+  },
+})
+```
+
+</Toggle>
+<Toggle title="Показать ошибку мутации в форме" sub="unwrap и transformErrorResponse">
+
+```ts role="a"
+// В endpoint: привести ошибку к формату, удобному форме
+login: build.mutation<User, Credentials>({
+  query: (body) => ({ url: 'login', method: 'POST', body }),
+  transformErrorResponse: (response: { status: number; data: { field?: string; message: string } }) =>
+    response.data,
+}),
+```
+
+```tsx role="c"
+const [login] = useLoginMutation()
+
+const onSubmit = async (values: Credentials) => {
+  try {
+    await login(values).unwrap()
+  } catch (e) {
+    // e: то, что вернул transformErrorResponse
+    const err = e as { field?: 'email' | 'password'; message: string }
+    setError(err.field ?? 'root', { message: err.message })
+  }
+}
+```
+
+</Toggle>
+<Toggle title="Сбросить кэш при выходе" sub="resetApiState">
+
+```ts role="b"
+// Удаляет все записи, все запросы становятся uninitialized
+dispatch(api.util.resetApiState())
+
+// Вместе с остальным state: каждый slice сбрасывается при действии loggedOut,
+// а для API нужен этот отдельный dispatch
+const onLogout = () => {
+  dispatch(loggedOut())
+  dispatch(api.util.resetApiState())
+}
+```
+
+</Toggle>
+<Toggle title="Перерисовывать компонент только от нужного поля" sub="selectFromResult">
+
+```tsx role="c"
+// Без selectFromResult компонент перерисуется при смене isFetching, requestId и т.д.
+const { count } = useGetPostsQuery(undefined, {
+  selectFromResult: ({ data }) => ({ count: data?.length ?? 0 }),
+})
+
+// Для мутации: один ререндер на вызов вместо серии статусов
+const [addPost] = useAddPostMutation({ selectFromResult: () => ({}) })
+```
+
+</Toggle>
+</Toggles>
+
+## Справочник
+
+В каждом блоке вызов с комментариями: что принимает, что возвращает.
+
+### createApi
+
+```ts role="a"
+const api = createApi({
+  baseQuery,                  // обязателен: fetchBaseQuery(...) или своя функция
+  endpoints: (build) => ({}), // обязателен: build.query, build.mutation, build.infiniteQuery
+  reducerPath: 'api',         // ключ в state. По умолчанию 'api'
+  tagTypes: ['Posts'],        // допустимые типы тегов
+  keepUnusedDataFor: 60,      // секунд хранить запись без подписчиков. По умолчанию 60
+  refetchOnMountOrArgChange: false, // boolean | число секунд. По умолчанию false
+  refetchOnFocus: false,      // boolean | число секунд. Нужен setupListeners
+  refetchOnReconnect: false,  // boolean | число секунд. Нужен setupListeners
+  invalidationBehavior: 'delayed',  // 'delayed' | 'immediately'
+  serializeQueryArgs: ({ endpointName, queryArgs }) => `${endpointName}(${JSON.stringify(queryArgs)})`,
+  extractRehydrationInfo,     // восстановление кэша при SSR/persist
+})
+
+// Возвращает api:
+api.reducer, api.reducerPath, api.middleware   // подключаются в configureStore
+api.endpoints.getPost                          // объект endpoint (ниже)
+api.injectEndpoints({ endpoints, overrideExisting })   // добавить endpoints позже
+api.enhanceEndpoints({ addTagTypes, endpoints })       // дополнить существующие
+api.util                                       // служебные actions (ниже)
+api.useGetPostQuery, api.usePrefetch ...       // сгенерированные хуки
+```
+
+### build.query и build.mutation
+
+```ts role="a"
+build.query<ResultType, QueryArg>({
+  query,                  // (arg) => string | FetchArgs; взаимоисключающе с queryFn
+  queryFn,                // (arg, api, extraOptions, baseQuery) => { data } | { error }
+  transformResponse,      // (baseQueryResult, meta, arg) => ResultType
+  transformErrorResponse, // (baseQueryError, meta, arg) => новая ошибка
+  providesTags,           // массив или (result, error, arg) => массив
+  keepUnusedDataFor,      // секунды, для этого endpoint
+  onQueryStarted,         // async (arg, { dispatch, getState, extra, requestId, queryFulfilled, getCacheEntry, updateCachedData })
+  onCacheEntryAdded,      // async (arg, { cacheDataLoaded, cacheEntryRemoved, getCacheEntry, updateCachedData, dispatch, getState, extra, requestId })
+  serializeQueryArgs,     // ключ записи для этого endpoint
+  merge,                  // (currentCache, newItems) => void: склеить страницы в одну запись
+  forceRefetch,           // ({ currentArg, previousArg, state, endpointState }) => boolean
+  extraOptions,           // уходит в baseQuery третьим аргументом
+})
+
+build.mutation<ResultType, QueryArg>({
+  query, queryFn, transformResponse, transformErrorResponse,
+  invalidatesTags,        // массив или (result, error, arg) => массив
+  onQueryStarted,         // то же, но без updateCachedData
+  onCacheEntryAdded,
+})
+
+build.infiniteQuery<ResultType, QueryArg, PageParam>({
+  query: ({ queryArg, pageParam }) => ({ /* ... */ }),
+  infiniteQueryOptions: {
+    initialPageParam,     // обязателен
+    getNextPageParam,     // обязателен: (lastPage, allPages, lastPageParam, allPageParams, queryArg) => PageParam | undefined | null
+    getPreviousPageParam, // необязателен
+    maxPages,             // сколько страниц держать в записи
+  },
+})
+```
+
+### Query hook
+
+```ts role="c"
+const result = api.useGetPostQuery(arg /* или skipToken */, {
+  skip,                       // true: не запускать
+  pollingInterval,            // мс | (cacheEntry) => мс
+  skipPollingIfUnfocused,     // не опрашивать фоновую вкладку
+  refetchOnMountOrArgChange,  // boolean | секунды
+  refetchOnFocus,             // boolean | секунды
+  refetchOnReconnect,         // boolean | секунды
+  selectFromResult,           // (result) => часть результата
+})
+
+result = {
+  originalArgs,        // аргументы запроса
+  data,                // последние успешные данные
+  currentData,         // данные для текущего arg
+  error,
+  requestId,
+  endpointName,
+  startedTimeStamp,    // начало последнего запроса
+  fulfilledTimeStamp,  // конец последнего успешного
+  isUninitialized,     // запрос не запускался
+  isLoading,           // первый запрос идёт, данных нет
+  isFetching,          // идёт любой запрос
+  isSuccess,
+  isError,
+  refetch,             // () => promise
+}
+```
+
+### Lazy query hook
+
+```ts role="c"
+const [trigger, result, lastPromiseInfo] = api.useLazyGetPostQuery(options)
+// options: pollingInterval, skipPollingIfUnfocused, refetchOnReconnect, refetchOnFocus, selectFromResult
+// (без skip и refetchOnMountOrArgChange)
+
+trigger(arg, preferCacheValue?)   // true: взять кэш, если запись есть
+// Возвращает promise с unwrap(), abort(), unsubscribe(), refetch(), arg, requestId
+// result: те же поля, что у query hook
+```
+
+### Mutation hook
+
+```ts role="c"
+const [trigger, result] = api.useAddPostMutation({
+  fixedCacheKey,      // общий ключ состояния для нескольких компонентов
+  selectFromResult,
+})
+
+trigger(arg)          // promise { data } | { error } с unwrap(), abort(), reset(), requestId
+
+result = {
+  originalArgs,       // при fixedCacheKey всегда undefined
+  data,               // результат последней успешной мутации (после transformResponse)
+  error,              // ошибка последней мутации (после transformErrorResponse)
+  endpointName,
+  startedTimeStamp,
+  fulfilledTimeStamp,
+  isUninitialized, isLoading, isSuccess, isError,
+  reset,              // () => void: вернуть состояние «не запускалась»
+}
+```
+
+### Infinite query hook
+
+```ts role="c"
+const result = api.endpoints.getUsers.useInfiniteQuery(arg, {
+  initialPageParam,          // переопределить начальный pageParam
+  refetchCachedPages,        // перезапрашивать ли все загруженные страницы при refetch
+  // + опции query hook
+})
+
+result = {
+  // все поля query hook, где data и currentData = { pages, pageParams }
+  fetchNextPage, fetchPreviousPage,
+  hasNextPage, hasPreviousPage,
+  isFetchingNextPage, isFetchingPreviousPage,
+  isFetchNextPageError, isFetchPreviousPageError,
+  refetch,                   // ({ refetchCachedPages? })
+}
+```
+
+### api.endpoints
+
+```ts role="e"
+// Хуки на endpoint
+api.endpoints.getPost.useQuery(arg, options)
+api.endpoints.getPost.useQueryState(arg, { skip, selectFromResult })       // только чтение
+api.endpoints.getPost.useQuerySubscription(arg, options)                    // запуск и подписка
+api.endpoints.getPost.useLazyQuery(options)
+api.endpoints.getPost.useLazyQuerySubscription(options)
+api.endpoints.getUsers.useInfiniteQuery(arg, options)
+api.endpoints.getUsers.useInfiniteQueryState(arg, options)
+api.endpoints.getUsers.useInfiniteQuerySubscription(arg, options)
+api.endpoints.addPost.useMutation(options)
+
+// Не хуки
+api.endpoints.getPost.select(arg | skipToken)        // (state) => результат записи; новый селектор на каждый вызов
+api.endpoints.addPost.select(requestId | skipToken)  // селектор состояния мутации
+api.endpoints.getPost.initiate(arg, { subscribe, forceRefetch, subscriptionOptions, retainFor })
+//   thunk для dispatch. Promise с unwrap, refetch, unsubscribe, updateSubscriptionOptions, isSubscribed
+api.endpoints.getPost.getRunningQuery(arg)           // промис идущего запроса или undefined
+api.endpoints.getPost.matchPending / matchFulfilled / matchRejected   // matchers для extraReducers
+```
+
+### api.util
+
+```ts role="b"
+api.util.updateQueryData(endpoint, arg, recipe, updateProvided?)
+//   Immer-патч существующей записи. Возвращает { patches, inversePatches, undo({ ifUnchanged? }) }
+api.util.upsertQueryData(endpoint, arg, newData)    // создать или перезаписать запись. Promise
+api.util.patchQueryData(endpoint, arg, patches)     // применить JSON-патчи
+api.util.prefetch(endpoint, arg, { ifOlderThan?: false | секунды } | { force?: boolean })
+api.util.invalidateTags(tags)                       // обычный action: пометить теги недействительными
+api.util.resetApiState()                            // удалить весь кэш
+api.util.getRunningQueriesThunk() / getRunningMutationsThunk()   // для ожидания запросов (SSR)
+api.util.selectInvalidatedBy(state, tags)           // какие записи сейчас затронул бы тег
+api.util.selectCachedArgsForQuery(state, endpoint)  // все аргументы, для которых есть записи
+```
+
+### fetchBaseQuery
+
+```ts role="d"
+fetchBaseQuery({
+  baseUrl,           // префикс для всех url
+  prepareHeaders,    // (headers, { getState, arg, extra, endpoint, type, forced }) => headers
+  fetchFn,           // своя реализация fetch
+  paramsSerializer,  // (params) => строка query
+  timeout,           // мс
+  jsonContentType,   // по умолчанию 'application/json'
+  isJsonContentType, // (headers) => boolean
+  // + любые опции RequestInit: credentials, mode, cache ...
+})
+// FetchArgs: url, method, params, body, headers, responseHandler, validateStatus, timeout
+// responseHandler и validateStatus задаются только в запросе, не в fetchBaseQuery
+```
+
+### setupListeners и хуки React
+
+```ts role="f"
+const unsubscribe = setupListeners(store.dispatch, customHandler?)
+// Нужен api.middleware в store и включённые refetchOnFocus/refetchOnReconnect.
+// По умолчанию слушает focus, visibilitychange, online, offline на window.
+// Вручную: dispatch(api.internalActions.onFocus())
+
+const prefetch = api.usePrefetch('getPost', { ifOlderThan: 35, force: false })
+prefetch(arg, overrideOptions?)
+
+skipToken   // import { skipToken } from '@reduxjs/toolkit/query'
+```
+
+## Итог
+
+<Summary title="Путь одного запроса">
+<span data-role="c">Хук подписывается на запись по ключу «endpoint и аргументы»,</span> <span data-role="a">middleware решает, нужен ли запрос,</span> <span data-role="d">сеть возвращает данные,</span> <span data-role="b">кэш в Redux хранит их, пока есть подписчики или таймер `keepUnusedDataFor`,</span> <span data-role="a">а теги и события вроде фокуса сообщают, что данные пора перезапросить.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="RTK Query перезапрашивает данные, когда они устарели по времени.">
+
+В нём нет состояния «устарело по времени» и нет аналога `staleTime`. Запрос идёт по событию: тег, маунт с флагом, фокус, сеть, polling, ручной `refetch`.
+
+</Toggle>
+<Toggle title="Инвалидированная запись без подписчиков помечается устаревшей и обновится при следующем маунте.">
+
+Запись без подписчиков удаляется сразу. Следующий подписчик создаёт её заново и делает запрос.
+
+</Toggle>
+<Toggle title="keepUnusedDataFor определяет, когда данные становятся несвежими.">
+
+Он задаёт только срок хранения записи после ухода последнего подписчика. На свежесть данных он не влияет.
+
+</Toggle>
+<Toggle title="Тег с id обновляет одну сущность внутри списка.">
+
+Инвалидация всегда перезапускает запрос целиком. Теги с id нужны, чтобы связать список и карточку одной сущности, а не чтобы пропатчить массив.
+
+</Toggle>
+<Toggle title="isLoading равен true при каждом перезапросе.">
+
+`isLoading` означает «идёт первый запрос, данных ещё нет». Для любого запроса, в том числе фонового refetch, используют `isFetching`.
+
+</Toggle>
+<Toggle title="useQueryState запускает запрос.">
+
+Он только читает запись из store. Если никто другой её не запустил, он вернёт пустое состояние.
+
+</Toggle>
+<Toggle title="refetchOnFocus работает сам, достаточно флага.">
+
+Нужны ещё `api.middleware` в store и вызов `setupListeners(store.dispatch)`.
+
+</Toggle>
+<Toggle title="Запросы с одинаковым ответом делят одну запись.">
+
+Запись определяется именем endpoint и аргументами. `getPost(1)` и `getPost(2)` независимы, даже если сервер вернул бы одно и то же.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="endpoint">A description of one operation of the API: a query (read) or a mutation (write).</Term>
+<Term name="cache entry">One record in `state.api.queries`, identified by the endpoint name and its serialized arguments.</Term>
+<Term name="query cache key">The string that identifies a cache entry, built from the endpoint name and arguments. For example `getPost(2)`.</Term>
+<Term name="subscription">A registered user of a cache entry, usually a mounted component. An entry without subscribers is a removal candidate.</Term>
+<Term name="tag">A label `{ type, id? }` that a query provides and a mutation invalidates. RTK Query compares tags by exact match.</Term>
+<Term name="invalidation">Declaring that data can no longer be trusted. Entries with subscribers are refetched, entries without subscribers are removed.</Term>
+<Term name="refetch">Running the request again for an existing cache entry.</Term>
+<Term name="baseQuery">The function that sends every request. `fetchBaseQuery` is the built-in one.</Term>
+<Term name="optimistic update">Changing the cache before the server answers, with a rollback by `patchResult.undo()` on failure.</Term>
+<Term name="document cache">A cache model where the unit of storage is the result of a specific request. RTK Query works this way.</Term>
+<Term name="normalized cache">A cache model where data is stored once per entity id and queries reference entities. Apollo and Relay work this way.</Term>
+<Term name="skipToken">A special argument that makes a hook behave as if `skip` were set, with TypeScript accepting a missing argument.</Term>
+</Glossary>
+
+Версии и API: Redux Toolkit 2.x (последний релиз 2.16.0). Сверено с документацией на redux.js.org по состоянию на 09.12.2026. Версия, в которой появились infinite queries, в документации не указана.
