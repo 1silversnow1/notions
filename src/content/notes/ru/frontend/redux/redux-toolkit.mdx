@@ -2,5 +2,1842 @@
 title: Redux Toolkit
 icon: 🧰
 order: 30
-status: stub
+status: draft
+description: Быстрый старт, один полный пример, разбор частей, use cases и справочник API по Redux Toolkit.
+legend:
+  - role: a
+    label: "Store и его настройка"
+  - role: b
+    label: "Slice: state и reducers"
+  - role: c
+    label: "React-компонент"
+  - role: d
+    label: "Async: thunk, API-клиент, middleware"
+  - role: e
+    label: "Selectors: чтение state"
+  - role: f
+    label: "Сервер и общее"
 ---
+
+Redux Toolkit это официальный набор инструментов для Redux: `configureStore`, `createSlice`, `createAsyncThunk`, entity adapter и готовые проверки. Provider и хуки React Redux (`useSelector`, `useDispatch`) здесь только используются в примерах, их разбор на странице <PageLink to="frontend/redux/react-redux" />. Идея Redux и ядро: <PageLink to="frontend/redux" /> и <PageLink to="frontend/redux/redux-core" />.
+
+## Установка
+
+<Tabs>
+<Tab label="npm">
+
+```bash
+npm install @reduxjs/toolkit react-redux
+```
+
+</Tab>
+<Tab label="yarn">
+
+```bash
+yarn add @reduxjs/toolkit react-redux
+```
+
+</Tab>
+</Tabs>
+
+Дальше четыре файла: `store`, `slice`, `Provider` и компонент. Это минимальный todo-список, и тот же список расширяется до конца страницы.
+
+## Store
+
+```ts title="app/store.ts" role="a"
+import { configureStore } from '@reduxjs/toolkit'
+import todosReducer from '../features/todos/todosSlice'
+
+export const store = configureStore({
+  reducer: {
+    // Ключ объекта = имя ветки в state: state.todos
+    todos: todosReducer,
+  },
+})
+
+// Типы выводятся из самого store, руками их не пишут
+export type RootState = ReturnType<typeof store.getState>
+export type AppDispatch = typeof store.dispatch
+```
+
+`configureStore` собирает reducers в один, подключает thunk, проверки в dev-режиме и Redux DevTools. Что именно он добавляет, разобрано в разделе «Что configureStore добавляет сам».
+
+## Slice
+
+```ts title="features/todos/todosSlice.ts" role="b"
+import { createSlice, PayloadAction } from '@reduxjs/toolkit'
+
+type Todo = { id: string; title: string; completed: boolean }
+type TodosState = { items: Todo[] }
+
+const initialState: TodosState = { items: [] }
+
+const todosSlice = createSlice({
+  name: 'todos',            // префикс type: 'todos/todoAdded'
+  initialState,
+  reducers: {
+    // Внутри reducer state можно «мутировать». Это Immer:
+    // снаружи из мутаций получается новый immutable state
+    todoAdded(state, action: PayloadAction<Todo>) {
+      state.items.push(action.payload)
+    },
+    todoToggled(state, action: PayloadAction<string>) {
+      const todo = state.items.find((t) => t.id === action.payload)
+      if (todo) todo.completed = !todo.completed
+    },
+    todoRemoved(state, action: PayloadAction<string>) {
+      state.items = state.items.filter((t) => t.id !== action.payload)
+    },
+  },
+})
+
+// Для каждого ключа из reducers RTK сам создал action creator
+export const { todoAdded, todoToggled, todoRemoved } = todosSlice.actions
+
+// Один reducer на весь slice. Его подключает configureStore
+export default todosSlice.reducer
+```
+
+Вызов `todoToggled('1')` возвращает plain object `{ type: 'todos/todoToggled', payload: '1' }`. Этот object и есть action.
+
+## Provider
+
+```tsx title="main.tsx" role="a"
+import ReactDOM from 'react-dom/client'
+import { Provider } from 'react-redux'
+import { store } from './app/store'   // именованный экспорт, как в store.ts
+import App from './App'
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  // Provider кладёт store в React Context: все компоненты внутри видят его
+  <Provider store={store}>
+    <App />
+  </Provider>,
+)
+```
+
+## Компонент
+
+```tsx title="features/todos/TodoList.tsx" role="c"
+import { useDispatch, useSelector } from 'react-redux'
+import type { AppDispatch, RootState } from '../../app/store'
+import { todoToggled, todoRemoved } from './todosSlice'
+
+export function TodoList() {
+  // useSelector: читает кусок state и перерисовывает компонент,
+  // когда результат селектора изменился (сравнение через ===)
+  const items = useSelector((state: RootState) => state.todos.items)
+
+  // useDispatch: возвращает функцию dispatch из store
+  const dispatch = useDispatch<AppDispatch>()
+
+  return (
+    <ul>
+      {items.map((t) => (
+        <li key={t.id}>
+          <input
+            type="checkbox"
+            checked={t.completed}
+            onChange={() => dispatch(todoToggled(t.id))}
+          />
+          {t.title}
+          <button onClick={() => dispatch(todoRemoved(t.id))}>×</button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+```
+
+<Note kind="warn" title="Типы">Запись `useSelector((state: RootState) => …)` повторять в каждом компоненте неудобно. Готовые типизированные хуки `useAppSelector` и `useAppDispatch` показаны в разделе про TypeScript.</Note>
+
+## Todos с сервером
+
+Тот же список теперь загружается с сервера, добавляет задачи оптимистично, фильтруется и считает счётчики. В примере задействованы все слои: API-клиент, slice с thunks и entity adapter, selectors, компоненты и store.
+
+```ts title="api/client.ts" role="d"
+export type Todo = { id: string; title: string; completed: boolean }
+
+export const api = {
+  // signal нужен, чтобы запрос можно было отменить (abort)
+  async listTodos(signal?: AbortSignal): Promise<Todo[]> {
+    const res = await fetch('https://jsonplaceholder.typicode.com/todos?_limit=20', { signal })
+    if (!res.ok) throw new Error('Failed to load todos')
+    const data = await res.json()
+    // Приводим ответ сервера к форме Todo
+    return data.map((t: any) => ({ id: String(t.id), title: t.title, completed: Boolean(t.completed) }))
+  },
+
+  async createTodo(title: string, signal?: AbortSignal): Promise<Todo> {
+    const res = await fetch('https://jsonplaceholder.typicode.com/todos', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, completed: false }),
+      signal,
+    })
+    if (!res.ok) throw new Error('Failed to create todo')
+    const data = await res.json()
+    return { id: String(data.id), title, completed: false }
+  },
+}
+```
+
+```ts title="features/todos/todosSlice.ts" role="b"
+import {
+  createAsyncThunk, createEntityAdapter, createSlice, PayloadAction,
+} from '@reduxjs/toolkit'
+import { api, Todo } from '../../api/client'
+
+// Adapter хранит список как { ids: [], entities: { [id]: Todo } }
+// и даёт готовые операции: addOne, updateOne, removeOne, setAll ...
+const todosAdapter = createEntityAdapter<Todo>({
+  sortComparer: (a, b) => a.title.localeCompare(b.title), // порядок в ids
+})
+
+// getInitialState добавляет к { ids, entities } свои поля
+const initialState = todosAdapter.getInitialState({
+  status: 'idle' as 'idle' | 'loading' | 'succeeded' | 'failed',
+  error: null as string | null,
+})
+
+// createAsyncThunk('префикс', payloadCreator) создаёт три action types:
+// 'todos/fetchTodos/pending', '.../fulfilled', '.../rejected'
+export const fetchTodos = createAsyncThunk('todos/fetchTodos', async (_arg: void, { signal }) => {
+  return api.listTodos(signal) // то, что вернули, станет payload у fulfilled
+})
+
+export const addTodo = createAsyncThunk(
+  'todos/addTodo',
+  async ({ title }: { title: string; clientId: string }, { signal }) => {
+    return api.createTodo(title, signal)
+  },
+)
+
+const todosSlice = createSlice({
+  name: 'todos',
+  initialState,
+  reducers: {
+    todoToggled(state, action: PayloadAction<string>) {
+      const todo = state.entities[action.payload]
+      if (todo) todo.completed = !todo.completed
+    },
+    todoRemoved(state, action: PayloadAction<string>) {
+      todosAdapter.removeOne(state, action.payload)
+    },
+  },
+  // extraReducers: реакция на actions, которых нет в reducers (здесь: thunks)
+  extraReducers: (builder) => {
+    builder
+      .addCase(fetchTodos.pending, (state) => {
+        state.status = 'loading'
+        state.error = null
+      })
+      .addCase(fetchTodos.fulfilled, (state, action) => {
+        state.status = 'succeeded'
+        todosAdapter.setAll(state, action.payload)
+      })
+      .addCase(fetchTodos.rejected, (state, action) => {
+        state.status = 'failed'
+        state.error = action.error.message ?? 'Unknown error'
+      })
+
+      // Оптимистичное добавление: строка появляется до ответа сервера
+      .addCase(addTodo.pending, (state, action) => {
+        const { title, clientId } = action.meta.arg   // аргумент вызова addTodo(...)
+        todosAdapter.addOne(state, { id: clientId, title, completed: false })
+      })
+      .addCase(addTodo.fulfilled, (state, action) => {
+        // Заменяем временный id (clientId) на настоящий id сервера
+        todosAdapter.removeOne(state, action.meta.arg.clientId)
+        todosAdapter.addOne(state, action.payload)
+      })
+      .addCase(addTodo.rejected, (state, action) => {
+        // Откат: убираем строку, которую показали заранее
+        todosAdapter.removeOne(state, action.meta.arg.clientId)
+        state.error = action.error.message ?? 'Create failed'
+      })
+  },
+})
+
+export const { todoToggled, todoRemoved } = todosSlice.actions
+export default todosSlice.reducer
+
+// Готовые мемоизированные селекторы адаптера. Аргумент: как достать slice из корня
+export const {
+  selectAll: selectAllTodos,
+  selectById: selectTodoById,
+} = todosAdapter.getSelectors((state: { todos: ReturnType<typeof todosSlice.reducer> }) => state.todos)
+
+export const selectTodosStatus = (s: { todos: { status: string } }) => s.todos.status
+export const selectTodosError = (s: { todos: { error: string | null } }) => s.todos.error
+```
+
+```ts title="features/filters/filtersSlice.ts" role="b"
+import { createSlice, PayloadAction } from '@reduxjs/toolkit'
+
+type Show = 'all' | 'active' | 'completed'
+
+const filtersSlice = createSlice({
+  name: 'filters',
+  initialState: { query: '', show: 'all' as Show },
+  reducers: {
+    querySet(state, action: PayloadAction<string>) { state.query = action.payload },
+    showSet(state, action: PayloadAction<Show>) { state.show = action.payload },
+  },
+})
+
+export const { querySet, showSet } = filtersSlice.actions
+export default filtersSlice.reducer
+```
+
+```ts title="features/todos/selectors.ts" role="e"
+import { createSelector } from '@reduxjs/toolkit'
+import { selectAllTodos } from './todosSlice'
+import type { RootState } from '../../app/store'
+
+const selectFilters = (state: RootState) => state.filters
+
+// createSelector: пересчитывает только когда изменился один из входов.
+// Иначе возвращает прошлый результат (ту же ссылку), и useSelector не перерисовывает компонент.
+export const selectVisibleTodos = createSelector(
+  [selectAllTodos, selectFilters],   // входы
+  (todos, filters) => {             // функция вычисления получает значения входов
+    const q = filters.query.trim().toLowerCase()
+    const byShow =
+      filters.show === 'active' ? todos.filter((t) => !t.completed)
+      : filters.show === 'completed' ? todos.filter((t) => t.completed)
+      : todos
+    return q ? byShow.filter((t) => t.title.toLowerCase().includes(q)) : byShow
+  },
+)
+
+export const selectActiveCount = createSelector([selectAllTodos], (todos) =>
+  todos.reduce((acc, t) => acc + (t.completed ? 0 : 1), 0),
+)
+```
+
+```ts title="app/store.ts" role="a"
+import { configureStore } from '@reduxjs/toolkit'
+import todosReducer from '../features/todos/todosSlice'
+import filtersReducer from '../features/filters/filtersSlice'
+import { useDispatch, useSelector } from 'react-redux'
+
+export const store = configureStore({
+  reducer: { todos: todosReducer, filters: filtersReducer },
+})
+
+export type RootState = ReturnType<typeof store.getState>
+export type AppDispatch = typeof store.dispatch
+
+// Хуки с уже подставленными типами (React Redux 9.1+)
+export const useAppDispatch = useDispatch.withTypes<AppDispatch>()
+export const useAppSelector = useSelector.withTypes<RootState>()
+```
+
+```tsx title="features/todos/TodosToolbar.tsx" role="c"
+import { useEffect, useRef, useState } from 'react'
+import { nanoid } from '@reduxjs/toolkit'
+import { useAppDispatch, useAppSelector } from '../../app/store'
+import { addTodo, fetchTodos, selectTodosError, selectTodosStatus } from './todosSlice'
+import { selectActiveCount } from './selectors'
+import { querySet, showSet } from '../filters/filtersSlice'
+
+export function TodosToolbar() {
+  const dispatch = useAppDispatch()
+  const status = useAppSelector(selectTodosStatus)
+  const error = useAppSelector(selectTodosError)
+  const activeCount = useAppSelector(selectActiveCount)
+  const filters = useAppSelector((s) => s.filters)
+  const [title, setTitle] = useState('')
+
+  useEffect(() => {
+    // dispatch(thunk) возвращает promise со своим методом abort
+    const promise = dispatch(fetchTodos())
+    return () => promise.abort()   // уход со страницы отменяет запрос
+  }, [dispatch])
+
+  const onAdd = () => {
+    const t = title.trim()
+    if (!t) return
+    setTitle('')
+    dispatch(addTodo({ title: t, clientId: nanoid() }))   // nanoid: временный id
+  }
+
+  return (
+    <div>
+      <p>status: {status} · active: {activeCount} {error && `· error: ${error}`}</p>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} />
+      <button onClick={onAdd}>Add</button>
+
+      <input
+        value={filters.query}
+        onChange={(e) => dispatch(querySet(e.target.value))}
+      />
+      <select
+        value={filters.show}
+        onChange={(e) => dispatch(showSet(e.target.value as 'all' | 'active' | 'completed'))}
+      >
+        <option value="all">all</option>
+        <option value="active">active</option>
+        <option value="completed">completed</option>
+      </select>
+    </div>
+  )
+}
+```
+
+```tsx title="features/todos/TodosList.tsx" role="c"
+import { useAppDispatch, useAppSelector } from '../../app/store'
+import { todoRemoved, todoToggled } from './todosSlice'
+import { selectVisibleTodos } from './selectors'
+
+export function TodosList() {
+  const dispatch = useAppDispatch()
+  const todos = useAppSelector(selectVisibleTodos)
+
+  if (todos.length === 0) return <p>No todos</p>
+
+  return (
+    <ul>
+      {todos.map((t) => (
+        <li key={t.id}>
+          <input type="checkbox" checked={t.completed} onChange={() => dispatch(todoToggled(t.id))} />
+          {t.title}
+          <button onClick={() => dispatch(todoRemoved(t.id))}>Remove</button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+```
+
+## Что происходит при вызове
+
+Три сценария на этом же коде. На каждом шаге видно, в каком слое выполняется код.
+
+<Flow
+  lanes={[
+  {
+    "id": "c",
+    "label": "Component",
+    "where": "React-компонент",
+    "role": "c"
+  },
+  {
+    "id": "a",
+    "label": "Store",
+    "where": "dispatch и middleware",
+    "role": "a"
+  },
+  {
+    "id": "d",
+    "label": "Thunk",
+    "where": "createAsyncThunk",
+    "role": "d"
+  },
+  {
+    "id": "b",
+    "label": "Reducer",
+    "where": "slice + Immer",
+    "role": "b"
+  },
+  {
+    "id": "f",
+    "label": "Server",
+    "where": "REST API",
+    "role": "f"
+  }
+]}
+  scenarios={[
+  {
+    "id": "sync",
+    "label": "Отметить задачу",
+    "steps": [
+      {
+        "lane": "c",
+        "t": "onChange",
+        "h": "Клик по чекбоксу",
+        "p": "Обработчик вызывает <code>dispatch(todoToggled('1'))</code>. Action creator возвращает <code>{ type: 'todos/todoToggled', payload: '1' }</code>."
+      },
+      {
+        "lane": "a",
+        "t": "middleware",
+        "h": "Action идёт через цепочку",
+        "p": "В dev-режиме его проверяют <code>actionCreatorCheck</code>, <code>immutableCheck</code>, <code>serializableCheck</code>. Это plain object, поэтому thunk его пропускает дальше."
+      },
+      {
+        "lane": "b",
+        "t": "reducer",
+        "h": "Reducer получает draft",
+        "p": "Immer даёт reducer-у draft: запись <code>todo.completed = !todo.completed</code> ничего не ломает. Из мутаций получается новый immutable state."
+      },
+      {
+        "lane": "a",
+        "t": "subscribe",
+        "h": "Store уведомляет подписчиков",
+        "p": "Новый state записан в store. Хуки <code>useSelector</code> перечитывают свои селекторы."
+      },
+      {
+        "lane": "c",
+        "t": "re-render",
+        "h": "Перерисовывается только затронутое",
+        "p": "<code>selectVisibleTodos</code> вернул новый массив, и <code>TodosList</code> рисуется заново. <code>selectActiveCount</code> дал то же число, и <code>TodosToolbar</code> не перерисовывается из-за него."
+      }
+    ]
+  },
+  {
+    "id": "fetch",
+    "label": "Загрузка списка",
+    "steps": [
+      {
+        "lane": "c",
+        "t": "useEffect",
+        "h": "Компонент вызывает thunk",
+        "p": "<code>dispatch(fetchTodos())</code>. Вызов <code>fetchTodos()</code> возвращает не action, а функцию <code>(dispatch, getState, extra) =&gt; Promise</code>."
+      },
+      {
+        "lane": "a",
+        "t": "thunk",
+        "h": "Thunk middleware запускает функцию",
+        "p": "Увидев функцию вместо object, middleware вызывает её и отдаёт ей <code>dispatch</code> и <code>getState</code>. Дальше по цепочке она не идёт."
+      },
+      {
+        "lane": "d",
+        "t": "pending",
+        "h": "Thunk сообщает о старте",
+        "p": "<code>createAsyncThunk</code> диспатчит <code>todos/fetchTodos/pending</code>, потом вызывает payloadCreator."
+      },
+      {
+        "lane": "b",
+        "t": "loading",
+        "h": "Reducer ставит статус",
+        "p": "<code>addCase(fetchTodos.pending)</code> пишет <code>status = 'loading'</code>. Тулбар показывает загрузку."
+      },
+      {
+        "lane": "f",
+        "t": "GET",
+        "h": "Сервер отвечает",
+        "p": "<code>api.listTodos(signal)</code> делает запрос и возвращает список задач."
+      },
+      {
+        "lane": "d",
+        "t": "fulfilled",
+        "h": "Thunk диспатчит результат",
+        "p": "Что вернул payloadCreator, становится <code>payload</code> action-а <code>todos/fetchTodos/fulfilled</code>."
+      },
+      {
+        "lane": "b",
+        "t": "setAll",
+        "h": "Reducer кладёт список в state",
+        "p": "<code>todosAdapter.setAll(state, payload)</code> заполняет <code>ids</code> и <code>entities</code>, <code>status = 'succeeded'</code>."
+      },
+      {
+        "lane": "c",
+        "t": "re-render",
+        "h": "Список на экране",
+        "p": "<code>useAppSelector(selectVisibleTodos)</code> получил новый массив."
+      }
+    ]
+  },
+  {
+    "id": "optimistic",
+    "label": "Добавить, сервер отказал",
+    "steps": [
+      {
+        "lane": "c",
+        "t": "onAdd",
+        "h": "Пользователь нажал Add",
+        "p": "<code>dispatch(addTodo({ title, clientId: nanoid() }))</code>. Временный <code>clientId</code> нужен, чтобы позже найти строку."
+      },
+      {
+        "lane": "d",
+        "t": "pending",
+        "h": "Thunk диспатчит pending",
+        "p": "Аргумент вызова попадает в <code>action.meta.arg</code>. Reducer достанет оттуда <code>title</code> и <code>clientId</code>."
+      },
+      {
+        "lane": "b",
+        "t": "addOne",
+        "h": "Строка появляется сразу",
+        "p": "<code>addCase(addTodo.pending)</code> добавляет задачу с id = <code>clientId</code>. Ответа сервера ждать не нужно."
+      },
+      {
+        "lane": "c",
+        "t": "re-render",
+        "h": "Пользователь видит новую строку",
+        "p": "Список обновился до ответа сервера."
+      },
+      {
+        "lane": "f",
+        "t": "POST 500",
+        "h": "Сервер вернул ошибку",
+        "p": "<code>api.createTodo</code> бросает <code>Error('Failed to create todo')</code>."
+      },
+      {
+        "lane": "d",
+        "t": "rejected",
+        "h": "Thunk диспатчит rejected",
+        "p": "Ошибка превращается в сериализуемый <code>action.error</code>. Promise от <code>dispatch(addTodo(...))</code> при этом не падает, а резолвится в rejected action."
+      },
+      {
+        "lane": "b",
+        "t": "rollback",
+        "h": "Reducer откатывает",
+        "p": "<code>removeOne(state, action.meta.arg.clientId)</code> убирает временную строку, ошибка пишется в <code>state.error</code>."
+      },
+      {
+        "lane": "c",
+        "t": "re-render",
+        "h": "Строка исчезла, видна ошибка",
+        "p": "Тулбар показывает <code>error: Failed to create todo</code>."
+      }
+    ]
+  }
+]}
+/>
+
+## Что configureStore добавляет сам
+
+`configureStore` без настроек уже подключает набор middleware и enhancers. В dev-режиме порядок middleware такой: `actionCreatorCheck`, `immutableCheck`, `thunk`, `serializableCheck`. В production остаётся один `thunk`. Enhancers по умолчанию: `applyMiddleware` и `autoBatchEnhancer`, а DevTools подключаются отдельно через опцию `devTools`. Для каждого пункта ниже показано, что он делает и что видно при ошибке.
+
+<Toggles>
+<Toggle title="thunk" sub="Даёт dispatch принимать функции. Работает всегда, в том числе в production" open>
+
+```ts role="d"
+// Без thunk dispatch принимает только plain object:
+dispatch({ type: 'todos/todoRemoved', payload: '1' })
+
+// С thunk dispatch принимает и функцию. Middleware вызывает её сам
+// и передаёт (dispatch, getState, extraArgument):
+dispatch((dispatch, getState) => {
+  const { status } = getState().todos
+  if (status === 'idle') dispatch(fetchTodos())
+})
+
+// createAsyncThunk строится на этом механизме,
+// поэтому getDefaultMiddleware({ thunk: false }) ломает все createAsyncThunk
+```
+
+</Toggle>
+<Toggle title="immutableCheck" sub="Только dev. Бросает ошибку, если state изменили вне reducer" open>
+
+```ts role="a"
+// preloadedState Immer не замораживал, поэтому запись проходит молча
+store.getState().todos.items[0].completed = true
+store.dispatch(todoToggled('2'))   // любой следующий dispatch
+
+// → Error: A state mutation was detected between dispatches,
+//   in the path 'todos.items.0.completed'.
+//   Путь в сообщении указывает, где именно произошла запись
+```
+
+Состояние, которое вернул reducer на Immer, заморожено, и запись в него падает сразу с `TypeError: Cannot assign to read only property`. `immutableCheck` страхует остальные случаи: `preloadedState` и обычные reducers без Immer.
+
+</Toggle>
+<Toggle title="serializableCheck" sub="Только dev. Предупреждает, если в state или action попало то, что нельзя сериализовать" open>
+
+```ts role="a"
+// Date, Map, Set, функции, Promise, class instances: не plain data
+dispatch(todoAdded({ id: '1', title: 'Buy milk', completed: false, createdAt: new Date() }))
+
+// → console.error: A non-serializable value was detected in an action,
+//   in the path: `payload.createdAt`
+
+// Решение 1: хранить число или строку
+createdAt: Date.now()          // number
+// Решение 2: сказать проверке, что путь можно пропустить
+serializableCheck: { ignoredActionPaths: ['payload.createdAt'] }
+```
+
+Причина проверки: DevTools, time travel и сохранение state в localStorage работают только с plain data.
+
+</Toggle>
+<Toggle title="actionCreatorCheck" sub="Только dev. Предупреждает, если вместо action передали action creator" open>
+
+```ts role="a"
+dispatch(todoRemoved)        // забыли скобки: передан creator, а не action
+dispatch(todoRemoved('1'))   // правильно
+
+// → console.warn: передан action creator вместо action.
+//   Без проверки reducer получил бы функцию и молча проигнорировал её
+```
+
+</Toggle>
+<Toggle title="autoBatchEnhancer" sub="Объединяет уведомления подписчиков, чтобы не перерисовывать UI после каждого action" open>
+
+```ts role="a"
+import { prepareAutoBatched } from '@reduxjs/toolkit'
+
+// Action с пометкой autoBatch не будит подписчиков сразу:
+// store сообщает им один раз за такт, после серии таких actions
+const itemsLoaded = {
+  reducer(state, action) { /* ... */ },
+  prepare: prepareAutoBatched<Todo[]>(),
+}
+
+// Отключить или поменять режим:
+enhancers: (getDefaultEnhancers) => getDefaultEnhancers({ autoBatch: false })
+enhancers: (getDefaultEnhancers) => getDefaultEnhancers({ autoBatch: { type: 'tick' } })
+```
+
+</Toggle>
+<Toggle title="DevTools" sub="Подключает расширение Redux DevTools: список actions, diff state, time travel" open>
+
+```ts role="a"
+configureStore({
+  reducer,
+  devTools: false,               // выключить совсем
+  // или настроить:
+  devTools: {
+    name: 'MyApp',               // название в выпадающем списке расширения
+    trace: true,                 // для каждого action сохранять stack trace (тяжело)
+    traceLimit: 25,              // сколько кадров стека хранить
+    maxAge: 200,                 // сколько последних actions держать в истории
+  },
+})
+```
+
+</Toggle>
+</Toggles>
+
+## Настройка store
+
+`middleware` и `enhancers` задаются callback-ами: callback получает `getDefaultMiddleware` и возвращает итоговый список. Так значения по умолчанию остаются на месте, а свои middleware добавляются вокруг них.
+
+```ts title="app/store.ts" role="a"
+import { combineReducers, configureStore, UnknownAction } from '@reduxjs/toolkit'
+
+const appReducer = combineReducers({ todos: todosReducer, filters: filtersReducer })
+
+// Свой root reducer нужен для глобальной логики: сброс при выходе, миграции state
+const rootReducer = (state: ReturnType<typeof appReducer> | undefined, action: UnknownAction) => {
+  if (action.type === 'auth/loggedOut') state = undefined   // каждый slice вернёт initialState
+  return appReducer(state, action)
+}
+
+// Состояние, с которого store стартует: SSR, localStorage, тесты
+const preloadedState = { filters: { query: '', show: 'active' as const } }
+// todos обычно не прелоадят, их грузят запросом
+
+export const store = configureStore({
+  reducer: rootReducer,
+  preloadedState,
+
+  middleware: (getDefaultMiddleware) =>
+    getDefaultMiddleware({
+      thunk: true,                       // false сломает createAsyncThunk
+      immutableCheck: true,
+      serializableCheck: {
+        ignoredActionPaths: ['meta.arg', 'payload.createdAt'], // пути в action
+        ignoredPaths: ['todos.lastFetchedAt'],                  // пути в state
+      },
+    })
+      .prepend(listenerMiddleware.middleware)  // в начало: он должен видеть actions с функциями
+      .concat(analyticsMiddleware),            // в конец: после стандартных
+
+  devTools: { name: 'MyApp', maxAge: 200 },
+
+  // Свои enhancers добавляются после стандартных. Оба разобраны в разделе Enhancers
+  enhancers: (getDefaultEnhancers) =>
+    getDefaultEnhancers().concat(monitorReducerEnhancer, actionCounterEnhancer),
+})
+```
+
+<Note title="Порядок">В цепочке middleware порядок важен: action идёт слева направо, результат возвращается справа налево. `prepend` ставит middleware перед стандартными, `concat` после них.</Note>
+
+<Note kind="warn" title="TypeScript">Если callback возвращает не результат `getDefaultMiddleware()`, а свой массив, массив нужно обернуть в `new Tuple(...)`. Иначе потеряются типы dispatch. Опции `middleware` и `enhancers` пишут именно в этом порядке: сначала `middleware`.</Note>
+
+## Enhancers
+
+Enhancer оборачивает создание всего store. Middleware видит только `dispatch`, а enhancer получает функцию `createStore` и может подменить reducer, `preloadedState`, `dispatch` и даже добавить в store новые методы.
+
+```ts title="Форма enhancer" role="a"
+// Enhancer принимает createStore и возвращает свою версию createStore.
+// Её вызывают с reducer и preloadedState, она возвращает store
+type StoreEnhancer = (createStore: CreateStore) => (reducer: Reducer, preloadedState?: State) => Store
+
+// Минимальный enhancer, который ничего не меняет:
+const identityEnhancer: StoreEnhancer = (createStore) => (reducer, preloadedState) => {
+  const store = createStore(reducer, preloadedState)   // создали обычный store
+  return store                                          // и вернули как есть
+}
+```
+
+`applyMiddleware` тоже enhancer. Упрощённо, вот что он делает внутри:
+
+```ts title="applyMiddleware (упрощённо)" role="a"
+const applyMiddleware = (...middlewares) => (createStore) => (reducer, preloadedState) => {
+  const store = createStore(reducer, preloadedState)
+  let dispatch = store.dispatch                        // настоящий dispatch
+
+  const api = { getState: store.getState, dispatch: (action) => dispatch(action) }
+  const chain = middlewares.map((middleware) => middleware(api))   // (next) => (action) => ...
+
+  // Каждый middleware оборачивает следующий. Самым внутренним становится настоящий dispatch
+  dispatch = compose(...chain)(store.dispatch)
+
+  return { ...store, dispatch }   // тот же store, но dispatch теперь идёт через цепочку
+}
+```
+
+Теперь два своих enhancer-а. Первый оборачивает reducer и замеряет, сколько времени он работает. Второй оборачивает `dispatch`, считает actions и добавляет в store новый метод.
+
+```ts title="app/enhancers.ts" role="a"
+import type { StoreEnhancer } from '@reduxjs/toolkit'
+
+const round = (n: number) => Math.round(n * 100) / 100
+
+// 1. Подменяет reducer: store будет работать с «замеряющей» версией
+export const monitorReducerEnhancer: StoreEnhancer = (createStore) => (reducer, preloadedState) => {
+  const monitoredReducer: typeof reducer = (state, action) => {
+    const start = performance.now()
+    const newState = reducer(state, action)          // настоящий reducer
+    console.log(`${action.type}: reducer ${round(performance.now() - start)} ms`)
+    return newState
+  }
+  return createStore(monitoredReducer, preloadedState)   // store строится уже на нём
+}
+
+// 2. Подменяет dispatch и добавляет метод getActionCount.
+// Generic описывает, что store получит дополнительный метод
+export const actionCounterEnhancer: StoreEnhancer<{ getActionCount: () => number }> =
+  (createStore) => (reducer, preloadedState) => {
+    const store = createStore(reducer, preloadedState)
+    let count = 0
+
+    return {
+      ...store,
+      dispatch(action) {
+        count += 1
+        console.log(`action #${count}: ${action.type}`)
+        return store.dispatch(action)                // передать в настоящий dispatch
+      },
+      getActionCount: () => count,                   // новый метод store
+    }
+  }
+```
+
+```ts title="app/store.ts" role="a"
+import { configureStore } from '@reduxjs/toolkit'
+import { monitorReducerEnhancer, actionCounterEnhancer } from './enhancers'
+
+export const store = configureStore({
+  reducer: { todos: todosReducer, filters: filtersReducer },
+  // getDefaultEnhancers() даёт [applyMiddleware, autoBatchEnhancer].
+  // concat принимает несколько enhancers сразу и сохраняет типы
+  enhancers: (getDefaultEnhancers) =>
+    getDefaultEnhancers().concat(monitorReducerEnhancer, actionCounterEnhancer),
+})
+
+store.dispatch(todoToggled('1'))
+// В консоли, в этом порядке:
+// action #1: todos/todoToggled              ← actionCounterEnhancer
+// todos/todoToggled: reducer 0.04 ms        ← monitorReducerEnhancer
+
+store.getActionCount()   // 1: метод, который добавил enhancer. TypeScript знает его тип
+```
+
+<Note title="Порядок">Первый enhancer в списке оборачивает все остальные, поэтому его `dispatch` вызывается первым. В примере action сначала проходит цепочку middleware из `applyMiddleware`, потом счётчик, потом reducer. Порядок важен, если два enhancer-а подменяют одно и то же, например оба оборачивают reducer.</Note>
+
+<Note kind="warn" title="Когда нужен enhancer">Для побочных эффектов на action хватает middleware или listener middleware. Enhancer нужен, когда меняется само устройство store: reducer, начальный state или набор методов. В обычных приложениях свои enhancers почти не пишут, а готовые (DevTools, `autoBatchEnhancer`) подключаются автоматически.</Note>
+
+## createSlice
+
+Slice объединяет три вещи для одной ветки state: initial state, reducers и сгенерированные action creators.
+
+```ts title="features/todos/todosSlice.ts" role="b"
+import { createSlice, nanoid, isAnyOf, PayloadAction } from '@reduxjs/toolkit'
+
+const todosSlice = createSlice({
+  name: 'todos',
+  initialState,
+
+  // reducers: action creator появляется из самого ключа
+  reducers: {
+    // 1. Простой reducer (state, action)
+    todoToggled(state, action: PayloadAction<string>) { /* ... */ },
+
+    // 2. Reducer с prepare: считает payload до reducer.
+    // Нужен, чтобы reducer оставался чистым: nanoid и Date.now() внутри reducer недопустимы
+    todoAddedLocal: {
+      reducer(state, action: PayloadAction<Todo>) { todosAdapter.addOne(state, action.payload) },
+      prepare(title: string) {
+        return { payload: { id: nanoid(), title, completed: false } }
+      },
+    },
+    // Вызов: dispatch(todoAddedLocal('Buy milk')), а payload соберёт prepare
+  },
+
+  // extraReducers: реакция на actions, созданные не этим slice
+  extraReducers: (builder) => {
+    builder
+      .addCase(fetchTodos.fulfilled, (state, action) => { /* точный action type */ })
+      .addMatcher(
+        isAnyOf(fetchTodos.pending, addTodo.pending),   // несколько types сразу
+        (state) => { state.status = 'loading' },
+      )
+      .addDefaultCase((state, action) => { /* всё остальное, редко нужно */ })
+    // Порядок: addCase, потом addMatcher, потом addDefaultCase
+  },
+
+  // selectors: функции чтения, привязанные к slice (RTK 2.x)
+  selectors: {
+    selectStatus: (sliceState) => sliceState.status,
+  },
+})
+
+todosSlice.name         // 'todos'
+todosSlice.actions      // { todoToggled, todoAddedLocal, ... }
+todosSlice.reducer      // подключается в configureStore
+todosSlice.getInitialState()
+todosSlice.selectors.selectStatus(rootState)   // принимает ROOT state, а не state slice
+```
+
+<Note title="Правило extraReducers">В RTK 2.x `extraReducers` принимает только builder-callback. Запись в виде объекта `{ [action.type]: reducer }` из RTK 1.x больше не используется.</Note>
+
+## Immer в reducers
+
+Immer это отдельная библиотека (пакет `immer`), которую Redux Toolkit ставит как зависимость. Она решает одну задачу: изменение пишется как обычная мутация, а на выходе получается новый неизменяемый объект, и исходный не тронут.
+
+Зачем state в Redux неизменяемый: `useSelector` и `createSelector` сравнивают значения через `===`. Объект, изменённый на месте, остаётся тем же объектом, и компонент не узнает, что данные поменялись.
+
+<Cols>
+
+```ts role="b" cap="Без Immer: копировать каждый уровень"
+todoToggled(state, action) {
+  return {
+    ...state,                          // копия state
+    items: state.items.map((t) =>      // копия массива
+      t.id === action.payload
+        ? { ...t, completed: !t.completed }   // копия задачи
+        : t,                                  // остальные без изменений
+    ),
+  }
+}
+```
+
+```ts role="b" cap="С Immer: писать мутацию"
+todoToggled(state, action) {
+  // state здесь не настоящий state, а draft
+  const todo = state.items.find((t) => t.id === action.payload)
+  if (todo) todo.completed = !todo.completed
+}
+```
+
+</Cols>
+
+Как это работает внутри. Immer отдаёт recipe не сам объект, а `draft`: обёртку-`Proxy`, которая перехватывает чтение и запись. Пока ничего не записано, копий нет. При первой записи в узел Immer копирует только этот узел и его родителей. Узлы, которых не касались, переходят в результат как есть, по той же ссылке. Так результат делит с исходником всё нетронутое, а меняется ровно путь до записи. Упрощённый `produce` целиком:
+
+```ts title="Упрощённая идея Immer" role="b"
+// Настоящий Immer умеет больше: Map и Set, патчи, заморозку результата, drafts вне дерева
+function produce<T extends object>(base: T, recipe: (draft: T) => void): T {
+  // Состояние одного узла дерева
+  const makeState = (value: any, parent?: any) => ({
+    base: value,        // исходный объект, его не трогаем
+    copy: null as any,  // копия: появляется при первой записи в этот узел
+    parent,
+    modified: false,
+    children: {} as Record<string, any>,  // состояния вложенных узлов
+    drafts: {} as Record<string, any>,    // Proxy вложенных узлов
+  })
+  const latest = (s: any) => s.copy ?? s.base
+  const shallowCopy = (v: any) => (Array.isArray(v) ? [...v] : { ...v })
+
+  // Запись в узел помечает его и всех родителей как изменённые
+  const markModified = (s: any) => {
+    for (let cur = s; cur && !cur.modified; cur = cur.parent) cur.modified = true
+  }
+
+  const handler: ProxyHandler<any> = {
+    get(s, key) {
+      const value = latest(s)[key]
+      if (typeof value !== 'object' || value === null) return value   // примитив: как есть
+      // Вложенный объект тоже отдаём как draft, один раз на ключ
+      if (!s.drafts[key]) {
+        s.children[key] = makeState(value, s)
+        s.drafts[key] = new Proxy(s.children[key], handler)
+      }
+      return s.drafts[key]
+    },
+    set(s, key, value) {
+      if (latest(s)[key] === value) return true       // значение то же: ничего не меняем
+      if (!s.copy) s.copy = shallowCopy(s.base)       // первая запись: копируем ТОЛЬКО этот узел
+      s.copy[key] = value
+      delete s.children[key]; delete s.drafts[key]    // прежний вложенный draft больше не нужен
+      markModified(s)
+      return true
+    },
+  }
+
+  // Сборка результата: у изменённых узлов берём copy, у нетронутых оставляем base
+  const finalize = (s: any): any => {
+    if (!s.modified) return s.base                    // не трогали: та же ссылка, что в исходнике
+    const copy = s.copy ?? (s.copy = shallowCopy(s.base))
+    for (const key in s.children) copy[key] = finalize(s.children[key])   // подставить итоги детей
+    return copy
+  }
+
+  const root = makeState(base)
+  recipe(new Proxy(root, handler) as T)               // recipe пишет в draft
+  return finalize(root)
+}
+```
+
+Результат на примере: меняется одна задача, остальное переиспользуется.
+
+```ts role="b"
+const base = { todos: [{ id: 1, done: false }, { id: 2, done: false }], filter: 'all' }
+
+const next = produce(base, (draft) => {
+  draft.todos[0].done = true
+  // 1. draft.todos       → get: создан draft массива
+  // 2. draft.todos[0]    → get: создан draft задачи
+  // 3. .done = true      → set: копия появилась только у задачи 1, и она, массив и корень помечены изменёнными
+})
+
+base.todos[0].done            // false: исходник не тронут
+next.todos[0].done            // true
+
+next === base                 // false: корень скопирован
+next.todos === base.todos     // false: массив скопирован
+next.todos[0] === base.todos[0]   // false: изменённая задача скопирована
+next.todos[1] === base.todos[1]   // true:  задачу 2 не открывали, ссылка та же (structural sharing)
+next.filter === base.filter       // true
+
+produce(base, () => {}) === base  // true: ничего не записали, вернулся тот же объект
+```
+
+Из-за этого после reducer `useSelector((s) => s.todos.items[1])` возвращает ту же ссылку и компонент не перерисовывается, хотя соседняя задача изменилась. Готовый результат Immer ещё замораживает (`Object.freeze`), поэтому запись в state вне reducer падает с `TypeError`.
+
+Redux Toolkit оборачивает в `produce` каждый case reducer. Упрощённо, `createReducer` делает так:
+
+```ts title="createReducer (упрощённо)" role="b"
+function reducer(state = initialState, action) {
+  const caseReducer = caseReducers[action.type]
+  if (!caseReducer) return state                              // чужой action: state тот же
+  // Case reducer, который вы написали, получает draft вместо state
+  return produce(state, (draft) => caseReducer(draft, action))
+}
+```
+
+Draft можно мутировать или вернуть новое значение. Одновременно нельзя.
+
+<Cols>
+
+```ts role="b" cap="Мутировать draft"
+todoRenamed(state, action) {
+  const todo = state.entities[action.payload.id]
+  if (todo) todo.title = action.payload.title   // пишем в draft
+  // ничего не возвращаем
+}
+```
+
+```ts role="b" cap="Вернуть новое значение"
+todosCleared() {
+  return initialState           // вернуть новый state целиком
+}
+
+todoRemoved(state, action) {
+  return { ...state, items: state.items.filter(...) }
+}
+```
+
+</Cols>
+
+```ts role="b"
+import { current, original } from '@reduxjs/toolkit'
+
+someReducer(state) {
+  console.log(state)            // Proxy: в консоли нечитаемый
+  console.log(current(state))   // обычный снимок draft на текущий момент
+  console.log(original(state))  // state до начала мутаций в этом reducer
+
+  // Нельзя одновременно менять draft и возвращать новое значение:
+  // state.x = 1; return { ...state }   → ошибка Immer
+}
+```
+
+## createAction и createReducer
+
+Это то, из чего `createSlice` собран. Они нужны, когда action живёт отдельно от slice или reducer удобнее описать builder-ом.
+
+```ts title="features/filters/filtersReducer.ts" role="b"
+import { createAction, createReducer } from '@reduxjs/toolkit'
+
+// createAction('type') возвращает action creator
+export const querySet = createAction<string>('filters/querySet')
+export const showSet = createAction<'all' | 'active' | 'completed'>('filters/showSet')
+
+querySet('buy')          // → { type: 'filters/querySet', payload: 'buy' }
+querySet.type            // 'filters/querySet'
+querySet.match(action)   // type guard: true, если action создан этим creator
+
+export const filtersReducer = createReducer({ query: '', show: 'all' }, (builder) => {
+  builder
+    .addCase(querySet, (state, action) => { state.query = action.payload })
+    .addCase(showSet, (state, action) => { state.show = action.payload })
+})
+```
+
+## createAsyncThunk
+
+Thunk для запроса: одна функция превращается в три action types и промис с методами. Reducer реагирует на `pending`, `fulfilled`, `rejected` через `extraReducers`.
+
+```ts title="features/todos/todosSlice.ts" role="d"
+export const addTodo = createAsyncThunk(
+  'todos/addTodo',                            // ① префикс action types
+  async (arg: { title: string }, thunkApi) => { // ② payloadCreator(arg, thunkApi)
+    const {
+      dispatch,        // dispatch из store
+      getState,        // читать state прямо в thunk
+      extra,           // thunk.extraArgument из configureStore
+      requestId,       // уникальный id этого вызова
+      signal,          // AbortSignal: передавать в fetch
+      rejectWithValue, // завершить как rejected с своим payload
+      fulfillWithValue,// завершить как fulfilled с meta
+    } = thunkApi
+    return api.createTodo(arg.title, signal)   // ③ результат станет payload у fulfilled
+  },
+  {
+    // ④ condition: вернуть false, и thunk не запустится
+    condition: (arg, { getState }) => getState().todos.status !== 'loading',
+  },
+)
+
+// Три action types:
+// 'todos/addTodo/pending'
+//   { payload: undefined, meta: { arg, requestId, requestStatus: 'pending' } }
+// 'todos/addTodo/fulfilled'
+//   { payload: result,    meta: { arg, requestId, requestStatus: 'fulfilled' } }
+// 'todos/addTodo/rejected'
+//   { payload: undefined, error: { message, name, stack },
+//     meta: { arg, requestId, aborted: boolean, condition: boolean } }
+```
+
+Разница между вызовом action creator и thunk, и что возвращает `dispatch` в каждом случае:
+
+```ts role="d"
+// Вызов без dispatch ничего не запускает
+const thunkFn = fetchTodos()        // функция (dispatch, getState, extra) => Promise
+const action  = todoRemoved('1')    // plain object { type, payload }
+
+// dispatch(plain action) возвращает ТОТ ЖЕ action, синхронно
+const a = store.dispatch(todoRemoved('1'))   // { type: 'todos/todoRemoved', payload: '1' }
+
+// dispatch(thunk) возвращает Promise, который резолвится в ФИНАЛЬНЫЙ action:
+// fulfilled или rejected. Этот promise никогда не отклоняется
+const promise = store.dispatch(fetchTodos())
+const final = await promise
+// final.type === 'todos/fetchTodos/fulfilled' | 'todos/fetchTodos/rejected'
+
+// Метод unwrap: fulfilled → payload, rejected → throw
+try {
+  const todos = await promise.unwrap()
+} catch (e) { /* ошибка из thunk */ }
+
+promise.abort()       // отменить: сработает signal, придёт rejected с error.name = 'AbortError'
+promise.requestId     // id вызова
+promise.arg           // аргумент вызова
+// await promise ждёт момента, когда final action уже задиспатчен и store обновлён
+```
+
+Свои данные об ошибке передают через `rejectWithValue`. Тогда они придут в `action.payload`, а не в `action.error`:
+
+```ts title="features/auth/authSlice.ts" role="d"
+type ApiError = { field?: 'email' | 'password'; message: string }
+
+// Третий generic описывает thunkApi: rejectValue задаёт тип payload у rejected
+export const login = createAsyncThunk<User, Credentials, { rejectValue: ApiError }>(
+  'auth/login',
+  async (credentials, { rejectWithValue }) => {
+    const res = await fetch('/api/login', { method: 'POST', body: JSON.stringify(credentials) })
+    if (!res.ok) return rejectWithValue(await res.json())   // уйдёт в payload
+    return res.json()
+  },
+)
+
+// В reducer: action.payload типизирован как ApiError | undefined
+builder.addCase(login.rejected, (state, action) => {
+  state.error = action.payload?.message ?? action.error.message ?? 'Unknown'
+})
+```
+
+## createEntityAdapter
+
+Adapter хранит список как словарь: `{ ids: ['3', '1', '2'], entities: { 1: {...}, 2: {...}, 3: {...} } }`. Поиск по id становится мгновенным, а порядок хранится в `ids`. Все методы принимают `state` первым аргументом и вызываются внутри reducers.
+
+```ts title="features/todos/todosSlice.ts" role="b"
+const todosAdapter = createEntityAdapter<Todo>({
+  selectId: (todo) => todo.id,                          // по умолчанию как раз entity.id
+  sortComparer: (a, b) => a.title.localeCompare(b.title), // если задан, ids всегда отсортированы
+})
+
+const initialState = todosAdapter.getInitialState({ status: 'idle', error: null })
+// → { ids: [], entities: {}, status: 'idle', error: null }
+
+reducers: {
+  addOne(state, action)    { todosAdapter.addOne(state, action.payload) },       // payload: Todo (дубль по id игнорируется)
+  addMany(state, action)   { todosAdapter.addMany(state, action.payload) },      // payload: Todo[]
+  setOne(state, action)    { todosAdapter.setOne(state, action.payload) },       // добавить или заменить целиком
+  setAll(state, action)    { todosAdapter.setAll(state, action.payload) },       // заменить весь список (после fetch)
+  upsertOne(state, action) { todosAdapter.upsertOne(state, action.payload) },    // добавить или слить поля с существующим
+  upsertMany(state, action){ todosAdapter.upsertMany(state, action.payload) },   // payload: Todo[]
+  updateOne(state, action) { todosAdapter.updateOne(state, action.payload) },    // payload: { id, changes: { title? } }
+  updateMany(state, action){ todosAdapter.updateMany(state, action.payload) },   // payload: [{ id, changes }]
+  removeOne(state, action) { todosAdapter.removeOne(state, action.payload) },    // payload: id
+  removeMany(state, action){ todosAdapter.removeMany(state, action.payload) },   // payload: id[]
+  removeAll(state)         { todosAdapter.removeAll(state) },                    // очистить
+}
+```
+
+Сортировка срабатывает только когда state меняют методами adapter-а (`addOne`, `updateMany` и другие). Прямая запись в поле, по которому идёт `sortComparer`, порядок в `ids` не обновляет.
+
+<Cols>
+
+```ts role="b" cap="Опасно: порядок в ids устареет"
+todoRenamedUnsafe(state, action) {
+  const { id, title } = action.payload
+  const todo = state.entities[id]
+  // title участвует в sortComparer, а ids остаются в старом порядке
+  if (todo) todo.title = title
+}
+```
+
+```ts role="b" mark="3" cap="Правильно: через adapter"
+todoRenamedSafe(state, action) {
+  const { id, title } = action.payload
+  // updateOne пересчитает ids, потому что sortComparer зависит от title
+  todosAdapter.updateOne(state, { id, changes: { title } })
+}
+```
+
+</Cols>
+
+Поля, не участвующие в сортировке (`completed`), можно менять вручную: `state.entities[id].completed = true`. Порядок от них не зависит.
+
+## Selectors
+
+Selector читает кусок state. Мемоизированный selector не пересчитывает результат, пока его входы не изменились, и поэтому `useSelector` не перерисовывает компонент зря.
+
+```ts title="features/todos/todosSlice.ts" role="e"
+// ① Готовые selectors adapter-а. Аргумент: как достать slice из ROOT state
+export const todosSelectors = todosAdapter.getSelectors((state: RootState) => state.todos)
+todosSelectors.selectAll(state)         // Todo[] в порядке ids
+todosSelectors.selectById(state, '1')   // Todo | undefined
+todosSelectors.selectIds(state)         // string[]
+todosSelectors.selectEntities(state)    // { [id]: Todo }
+todosSelectors.selectTotal(state)       // number
+
+// ② Selectors по доп. полям: обычные функции
+export const selectTodosStatus = (state: RootState) => state.todos.status
+
+// ③ Derived selectors через createSelector
+export const selectCompleted = createSelector(
+  [todosSelectors.selectAll],               // входы: массив selectors
+  (todos) => todos.filter((t) => t.completed),   // вычисление
+)
+
+selectCompleted(state)   // первый вызов: считает и запоминает результат
+selectCompleted(state)   // входы не менялись: вернёт ту же ссылку, фильтр не запускается
+```
+
+Selector с аргументом из компонента:
+
+```tsx role="c"
+// Входы можно параметризовать: второй аргумент selectors передаётся дальше
+const selectTodosByStatus = createSelector(
+  [todosSelectors.selectAll, (_state: RootState, completed: boolean) => completed],
+  (todos, completed) => todos.filter((t) => t.completed === completed),
+)
+
+const done = useAppSelector((state) => selectTodosByStatus(state, true))
+```
+
+<Note kind="warn" title="Ловушка">`useSelector((state) => state.todos.items.filter(...))` создаёт новый массив на каждый вызов. `useSelector` сравнивает результаты через `===`, видит «новое» значение и перерисовывает компонент после каждого action. Такой код выносят в `createSelector`.</Note>
+
+## Middleware
+
+Middleware стоит между `dispatch` и reducer. Каждый получает action, может его изменить, остановить, записать в лог или отправить дальше вызовом `next`.
+
+```ts title="middleware/logger.ts" role="d"
+import type { Middleware } from '@reduxjs/toolkit'
+
+// Три вложенные функции: (storeApi) => (next) => (action) => результат
+export const logger: Middleware = (storeApi) => (next) => (action) => {
+  console.log('before', storeApi.getState())
+  const result = next(action)        // передать action дальше. В конце цепочки стоит reducer
+  console.log('after', storeApi.getState())
+  return result                      // это значение вернёт dispatch(...)
+}
+```
+
+Для побочных эффектов на действие (сохранить в localStorage, отправить аналитику, запустить второй запрос) есть готовый `createListenerMiddleware`. Он проще, чем писать middleware вручную.
+
+```ts title="middleware/listeners.ts" role="d"
+import { createListenerMiddleware, isAnyOf } from '@reduxjs/toolkit'
+
+export const listenerMiddleware = createListenerMiddleware()
+
+listenerMiddleware.startListening({
+  // Одно из условий: actionCreator, matcher, predicate или type
+  matcher: isAnyOf(todoAdded, todoRemoved),
+  // effect вызывается ПОСЛЕ того, как reducer обработал action
+  effect: async (action, listenerApi) => {
+    // listenerApi.getState()     текущий state
+    // listenerApi.dispatch(...)  отправить новый action
+    // listenerApi.delay(300)     пауза (debounce)
+    // listenerApi.condition(pred) ждать нужного action
+    localStorage.setItem('todos', JSON.stringify(listenerApi.getState().todos))
+  },
+})
+
+// В store: prepend, чтобы listener видел и actions с функциями, до serializableCheck
+middleware: (gdm) => gdm().prepend(listenerMiddleware.middleware)
+```
+
+## TypeScript
+
+```ts title="app/hooks.ts" role="a"
+import { useDispatch, useSelector, useStore } from 'react-redux'
+import { createAsyncThunk } from '@reduxjs/toolkit'
+
+export type AppStore = typeof store
+export type RootState = ReturnType<AppStore['getState']>
+export type AppDispatch = AppStore['dispatch']
+
+// withTypes: React Redux 9.1+. Тип подставлен один раз, в компонентах generic не нужен
+export const useAppDispatch = useDispatch.withTypes<AppDispatch>()
+export const useAppSelector = useSelector.withTypes<RootState>()
+export const useAppStore = useStore.withTypes<AppStore>()
+
+// То же для thunks: state, dispatch и rejectValue типизированы сразу для всех
+export const createAppAsyncThunk = createAsyncThunk.withTypes<{
+  state: RootState
+  dispatch: AppDispatch
+  rejectValue: { message: string }
+}>()
+```
+
+## combineSlices
+
+Собирает reducer из slices и позволяет подключать часть из них позже, например при загрузке страницы кусками кода.
+
+```ts title="app/store.ts" role="a"
+import { combineSlices, configureStore } from '@reduxjs/toolkit'
+
+// Ключ в state берётся из reducerPath slice (по умолчанию это name)
+const rootReducer = combineSlices(todosSlice).withLazyLoadedSlices<LazyLoadedSlices>()
+export const store = configureStore({ reducer: rootReducer })
+
+// Позже, например в lazy-загруженном модуле:
+filtersSlice.injectInto(rootReducer)
+// или: rootReducer.inject({ reducerPath: 'filters', reducer: filtersReducer })
+// После inject state этого slice появится при следующем action
+```
+
+## Типовые задачи
+
+Каждый случай построен на todo-примере из части 2. Заголовок говорит, что нужно, подзаголовок подсказывает решение.
+
+<Toggles>
+<Toggle title="Сбросить весь state при выходе" sub="Root reducer или extraReducers в каждом slice">
+
+<Cols>
+
+```ts role="a" cap="Один root reducer"
+const rootReducer = (state, action) => {
+  if (loggedOut.match(action)) state = undefined
+  // undefined: каждый slice вернёт свой initialState
+  return appReducer(state, action)
+}
+configureStore({ reducer: rootReducer })
+
+// Компонент
+dispatch(loggedOut())
+```
+
+```ts role="b" cap="Каждый slice сам"
+const todosSlice = createSlice({
+  name: 'todos',
+  initialState,
+  reducers: { /* ... */ },
+  extraReducers: (builder) => {
+    builder.addCase(loggedOut, () => initialState)
+  },
+})
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Отменить запрос при уходе со страницы" sub="promise.abort() в cleanup эффекта">
+
+```tsx role="c"
+useEffect(() => {
+  const promise = dispatch(fetchTodos())
+  return () => promise.abort()   // signal уходит в fetch, придёт rejected (AbortError)
+}, [dispatch])
+```
+
+В reducer отмену стоит отличать от настоящей ошибки: `action.meta.aborted` равен `true` только при отмене.
+
+</Toggle>
+<Toggle title="Показать ошибку запроса в компоненте" sub="unwrap() и try/catch">
+
+```tsx role="c"
+const onSave = async () => {
+  try {
+    // unwrap: fulfilled → payload, rejected → throw
+    const todo = await dispatch(addTodo({ title, clientId: nanoid() })).unwrap()
+    toast.success(`Saved ${todo.title}`)
+  } catch (e) {
+    toast.error(String(e))   // здесь уже ошибка, а не rejected action
+  }
+}
+```
+
+Без `unwrap()` `await dispatch(addTodo(...))` тоже завершится, но вернёт rejected action, а не бросит ошибку.
+
+</Toggle>
+<Toggle title="Привязать ошибку сервера к полю формы" sub="rejectWithValue и action.payload">
+
+```ts role="d"
+// Thunk
+async (credentials, { rejectWithValue }) => {
+  const res = await fetch('/api/login', { method: 'POST', body: JSON.stringify(credentials) })
+  if (!res.ok) return rejectWithValue(await res.json())   // { field: 'email', message: '...' }
+  return res.json()
+}
+
+// Компонент
+const result = await dispatch(login(values))
+if (login.rejected.match(result)) {
+  // result.payload: то, что передали в rejectWithValue
+  setError(result.payload?.field ?? 'root', { message: result.payload?.message })
+}
+```
+
+</Toggle>
+<Toggle title="Не загружать повторно, если данные уже есть" sub="Опция condition">
+
+```ts role="d"
+export const fetchTodos = createAsyncThunk('todos/fetchTodos', () => api.listTodos(), {
+  // false: thunk не стартует, pending не диспатчится
+  condition: (_arg, { getState }) => {
+    const { status } = (getState() as RootState).todos
+    return status !== 'loading' && status !== 'succeeded'
+  },
+})
+// Если condition вернул false, не диспатчится ничего: ни pending, ни rejected.
+// Чтобы получить rejected с meta.condition === true, добавить в options:
+// dispatchConditionRejection: true
+```
+
+</Toggle>
+<Toggle title="Один обработчик для нескольких запросов" sub="addMatcher и isAnyOf">
+
+```ts role="b"
+import { isAnyOf, isPending, isRejected } from '@reduxjs/toolkit'
+
+extraReducers: (builder) => {
+  builder
+    // Любой из перечисленных thunks в состоянии pending
+    .addMatcher(isAnyOf(fetchTodos.pending, addTodo.pending), (state) => {
+      state.status = 'loading'
+    })
+    // Любой thunk в состоянии rejected (isPending и isRejected без аргументов проверяют все thunks)
+    .addMatcher(isRejected, (state, action) => {
+      state.error = action.error.message ?? 'Unknown error'
+    })
+}
+```
+
+</Toggle>
+<Toggle title="Один slice реагирует на action другого" sub="Статистика по удалённым задачам">
+
+```ts title="features/stats/statsSlice.ts" role="b"
+import { todoRemoved } from '../todos/todosSlice'
+
+const statsSlice = createSlice({
+  name: 'stats',
+  initialState: { removedCount: 0 },
+  reducers: {},
+  extraReducers: (builder) => {
+    // Тот же action обрабатывают сразу два slice: todos и stats
+    builder.addCase(todoRemoved, (state) => { state.removedCount += 1 })
+  },
+})
+```
+
+Slice импортирует action creator другого slice. В обратную сторону импорт делать нельзя, иначе получится циклическая зависимость.
+
+</Toggle>
+<Toggle title="Сохранить state в localStorage и восстановить" sub="Listener на запись, preloadedState на чтение">
+
+```ts title="app/store.ts" role="a"
+function loadFilters() {
+  try {
+    const raw = localStorage.getItem('filters')
+    return raw ? JSON.parse(raw) : undefined
+  } catch {
+    return undefined          // повреждённые данные не должны ронять приложение
+  }
+}
+
+// Запись: listener сработает после каждого showSet
+listenerMiddleware.startListening({
+  actionCreator: showSet,
+  effect: (_action, api) => {
+    localStorage.setItem('filters', JSON.stringify(api.getState().filters))
+  },
+})
+
+export const store = configureStore({
+  reducer: { todos: todosReducer, filters: filtersReducer },
+  preloadedState: { filters: loadFilters() },   // чтение: стартовое состояние
+  middleware: (gdm) => gdm().prepend(listenerMiddleware.middleware),
+})
+```
+
+</Toggle>
+<Toggle title="Свежий store для каждого теста" sub="Фабрика setupStore">
+
+```tsx title="app/store.ts и тест" role="a"
+// Фабрика вместо одного глобального store: тесты не делят state
+export function setupStore(preloadedState?: Partial<RootState>) {
+  return configureStore({ reducer: rootReducer, preloadedState })
+}
+export const store = setupStore()
+export type AppStore = ReturnType<typeof setupStore>
+
+// Тест: store с нужным стартовым state
+const testStore = setupStore({ filters: { query: 'milk', show: 'active' } })
+render(<Provider store={testStore}><TodosList /></Provider>)
+```
+
+</Toggle>
+</Toggles>
+
+## Справочник
+
+В каждом блоке слева типичный вызов, справа все параметры и то, что функция возвращает.
+
+### configureStore
+
+Вызов
+
+```ts role="a"
+const store = configureStore({
+  reducer: { todos: todosReducer },
+})
+
+store.getState()            // весь state
+store.dispatch(action)      // отправить action
+const unsubscribe = store.subscribe(() => { /* state изменился */ })
+store.replaceReducer(nextReducer)   // подменить reducer на лету
+```
+
+Все опции
+
+```ts role="a"
+configureStore({
+  reducer,            // object slice reducers или один reducer (обязателен)
+  middleware,         // (getDefaultMiddleware) => middleware[]
+  enhancers,          // (getDefaultEnhancers) => enhancer[]
+  devTools,           // boolean | { name, trace, traceLimit, maxAge, ... }
+  preloadedState,     // стартовый state
+  duplicateMiddlewareCheck, // dev: ловит один middleware, добавленный дважды
+})
+// Возвращает store: { getState, dispatch, subscribe, replaceReducer }
+```
+
+### createSlice
+
+Вызов
+
+```ts role="b"
+const counterSlice = createSlice({
+  name: 'counter',
+  initialState: { count: 0 },
+  reducers: {
+    incremented: (state) => { state.count += 1 },
+    addedBy: (state, action: PayloadAction<number>) => { state.count += action.payload },
+  },
+})
+export const { incremented, addedBy } = counterSlice.actions
+export default counterSlice.reducer
+```
+
+Все опции и результат
+
+```ts role="b"
+createSlice({
+  name,           // префикс action types и ключ по умолчанию
+  initialState,   // значение или функция () => значение
+  reducers,       // { key: reducer | { reducer, prepare } } или (create) => ({ ... })
+  extraReducers,  // (builder) => void: реакция на чужие actions
+  selectors,      // { selectX: (sliceState, ...args) => ... }
+  reducerPath,    // ключ slice в корневом state (по умолчанию name)
+})
+// Возвращает:
+// slice.name, slice.reducer, slice.actions, slice.caseReducers,
+// slice.getInitialState(), slice.selectSlice(rootState),
+// slice.selectors, slice.getSelectors(selectState?),
+// slice.injectInto(rootReducer)
+```
+
+### createAsyncThunk
+
+Вызов
+
+```ts role="d"
+const fetchUser = createAsyncThunk(
+  'users/fetchUser',
+  async (userId: string, { signal, rejectWithValue }) => {
+    const res = await fetch(`/api/users/${userId}`, { signal })
+    if (!res.ok) return rejectWithValue('Not found')
+    return res.json()
+  },
+)
+
+dispatch(fetchUser('42'))
+```
+
+Параметры и результат
+
+```ts role="d"
+createAsyncThunk(
+  typePrefix,       // 'users/fetchUser'
+  payloadCreator,   // (arg, thunkApi) => Promise<Returned> | Returned
+  options?,         // см. ниже
+)
+// thunkApi: dispatch, getState, extra, requestId, signal,
+//           rejectWithValue(value, meta?), fulfillWithValue(value, meta)
+// options:
+//   condition(arg, { getState, extra })  false → не запускать
+//   dispatchConditionRejection           диспатчить rejected при отказе condition
+//   idGenerator(arg)                     свой requestId
+//   serializeError(value)                свой формат error
+//   getPendingMeta({ arg, requestId }, { getState, extra })  свои данные в meta у pending
+// Возвращает action creator с полями:
+//   fetchUser.pending / .fulfilled / .rejected / .settled
+//   fetchUser.typePrefix
+// dispatch(fetchUser(...)) возвращает Promise с unwrap(), abort(), requestId, arg
+```
+
+### createEntityAdapter
+
+Вызов
+
+```ts role="b"
+const booksAdapter = createEntityAdapter<Book>({
+  selectId: (book) => book.isbn,
+  sortComparer: (a, b) => a.title.localeCompare(b.title),
+})
+const initialState = booksAdapter.getInitialState({ loading: false })
+```
+
+Что возвращает
+
+```ts role="b"
+// Опции: selectId (по умолчанию e => e.id), sortComparer
+// Методы (state первым аргументом, внутри reducers):
+//   addOne, addMany       добавить (существующий id игнорируется)
+//   setOne, setMany, setAll   добавить или заменить целиком
+//   upsertOne, upsertMany добавить или слить поля
+//   updateOne, updateMany { id, changes }
+//   removeOne, removeMany, removeAll
+//   removeMany также принимает { where: { ...поля } }
+// getInitialState(extra?, entities?)  → { ids, entities, ...extra }
+// getSelectors(selectState?)  → selectIds, selectEntities, selectAll,
+//                               selectTotal, selectById, selectByIds
+```
+
+### createSelector
+
+Вызов
+
+```ts role="e"
+const selectTotal = createSelector(
+  [selectItems, selectTaxRate],               // входы
+  (items, rate) => items.reduce((s, i) => s + i.price, 0) * (1 + rate),
+)
+const total = selectTotal(state)
+```
+
+Что делает
+
+```ts role="e"
+// createSelector(inputSelectors[], resultFunc)
+//   Результат пересчитывается, когда изменилась ссылка на любой вход.
+//   При тех же входах возвращается прошлый результат (та же ссылка).
+// Это Reselect, реэкспортированный из RTK.
+// createDraftSafeSelector: то же, но работает и с draft внутри reducers.
+// Selectors adapter-а (getSelectors) уже draft-safe.
+```
+
+### createAction
+
+Вызов
+
+```ts role="b"
+const logout = createAction('auth/logout')
+logout()                 // { type: 'auth/logout' }
+
+const added = createAction('todos/added', (title: string) => ({
+  payload: { id: nanoid(), title },   // prepare: считает payload
+}))
+added('Buy milk')        // { type, payload: { id, title } }
+```
+
+Что возвращает
+
+```ts role="b"
+// createAction(type, prepare?)
+// Action creator с полями:
+//   creator.type             строка type
+//   creator.match(action)    type guard: этот ли action
+//   creator.toString()       тоже type, поэтому creator годится как ключ
+// prepare(...args) → { payload, meta?, error? }
+```
+
+### createReducer
+
+Вызов
+
+```ts role="b"
+const reducer = createReducer(initialState, (builder) => {
+  builder
+    .addCase(incremented, (state) => { state.count += 1 })
+    .addMatcher(isRejected, (state) => { state.failed = true })
+    .addDefaultCase((state) => { /* остальное */ })
+})
+```
+
+Что возвращает
+
+```ts role="b"
+// createReducer(initialState, (builder) => void)
+// builder:
+//   addCase(actionCreator | type, reducer)   обязательно первым
+//   addMatcher(matcherFn, reducer)           после addCase
+//   addDefaultCase(reducer)                  последним
+// Возвращает обычный reducer (state, action) => state
+// с Immer внутри, как у createSlice
+```
+
+### createListenerMiddleware
+
+Вызов
+
+```ts role="d"
+const listenerMiddleware = createListenerMiddleware()
+
+const stop = listenerMiddleware.startListening({
+  actionCreator: todoAdded,
+  effect: async (action, listenerApi) => { /* ... */ },
+})
+```
+
+Параметры и результат
+
+```ts role="d"
+// startListening({ type | actionCreator | matcher | predicate, effect })
+//   нужно ровно одно из четырёх условий
+//   predicate: (action, currentState, originalState) => boolean
+//   effect:    (action, listenerApi) => void | Promise<void>
+// listenerApi: getState, getOriginalState, dispatch, delay, condition,
+//              take, cancelActiveListeners, unsubscribe, signal ...
+// Возвращает: { middleware, startListening, stopListening, clearListeners }
+// Типизация: startListening.withTypes<RootState, AppDispatch>()
+```
+
+### Утилиты
+
+```ts role="f"
+import {
+  nanoid, isAnyOf, isAllOf, isPending, isFulfilled, isRejected,
+  current, original, isDraft, createDraftSafeSelector, prepareAutoBatched,
+} from '@reduxjs/toolkit'
+
+nanoid()                          // 'V1StGXR8_Z5jdHi6B-myT': случайный id
+isAnyOf(a.pending, b.pending)     // matcher: любой из actions
+isAllOf(isRejected, hasMeta)      // matcher: все условия сразу
+isPending(action)                 // action любого thunk в состоянии pending
+isFulfilled(action), isRejected(action)
+
+current(draft)    // снимок draft в reducer (для console.log)
+original(draft)   // state до мутаций в этом reducer
+isDraft(value)    // это Immer draft?
+```
+
+## Итог
+
+<Summary title="Путь одного действия">
+<span data-role="c">Компонент вызывает `dispatch(action)`,</span> <span data-role="d">middleware и thunk обрабатывают его по цепочке,</span> <span data-role="b">reducer slice строит новый state через Immer,</span> <span data-role="a">store уведомляет подписчиков,</span> <span data-role="e">selectors перечитывают нужные куски,</span> <span data-role="c">`useSelector` перерисовывает компонент, если результат изменился.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Reducer в RTK мутирует state.">
+
+Запись `state.count += 1` идёт в draft от Immer. Исходный state не меняется, из записей строится новый object. Вне reducer мутация state по-прежнему ошибка.
+
+</Toggle>
+<Toggle title="Если запрос упал, await dispatch(thunk()) бросит ошибку.">
+
+Promise от `dispatch(thunk())` не отклоняется. Он резолвится в rejected action. Бросить ошибку заставляет только `.unwrap()`.
+
+</Toggle>
+<Toggle title="Если поменять поле сортировки вручную, ids пересортируются.">
+
+Сортировку выполняют только методы adapter-а. Ручная запись в `state.entities[id].title` оставляет `ids` в старом порядке.
+
+</Toggle>
+<Toggle title="Thunk можно выключить, если он не нужен.">
+
+`createAsyncThunk` работает через thunk middleware. После `getDefaultMiddleware({ thunk: false })` все такие thunks перестают запускаться.
+
+</Toggle>
+<Toggle title="Фильтр прямо в useSelector безобиден.">
+
+`state.items.filter(...)` возвращает новый массив при каждом вызове. `useSelector` считает его новым значением, и компонент перерисовывается после каждого action. Такое вычисление выносят в `createSelector`.
+
+</Toggle>
+<Toggle title="В state можно хранить Date и классы.">
+
+В dev-режиме `serializableCheck` предупреждает об этом, потому что DevTools и сохранение state работают только с plain data. Дату хранят строкой или числом.
+
+</Toggle>
+<Toggle title="Словарь { [action.type]: reducer } всё ещё можно передать в extraReducers.">
+
+В RTK 2.x `extraReducers` принимает только builder-callback.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="action">A plain object `{ type, payload? }` that describes what happened.</Term>
+<Term name="action creator">A function that returns an action. `createSlice` generates one for each reducer.</Term>
+<Term name="reducer">A function `(state, action) => newState`. Must be pure.</Term>
+<Term name="slice">One branch of the state with its reducers and actions, created by `createSlice`.</Term>
+<Term name="store">The object that holds the state, runs `dispatch` and notifies subscribers.</Term>
+<Term name="dispatch">The store method that sends an action (or a thunk) into the middleware chain and then to the reducer.</Term>
+<Term name="selector">A function `(state) => value` that reads a part of the state.</Term>
+<Term name="thunk">A function passed to `dispatch` that receives `(dispatch, getState, extra)`. Used for async work.</Term>
+<Term name="middleware">A function between `dispatch` and the reducer. Can inspect, change or stop an action.</Term>
+<Term name="enhancer">A function that wraps the store itself. Middleware is applied through the `applyMiddleware` enhancer.</Term>
+<Term name="Immer">The library inside RTK reducers. It lets reducer code mutate a draft and produces a new immutable state.</Term>
+<Term name="draft">A proxy of the state that Immer passes to a reducer. Writes to it are recorded.</Term>
+<Term name="entity adapter">A helper that stores a list as `{ ids, entities }` and provides CRUD methods and selectors.</Term>
+<Term name="normalized state">State shaped as a dictionary by id instead of an array.</Term>
+<Term name="payload">The data an action carries.</Term>
+<Term name="matcher">A function `(action) => boolean` used by `addMatcher` and listeners.</Term>
+<Term name="listener">An effect registered with `createListenerMiddleware` that runs after a matching action.</Term>
+<Term name="optimistic update">Showing the result in the UI before the server confirms it, with a rollback on failure.</Term>
+</Glossary>
+
+Версии и API: Redux Toolkit 2.x, React Redux 9.x. Сверено с документацией на redux.js.org по состоянию на 09.12.2026.
