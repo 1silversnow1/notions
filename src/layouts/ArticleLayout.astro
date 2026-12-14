@@ -8,6 +8,9 @@ import Legend from '../components/content/Legend.astro'
 import Cards from '../components/shell/Cards.astro'
 import Toc from '../components/shell/Toc.astro'
 import { t } from '../i18n/ui'
+import { localeNames } from '../i18n/config'
+import { contentLocalesOf } from '../lib/notes'
+import { noteUrl } from '../lib/url'
 import type { Locale } from '../i18n/config'
 import type { NoteNode } from '../lib/notes'
 
@@ -22,6 +25,9 @@ const { node, locale, headings = [], hasContent } = Astro.props
 const legend = node.entry?.data.legend
 const showToc = headings.filter((h) => h.depth === 2 || h.depth === 3).length > 1
 const groupTitle = node.group?.title ?? node.title
+const isStub = !hasContent && node.children.length === 0
+// Если у заглушки есть перевод-оригинал на другом языке, ведём на него
+const otherLocales = isStub ? (await contentLocalesOf(node.slug)).filter((l) => l !== locale) : []
 ---
 
 <ShellLayout title={`${node.title} · ${t(locale, 'site.title')}`} locale={locale} description={node.description} node={node}>
@@ -48,7 +54,20 @@ const groupTitle = node.group?.title ?? node.title
         <slot />
       </div>
 
-      {!hasContent && node.children.length === 0 && <p class="article__empty">{t(locale, 'page.stub')}</p>}
+      {
+        isStub && (
+          <div class="article__empty">
+            <p>{t(locale, otherLocales.length ? 'page.untranslated' : 'page.stub')}</p>
+            {otherLocales.length > 0 && (
+              <p class="article__empty-links">
+                {otherLocales.map((l) => (
+                  <a href={noteUrl(l, node.slug)} hreflang={l} lang={l}>{localeNames[l]}</a>
+                ))}
+              </p>
+            )}
+          </div>
+        )
+      }
 
     </article>
     {showToc && <Toc locale={locale} headings={headings} />}
