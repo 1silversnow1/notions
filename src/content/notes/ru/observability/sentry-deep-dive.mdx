@@ -1,0 +1,133 @@
+---
+title: Sentry в деталях
+icon: 🔬
+order: 20
+status: draft
+description: "Sentry: типы событий, triage, dynamic sampling, безопасность и PII, чек-лист внедрения, антипаттерны и вопросы для собеседования."
+legend:
+  - role: a
+    label: Внедрение и команда
+  - role: c
+    label: Данные и ошибки
+  - role: d
+    label: Приложение и SDK
+---
+
+## Типы событий, environment и dist
+
+<Note title="Аналогия">
+
+Логи — это видеозапись с камеры, метрики — пульсометр, а Sentry — бортовой самописец, который включается в момент аварии и сохраняет всё, что было вокруг: stack, переменные, последние действия пользователя, версию прошивки.
+
+</Note>
+
+- **Error event** — исключение со stack’ом.
+- **Message** — ручной `captureMessage("payment retried 3 times")`.
+- **Transaction / Span** — единица tracing’а (запрос, загрузка страницы, операция в БД).
+- **Replay, Profile, Log, Check-in (cron)** — отдельные типы для своих продуктов.
+
+- **Environment** — `production`, `staging`, `dev`. Фильтр почти во всех экранах и alerts.
+- **Dist** — сборка внутри release’а (актуально для мобильных: один release, разные билды).
+- **Extra / attributes** — произвольные данные для отладки. Для поиска они не индексируются, как и contexts, breadcrumbs и attachments.
+
+Release описан на странице <PageLink to="observability/sentry" /> в разделе «Issue lifecycle и releases».
+
+## Дополнительные продукты
+
+- **Size Analysis** — анализ размера мобильных билдов между releases. Нужен мобильным приложениям.
+- **Structured Logs** — вышли в GA в январе 2026 (по сообщению Business Wire). Основная таблица продуктов описана на странице <PageLink to="observability/sentry" /> в разделе «Traces, logs, replays».
+
+## Каналы alerts и triage
+
+Alerts можно отправлять в Slack, Microsoft Teams, email, PagerDuty, Opsgenie, Discord и webhook. Для критичных метрик подходит PagerDuty (on-call), для новых Issues — Slack-канал команды. Типы alerts и ownership описаны в разделе «Alerts и ownership» страницы <PageLink to="observability/sentry" />.
+
+### Triage
+
+1. **Новые Issues** — смотреть ежедневно: приоритизировать по числу пользователей и критичности пути (оплата важнее настроек профиля).
+2. **Шумные Issues** — решить: исправить, архивировать с условием («до 1000 событий») или отфильтровать в SDK.
+
+## Dynamic sampling
+
+Dynamic sampling работает на стороне Sentry и доступен на плане Business и выше. Он автоматически сохраняет редкие транзакции и снижает долю частых. Sampling в SDK (`tracesSampleRate`, `tracesSampler`) описан в разделе «Sampling и стоимость» страницы <PageLink to="observability/sentry" />.
+
+## Безопасность и PII
+
+- `sendDefaultPii: false` по умолчанию — не отправлять IP, cookies, заголовки авторизации.
+- Server-side data scrubbing: маскирование полей вроде `password`, `token`, `card`, номеров карт по regex; Advanced Data Scrubbing для своих правил.
+- Session Replay: `maskAllText`, `blockAllMedia`, явные `data-sentry-mask`.
+- EU data residency (`de.sentry.io`) для GDPR; на Business+ — BAA для HIPAA, SOC 2.
+- **Tunnel**: если блокировщики рекламы режут запросы к `*.sentry.io`, события отправляются на свой endpoint (`/monitoring`) и проксируются в Sentry.
+
+## Чек-лист внедрения
+
+Большинство проблем с Sentry не технические, а гигиенические: нет releases, нет source maps, шум в alerts, PII в событиях.
+
+- Один проект на каждый деплоящийся сервис / приложение
+- `environment` и `release` заданы в каждом SDK, release совпадает с CI
+- Source maps / dSYM / ProGuard загружаются в CI, `.map` не публикуются
+- Подключена интеграция с GitHub/GitLab: suspect commits, `Fixes ISSUE-ID`
+- Trace propagation между фронтом и бэком (`tracePropagationTargets`, CORS для заголовков `sentry-trace`, `baggage`)
+- `setUser` после логина (id, без email, если не нужно)
+- Ownership rules / CODEOWNERS — у каждой Issue есть команда
+- Alerts: новая Issue и regression → Slack команды; метрики (error rate, p95, crash-free) → on-call
+- Sampling настроен: ошибки 100%, traces — по ценности endpoint’а
+- Data scrubbing и `sendDefaultPii: false` проверены
+- Spike protection и rate limits включены
+
+## Антипаттерны
+
+| Антипаттерн | Почему плохо | Как правильно |
+| --- | --- | --- |
+| `catch (e) { Sentry.captureException(e) }` без `throw` и без обработки | Ошибка «проглочена»: пользователь видит сломанное состояние, а код продолжает работать | Либо обработать (fallback, сообщение), либо пробросить дальше |
+| Логировать в Sentry всё подряд через `captureMessage` | Квота уходит на шум, настоящие ошибки тонут | Ожидаемые события — в логи / метрики, в Issues — только то, что требует действия |
+| Высококардинальные теги (`request_id`, `email`, URL с id) | Тормозит поиск, разбивки бессмысленны | В tags — низкая кардинальность; уникальное — в contexts |
+| Динамика в сообщении ошибки: ``new Error(`User ${id} not found`)`` | При отсутствии stack’а каждое сообщение даёт новую Issue | Константное сообщение, id — в context; или fingerprint |
+| `tracesSampleRate: 1.0` в проде с большим трафиком | Счёт и overhead | 1–20% + `tracesSampler` для важного |
+| Использовать Sentry как единственный мониторинг | Не видно инфраструктуру: диск, память, очереди, БД | Sentry + метрики инфраструктуры (Prometheus/Datadog) |
+| Alert на каждое событие | Alert fatigue, канал игнорируют | Alert на новые Issues, regressions, пороги пользователей |
+| Sentry.init после импорта framework’а (Node) | Нет автоинструментации, пустые traces | `--import ./instrument.js`, init — первым |
+| Секретный auth token в клиентском коде | Утечка доступа на чтение и запись в организацию | В клиенте только DSN; токен — в CI secrets |
+
+## Накладные расходы SDK
+
+SDK спроектирован так, чтобы не мешать приложению: события ставятся в очередь в памяти и отправляются фоном, при недоступности Sentry сбрасываются по лимиту буфера. Накладные расходы основного захвата ошибок пренебрежимы; заметны только tracing с высоким sample rate и Session Replay (в браузере около десятков КБ к bundle’у, лучше грузить лениво). В serverless (Lambda, Vercel functions) нужно делать `await Sentry.flush(2000)` перед завершением функции, иначе события теряются.
+
+## Вопросы и ответы
+
+<Toggles>
+<Toggle title="Чем Sentry отличается от логов?">
+
+Логи — поток строк, который надо искать. Sentry — структурированные события, сгруппированные в Issues, с контекстом, stack’ом, пользователем и release’ом. Логи отвечают «что происходило», Sentry — «что сломалось и где в коде».
+
+</Toggle>
+<Toggle title="Как Sentry понимает, что две ошибки одинаковые?">
+
+Fingerprint по stack’у (in-app фреймы, функции, модули), без номеров строк; без stack’а — по типу и сообщению. Переопределяется в коде или правилами.
+
+</Toggle>
+<Toggle title="Как связать ошибку фронта и бэка?">
+
+Distributed tracing: `trace_id` в заголовках `sentry-trace` / `baggage` (или W3C `traceparent`), head-based sampling, один trace через все сервисы.
+
+</Toggle>
+<Toggle title="Как не платить миллионы?">
+
+Ошибки — 100%, traces — сэмплировать (`tracesSampler`), фильтры inbound, `beforeSend`, rate limits, spike protection, архивирование шумных Issues.
+
+</Toggle>
+</Toggles>
+
+## Итог
+
+<Summary>
+
+<span data-role="d">Контекст события</span> описывают через environment, dist и attributes. <span data-role="a">Внедрение</span> проверяют чек-листом: release, source maps, ownership, alerts, sampling и scrubbing. <span data-role="c">Типичные ошибки</span> гигиенические, а не технические: проглоченные ошибки, шум, теги с высокой кардинальностью.
+
+</Summary>
+
+## Источники
+
+- [Документация Sentry](https://docs.sentry.io/)
+- Пресс-релиз Business Wire о GA Sentry Logs (январь 2026)
+
+Актуально на 10 ноября 2026.

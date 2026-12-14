@@ -1,0 +1,231 @@
+---
+title: Вложенность
+icon: 🪆
+order: 40
+status: draft
+description: "Что будет, если внутри статической части страницы есть динамическая и наоборот: Suspense, закэшированные листья, всплывание dynamic."
+legend:
+  - role: a
+    label: "Настройка Next.js"
+  - role: b
+    label: "Серверный код"
+  - role: c
+    label: "Клиентский код"
+  - role: d
+    label: "Кэш"
+  - role: f
+    label: "Общее"
+---
+
+## Откуда Next.js знает, что часть динамическая
+
+Next.js не анализирует код. Он пытается отрендерить страницу на сборке (prerender) и смотрит, что получилось. Если component обратился к данным конкретного запроса (`cookies()`, `headers()`, `searchParams`, `connection()`) или к данным без кэша (`fetch` с `cache: 'no-store'`, запрос к базе без `'use cache'`), эту часть нельзя посчитать заранее: на сборке запроса нет.
+
+Дальше Next.js поднимается по дереву от такого component в поисках ближайшего `Suspense`. Результат зависит от того, нашёлся он или нет.
+
+| Что нашлось | Прежняя модель | Cache Components (`cacheComponents: true`) |
+| --- | --- | --- |
+| `Suspense` над динамическим component | Весь route всё равно становится динамическим, `Suspense` влияет только на порядок: HTML приходит кусками | Fallback попадает в static shell, динамический кусок считается на запрос и приходит в тот же ответ |
+| `Suspense` нет | Весь route становится динамическим (SSR) | Ошибка blocking route: Next.js требует явно решить, что делать с этим куском |
+
+Эти две модели описаны на странице <PageLink to="fullstack/nextjs" /> в разделе «Режимы rendering». Ниже примеры для обеих.
+
+## Все сочетания
+
+Родитель это то, что стоит выше в дереве, ребёнок то, что вложено.
+
+| Родитель | Ребёнок | Что получается | Что для этого нужно |
+| --- | --- | --- | --- |
+| Static | Dynamic | Родитель в static shell, ребёнок считается на запрос | `Suspense` вокруг ребёнка (Cache Components) |
+| Dynamic | Закэшированный | Родитель считается на каждый запрос, ребёнок отдаётся из кэша | `'use cache'` у ребёнка, значения запроса передаются ему аргументами |
+| Закэшированный | Dynamic | Невозможно: внутри `'use cache'` нет данных запроса | Динамику выносят выше, значение передают аргументом |
+| Любой | Client Component | Не влияет: клиентский код приходит как JavaScript | Ничего |
+
+## Static родитель, dynamic ребёнок
+
+Динамический кусок не обязан делать динамической всю страницу. Если изолировать его под `Suspense`, родитель остаётся в static shell. Браузер сразу получает готовый HTML вместе с fallback, а сервер дорисовывает динамический кусок и подставляет его в тот же ответ. Это работает в модели Cache Components (и в Partial Prerendering): без неё `Suspense` только стримит HTML кусками, а route остаётся динамическим.
+
+```tsx title="app/page.tsx" role="b"
+import { Suspense } from 'react'
+import { UserGreeting } from './user-greeting'
+
+export default function Page() {
+  return (
+    <>
+      <h1>Static shell</h1>
+      <Suspense fallback={<p>Loading user…</p>}> {/* fallback уходит в static shell */}
+        <UserGreeting />                         {/* считается на запрос */}
+      </Suspense>
+      <p>Ещё статичный контент</p>
+    </>
+  )
+}
+```
+
+```tsx title="app/user-greeting.tsx" role="b"
+import { cookies } from 'next/headers'
+
+export async function UserGreeting() {
+  const name = (await cookies()).get('name')?.value ?? 'guest' // данные запроса: на сборке их нет
+  return <p>Hello, {name}</p>
+}
+```
+
+Что получает браузер: сначала `h1`, fallback и последний абзац (всё это уже лежало готовым), потом, когда сервер посчитал `UserGreeting`, приходит его HTML и заменяет fallback. Как именно HTML и payload идут одним потоком, разобрано на странице <PageLink to="fullstack/nextjs/rsc-payload" />.
+
+## Dynamic родитель, закэшированный ребёнок
+
+Обратная ситуация: родитель читает данные запроса, а тяжёлая часть от запроса не зависит. `Suspense` здесь не нужен, потому что выигрыша от раннего ответа нет: родитель всё равно считается на запросе. Ребёнка кэшируют, и он пересчитывается редко. Значения запроса, которые ему нужны, родитель передаёт аргументами.
+
+```tsx title="app/page.tsx" role="b"
+import { cookies } from 'next/headers'
+import { CachedStats } from './cached-stats'
+
+export default async function Page() {
+  const session = (await cookies()).get('session')?.value // родитель считается на каждый запрос
+  return (
+    <>
+      <p>session: {session ? 'yes' : 'no'}</p>
+      <CachedStats market="global" /> {/* из кэша, пока запись свежая */}
+    </>
+  )
+}
+```
+
+```tsx title="app/cached-stats.tsx" role="d"
+import { cacheLife, cacheTag } from 'next/cache'
+
+export async function CachedStats({ market }: { market: string }) {
+  'use cache'
+  cacheLife('hours') // сколько результат считается свежим
+  cacheTag('stats')  // метка для ручного сброса
+
+  const stats = await expensiveQuery(market) // market входит в ключ кэша
+  return <pre>{JSON.stringify(stats, null, 2)}</pre>
+}
+```
+
+Это не «статика на сборке», а повторное использование серверного результата. Первый запрос после истечения срока пересчитает его, остальные возьмут из кэша.
+
+## Закэшированный родитель, dynamic ребёнок
+
+Внутри `'use cache'` нельзя читать `cookies()`, `headers()`, `connection()` и `searchParams`. Результат кэша должен быть одинаков для всех запросов с теми же аргументами, а данные запроса его бы ломали. Решение: читать данные снаружи, а внутрь передавать значением. Тогда оно становится частью ключа кэша и поведение снова честное.
+
+<Cols>
+
+```tsx cap="Нельзя: данные запроса внутри кэша" role="f"
+async function Profile() {
+  'use cache'
+  const session = (await cookies()).get('session')?.value // ошибка
+  return <div>{await fetchUserData(session)}</div>
+}
+```
+
+```tsx cap="Можно: прочитали снаружи, передали аргументом" role="d"
+async function ProfileContent() {
+  const session = (await cookies()).get('session')?.value // динамический слой
+  return <Profile sessionId={session} />
+}
+
+async function Profile({ sessionId }: { sessionId?: string }) {
+  'use cache'
+  return <div>{await fetchUserData(sessionId)}</div> // sessionId стал частью ключа
+}
+```
+
+</Cols>
+
+Правильная форма: динамический component читает данные запроса и передаёт их закэшированному листу, который делает дорогую часть работы.
+
+## Всплывание dynamic
+
+В прежней модели динамика «всплывает» до route: достаточно одного обращения к данным запроса где-то глубоко, чтобы весь route стал динамическим. Заявленный ISR (`revalidate`) при этом перестаёт работать, потому что страницу уже нельзя посчитать заранее.
+
+<Cols>
+
+```tsx cap="Прежняя модель: всплывает до всего route" role="a"
+// layout.tsx
+export const revalidate = 60 // хотели: весь segment как ISR
+
+// page.tsx: Suspense не спасает static shell, его в этой модели нет
+// leaf.tsx
+export default async function Leaf() {
+  const user = (await cookies()).get('user') // route целиком стал SSR
+  return <div>{user?.value}</div>
+}
+```
+
+```tsx cap="Cache Components: всплывания нет, но нужен Suspense" role="a"
+// page.tsx
+export default function Page() {
+  return (
+    <>
+      <h1>Static part</h1>
+      <Suspense fallback={<p>Loading…</p>}>
+        <Leaf /> {/* динамика изолирована здесь */}
+      </Suspense>
+    </>
+  )
+}
+// Без Suspense: ошибка blocking route
+```
+
+</Cols>
+
+В новой модели динамика до route не всплывает, она требует явной границы. Опции `revalidate` и `dynamic` там убраны, срок жизни задаёт `cacheLife`.
+
+## Где читать данные запроса
+
+Чем выше в дереве прочитаны данные запроса, тем больше всё, что ниже, зависит от них. Поэтому их читают как можно ниже, в маленьком component, а `Suspense` ставят вокруг него. Та же логика для `params`: `await params` на верхнем уровне делает динамическим всё, что под ним.
+
+<Cols>
+
+```tsx cap="Было: await наверху, всё ниже ждёт" role="f"
+export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params
+  return (
+    <>
+      <Header />
+      <Post slug={slug} />
+    </>
+  )
+}
+```
+
+```tsx cap="Стало: Promise вниз, await в маленьком component" role="c"
+export default function Page({ params }: { params: Promise<{ slug: string }> }) {
+  return (
+    <>
+      <Header />                          {/* остаётся в static shell */}
+      <Suspense fallback={<PostSkeleton />}>
+        <Post params={params} />          {/* динамика только здесь */}
+      </Suspense>
+    </>
+  )
+}
+
+async function Post({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params
+  return <article>{slug}</article>
+}
+```
+
+</Cols>
+
+Подробнее про то, как сделать static shell больше, в разделе «Статическая оболочка (PPR)» на странице <PageLink to="fullstack/nextjs/rendering-basics" />.
+
+## Итог
+
+<Summary title="Правило вложенности">
+Next.js ищет вверх по дереву от динамического куска ближайший `Suspense`. Если он есть и включены Cache Components, кусок считается на запрос, а остальное идёт в static shell. Если нет, динамика становится частью route. Закэшированный кусок не может читать данные запроса, их ему передают аргументами.
+</Summary>
+
+## Глоссарий
+
+<Glossary>
+<Term name="prerender">Computing HTML ahead of a request, at build time. Static generation, incremental regeneration and the static shell are kinds of prerender.</Term>
+<Term name="static shell">The prerendered part of a page, sent immediately, with fallbacks where dynamic parts will appear.</Term>
+<Term name="blocking route">An error shown when a component reads request data or uncached data without a Suspense boundary or caching around it.</Term>
+<Term name="Suspense boundary">A React boundary that shows a fallback while the content inside it is not ready.</Term>
+<Term name="cached leaf">A component marked with <code>'use cache'</code> that receives request values as arguments and does the expensive work.</Term>
+</Glossary>

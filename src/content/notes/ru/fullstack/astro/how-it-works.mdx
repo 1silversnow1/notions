@@ -1,0 +1,633 @@
+---
+title: Как устроен Astro
+icon: 🚀
+order: 10
+status: draft
+description: "Как устроен Astro: философия islands architecture, части runtime, путь от build до navigation и сравнение с Next.js App Router."
+legend:
+  - role: a
+    label: "Сервер: build и request"
+  - role: d
+    label: "Сеть: то, что идёт к браузеру"
+  - role: c
+    label: "Браузер: client islands и скрипты"
+  - role: f
+    label: "Общее: статический HTML без JS"
+---
+
+## Философия Astro
+
+Next.js исходит из React-приложения и решает, какую его часть можно выполнить на сервере. Astro исходит из обратного: страница — это HTML, а JS добавляется только в те места, где без него нельзя. Отсюда главное свойство Astro: по умолчанию страница не содержит ни одного байта JS.
+
+Документация Astro описывает пять принципов. Каждый из них следует из этой исходной позиции:
+
+- **Content-driven.** Astro проектировался для сайтов, где главное — содержимое: документация, блоги, маркетинговые страницы, магазины. Не для приложений вроде Figma или Gmail, где почти весь UI интерактивный.
+- **Server-first.** Components выполняются на сервере, при build или на request, и превращаются в HTML. Браузер получает готовую разметку.
+- **Fast by default.** Нет JS, который нужно загрузить и выполнить перед тем, как страница станет полезной. Интерактивность включается точечно, через islands.
+- **Easy to use.** Синтаксис `.astro` — это HTML с JS-выражениями. Для статической разметки не нужно знать React.
+- **UI-agnostic.** Islands можно писать на React, Vue, Svelte, Solid, Preact. На одной странице можно смешивать разные фреймворки.
+
+В основе лежит islands architecture. Страница — это море статического HTML, в котором есть отдельные острова интерактивности. Каждый остров загружается и проходит hydration независимо от остальных.
+
+<Figure caption="Серым выделен статический HTML без JS. Рамка роли «браузер» у client islands: у каждого свой JS и своя hydration. Пунктирная рамка роли «сервер» у server island, который рендерится на сервере отдельно от страницы.">
+<svg viewBox="0 0 680 300" width="680" height="300" role="img" aria-label="Страница Astro: статический HTML и islands. Header и h1 без JS, client island Filter с client:load, ProductList без JS с двумя client islands LikeButton с client:visible, server island Reviews с server:defer: сначала fallback, потом HTML отдельным request.">
+  <rect x="20" y="16" width="640" height="270" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.35" stroke-dasharray="4 4" />
+  <g text-anchor="middle">
+    <text x="36" y="36" font-size="12" fill="currentColor" fill-opacity="0.7" text-anchor="start">Страница /products</text>
+    <rect x="36" y="48" width="608" height="36" rx="6" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.35" />
+    <text x="340" y="71" font-size="13" fill="currentColor">Header и h1 (.astro): только HTML, 0 JS</text>
+    <rect x="36" y="98" width="200" height="70" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+    <text x="136" y="126" font-size="14" font-weight="500" fill="currentColor">Filter</text>
+    <text x="136" y="146" font-size="12" fill="currentColor" fill-opacity="0.7">client island, client:load</text>
+    <rect x="252" y="98" width="392" height="106" rx="8" fill="currentColor" fill-opacity="0.06" stroke="currentColor" stroke-opacity="0.35" />
+    <text x="350" y="122" font-size="13" fill="currentColor">ProductList (.astro)</text>
+    <text x="350" y="140" font-size="12" fill="currentColor" fill-opacity="0.7">только HTML, 0 JS</text>
+    <rect x="460" y="110" width="170" height="38" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+    <text x="545" y="134" font-size="12" fill="currentColor">LikeButton, client:visible</text>
+    <rect x="460" y="156" width="170" height="38" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+    <text x="545" y="180" font-size="12" fill="currentColor">LikeButton, client:visible</text>
+    <rect x="36" y="218" width="608" height="54" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" stroke-dasharray="5 4" />
+    <text x="340" y="241" font-size="14" font-weight="500" fill="currentColor">Reviews: server island, server:defer</text>
+    <text x="340" y="260" font-size="12" fill="currentColor" fill-opacity="0.7">сначала fallback, потом HTML отдельным request</text>
+  </g>
+</svg>
+</Figure>
+
+## Части runtime
+
+| Часть | Где и когда работает | Что делает |
+| --- | --- | --- |
+| Compiler | При build и в dev | Превращает каждый `.astro` файл в render function, которая возвращает HTML. В Astro 7 переписан на Rust. |
+| Vite | При build и в dev | Bundler и dev server. Собирает JS chunks для islands и `<script>`. В Astro 7 это Vite 8 с bundler Rolldown. |
+| Integrations с renderers | На сервере и в браузере | `@astrojs/react`, `@astrojs/vue` и другие. Каждая даёт две части: server renderer, который превращает component фреймворка в HTML, и client renderer, который выполняет hydration island. |
+| Router | При build и на request | File-based: каждый файл в `src/pages/` — route. Страницы `.astro`, endpoints `.ts`. |
+| Server runtime | На request, через adapter | Render страниц по требованию, middleware, Actions, server islands, route caching. Нужен только для того, что не prerendered. |
+| Island runtime | В браузере | Custom element `<astro-island>`. Ждёт условия из директивы, загружает component и client renderer и выполняет hydration одного island. |
+
+## Компонент `.astro`
+
+`.astro` component состоит из двух частей. Между `---` находится frontmatter — JS, который выполняется на сервере. Ниже — template: HTML с выражениями в фигурных скобках.
+
+```astro title="src/components/ProductList.astro" role="a"
+---
+import { LikeButton } from './LikeButton';      // React component
+const { products } = Astro.props;
+---
+<ul>
+  {products.map(p => (
+    <li>
+      {p.name}
+      <LikeButton client:visible initialLikes={p.likes} />
+    </li>
+  ))}
+</ul>
+```
+
+Компилятор превращает этот файл в render function. Упрощённо она выглядит так:
+
+```html role="a" cap="Упрощённо: во что compiler превращает ProductList.astro"
+export default createComponent(async (result, props) => {
+  const { products } = props;
+  return render`<ul>${products.map(p => render`
+    <li>${p.name}${renderComponent(result, 'LikeButton', LikeButton, { 'client:visible': true, initialLikes: p.likes })}</li>`)}
+  </ul>`;
+});
+```
+
+Здесь главное отличие от React. React component возвращает React elements, а React строит из них Fiber и затем HTML или DOM. Render function `.astro` возвращает HTML сразу, кусками строки. Нет React elements, нет Fiber, нет state и нет hydration. Поэтому у `.astro` component не может быть `onClick` или `useState`: интерактивность живёт только в `<script>` или в islands.
+
+Тег `<script>` внутри `.astro` — обычный клиентский скрипт. Vite бандлит его и подключает к странице как module. Это самый лёгкий способ добавить немного поведения без фреймворка.
+
+### Renderers в Astro
+
+Renderer в Astro делает то же, что renderer в React: обходит components и превращает их в результат. Отличие в том, что renderers здесь несколько, и каждый отвечает за свой вид component.
+
+| Component на странице | Сервер: кто превращает в HTML (при build для prerender-страницы) | Браузер |
+| --- | --- | --- |
+| `.astro` component | Render function Astro → HTML | Ничего. JS нет |
+| React component без директивы | Server renderer интеграции (`react-dom/server`) → HTML | Ничего. Это статический HTML |
+| React component с `client:load`, `idle`, `visible`, `media` | Server renderer → HTML внутри `<astro-island>` | Client renderer → hydration этого island |
+| React component с `client:only="react"` | Не вызывается. Пустой `<astro-island>` | Client renderer → mount с нуля |
+| Component с `server:defer` | Не вызывается вместе со страницей. Вызывается в отдельном request | Только вставка полученного HTML |
+
+<Note kind="warn" title="React component без директивы">React component без директивы `client:*` в Astro — это просто шаблон. Он вызывается на сервере, превращается в HTML, и его JS в браузер не попадает. `useState` и `onClick` в нём не работают. Это аналог Server Component, только получен он не через RSC, а через обычный `react-dom/server`.</Note>
+
+## Пример насквозь
+
+Та же страница `/products`, что в конспектах про Next.js (<PageLink to="fullstack/nextjs/rsc-payload" />), написанная на Astro с React islands.
+
+
+```astro title="src/pages/products.astro" role="a" cap="Страница: prerender при build (режим по умолчанию)"
+---
+import Layout from '../layouts/Layout.astro';
+import ProductList from '../components/ProductList.astro';
+import Reviews from '../components/Reviews.astro';
+import { Filter } from '../components/Filter';    // React
+const products = await db.products.list();         // выполняется при build
+---
+<Layout>
+  <h1>Products</h1>
+  <Filter client:load initialCategory="keyboards" />
+  <ProductList products={products} />
+  <Reviews server:defer>
+    <p slot="fallback">Загрузка отзывов…</p>
+  </Reviews>
+</Layout>
+```
+
+
+```astro title="src/components/Reviews.astro" role="a" cap="Server island: рендерится на request, отдельно от страницы"
+---
+const reviews = await db.reviews.latest();
+---
+<section>{reviews.map(r => <p>{r.text}</p>)}</section>
+```
+
+
+```tsx title="src/components/LikeButton.tsx" role="c" cap="Client island: обычный React component"
+import { useState } from 'react';
+export function LikeButton({ initialLikes }: { initialLikes: number }) {
+  const [likes, setLikes] = useState(initialLikes);
+  return <button onClick={() => setLikes(likes + 1)}>♥ {likes}</button>;
+}
+```
+
+### HTML, который получается при build
+
+Упрощённо, реальные атрибуты и имена файлов отличаются:
+
+```html role="d"
+<h1>Products</h1>
+
+<astro-island component-url="/_astro/Filter.D1k2.js" renderer-url="/_astro/client.B7d2.js"
+  props='{"initialCategory":[0,"keyboards"]}' ssr client="load">
+  <select><option selected>keyboards</option>…</select>     <!-- HTML от react-dom/server -->
+</astro-island>
+
+<ul>                                                           <!-- ProductList: только HTML -->
+  <li>Keyboard A
+    <astro-island component-url="/_astro/LikeButton.C3x9.js" renderer-url="/_astro/client.B7d2.js"
+      props='{"initialLikes":[0,10]}' ssr client="visible">
+      <button>♥ 10</button>
+    </astro-island>
+  </li>
+  …
+</ul>
+
+<p>Загрузка отзывов…</p>                                       <!-- fallback server island -->
+<script type="module">/* fetch('/_server-islands/Reviews?e=…&p=…') → заменить fallback */</script>
+```
+
+В Next.js в браузер уходят HTML и Flight всей страницы, а React в браузере строит Fiber для всего дерева. Здесь Flight нет. Всё, что нужно island, записано в его атрибуты: URL кода component, URL client renderer, сериализованные props и условие загрузки. Всё, что вне islands, — просто HTML, который никто не будет «оживлять».
+
+### Кто где выполняется
+
+Сначала про слово «server renderer», из-за него легко запутаться. Это не место и не момент времени, а функция. У интеграции `@astrojs/react` это `renderToString` из `react-dom/server`. Astro вызывает её каждый раз, когда в render function страницы встречается **React** component. Для `.astro` component она не нужна: он сам возвращает HTML-строкой.
+
+Поэтому на build не всё проходит через один и тот же механизм. Каждый component обрабатывает тот renderer, который понимает его формат. Все вызовы в таблице ниже происходят на build, и дальше важно только одно: вызовет ли component ещё раз браузер.
+
+| Component | При build: кто делает HTML | На request | В браузере: вызывается ли ещё раз |
+| --- | --- | --- | --- |
+| `products.astro`, `ProductList.astro`, `Layout.astro` | Render function Astro. React не участвует | Нет | Нет. Остался HTML |
+| `Filter` (`client:load`) | Server renderer React → HTML | Нет | Да, сразу после загрузки страницы (hydration) |
+| `LikeButton` (`client:visible`) | Server renderer React → HTML | Нет | Да, когда кнопка попадает в зону видимости (hydration) |
+| React component без директивы (например, `ProductCard.tsx`; в примере выше его нет, он здесь для сравнения) | Server renderer React → HTML | Нет | Нет. JS не уходит, остался HTML |
+| `Reviews` (`server:defer`) | Нет: на его месте fallback и script | Render function Astro в отдельном request | Нет: браузер только вставляет полученный HTML |
+
+<Note kind="warn">**В чём разница между Filter, LikeButton и обычным React component.** На build её нет: все три вызывает server renderer, по одному разу, и получается HTML. Разница в том, что происходит после. У Filter и LikeButton есть директива `client:*`, поэтому их JS уходит в браузер и они вызываются второй раз, уже с state и event handler. У component без директивы JS нет, и за всю жизнь страницы он вызывается один раз, на build. Отдельно стоит `.astro` component: он тоже вызывается один раз, но HTML для него делает не `react-dom/server`, а render function самого Astro.</Note>
+
+### Путь `LikeButton` по шагам
+
+<Flow
+  lanes={[
+  {
+    "id": "s",
+    "label": "Сервер",
+    "where": "Build, на сервере",
+    "role": "a"
+  },
+  {
+    "id": "b",
+    "label": "Браузер",
+    "where": "В браузере",
+    "role": "c"
+  }
+]}
+  scenarios={[
+  {
+    "id": "like",
+    "label": "Путь LikeButton",
+    "steps": [
+      {
+        "lane": "s",
+        "t": "Render",
+        "h": "Render страницы",
+        "p": "Render function <code>ProductList.astro</code> доходит до <code>LikeButton</code> с <code>client:visible</code>. Astro передаёт его в server renderer интеграции <code>@astrojs/react</code>."
+      },
+      {
+        "lane": "s",
+        "t": "Server renderer",
+        "h": "HTML из react-dom/server",
+        "p": "<code>react-dom/server</code> вызывает <code>LikeButton</code> и получает HTML <code>&lt;button&gt;♥ 10&lt;/button&gt;</code>. Astro оборачивает его в <code>&lt;astro-island&gt;</code> и записывает в атрибуты URL chunk, URL client renderer и props <code>{ initialLikes: 10 }</code>."
+      },
+      {
+        "lane": "b",
+        "t": "Загрузка",
+        "h": "Кнопка видна, но не работает",
+        "p": "Кнопка видна сразу как HTML, но не работает. Custom element <code>&lt;astro-island&gt;</code> регистрируется и ждёт, когда кнопка появится в зоне видимости."
+      },
+      {
+        "lane": "b",
+        "t": "Зона видимости",
+        "h": "Hydration острова",
+        "p": "Island загружает chunk <code>LikeButton</code> и client renderer React, десериализует props и вызывает <code>hydrateRoot</code> для этого island. У island свой отдельный React root."
+      },
+      {
+        "lane": "b",
+        "t": "После hydration",
+        "h": "Кнопка работает",
+        "p": "<code>LikeButton</code> вызван второй раз, теперь в браузере, и получил state и event handler. Кнопка работает."
+      }
+    ]
+  }
+]}
+/>
+
+## Client islands
+
+Директива `client:*` отвечает на один вопрос: когда island загружает свой JS и проходит hydration.
+
+| Директива | Когда выполняется hydration | Для чего | HTML на сервере |
+| --- | --- | --- | --- |
+| `client:load` | Сразу после загрузки страницы | Элементы, которые нужны немедленно: меню, фильтр | Да |
+| `client:idle` | Когда браузер свободен (`requestIdleCallback`) | Не срочные элементы | Да |
+| `client:visible` | Когда элемент попадает в зону видимости | Всё ниже первого экрана. Если элемент не показан, JS не загружается | Да |
+| `client:media="(query)"` | Когда выполняется media query | Например, мобильное меню | Да |
+| `client:only="react"` | Сразу, но без HTML с сервера: mount с нуля | Components, которые не могут выполняться на сервере | Нет, mount с нуля |
+
+Из того, что каждый island — отдельный React root, следуют три правила:
+
+- **Нет общего React context.** Provider в одном island не виден в другом. Для общего state документация Astro рекомендует nanostores — маленькие store, которые не зависят от фреймворка.
+- **Props сериализуются.** Props записываются в атрибут HTML, поэтому функции передать нельзя. Это то же ограничение, что у props Client Component во Flight.
+- **Children — статический HTML.** `.astro` содержимое, переданное в island как children, рендерится на сервере в HTML и передаётся island как готовая разметка, а не как React elements.
+
+## Server islands
+
+Server island это `.astro` component с директивой `server:defer`. Он решает ту же задачу, что Partial Prerendering (PPR) в Next.js: страница статическая и отдаётся сразу, а персонализированная или медленная часть вычисляется на request.
+
+<Flow
+  lanes={[
+  {
+    "id": "s",
+    "label": "Сервер",
+    "where": "На сервере",
+    "role": "a"
+  },
+  {
+    "id": "n",
+    "label": "Сеть",
+    "where": "По сети",
+    "role": "d"
+  },
+  {
+    "id": "b",
+    "label": "Браузер",
+    "where": "В браузере",
+    "role": "c"
+  }
+]}
+  scenarios={[
+  {
+    "id": "si",
+    "label": "Server island",
+    "steps": [
+      {
+        "lane": "s",
+        "t": "Build",
+        "h": "Component заменяется fallback",
+        "p": "Astro не рендерит component. На его место ставится содержимое <code>slot=\"fallback\"</code> и маленький script. Сам component становится отдельным route вида <code>/_server-islands/Reviews</code>."
+      },
+      {
+        "lane": "n",
+        "t": "Initial load",
+        "h": "Статическая страница с fallback",
+        "p": "Браузер получает статическую страницу с fallback. Её можно отдавать с CDN."
+      },
+      {
+        "lane": "b",
+        "t": "Script",
+        "h": "GET на route server island",
+        "p": "Script отправляет GET request на route server island. Props передаются в query string в зашифрованном виде. Если URL получается слишком длинным, Astro отправляет POST с props в body."
+      },
+      {
+        "lane": "s",
+        "t": "Сервер",
+        "h": "Render на request",
+        "p": "Adapter выполняет component в отдельном request: здесь доступны cookies и данные пользователя. Ответ — HTML."
+      },
+      {
+        "lane": "b",
+        "t": "Замена",
+        "h": "HTML на месте fallback",
+        "p": "Script вставляет полученный HTML на место fallback."
+      }
+    ]
+  }
+]}
+/>
+
+<Figure caption="Два независимых request. Каждый server island загружается отдельно, поэтому медленный island не задерживает другие.">
+<svg viewBox="0 0 680 230" width="680" height="230" role="img" aria-label="Два request при загрузке страницы с server island. Первый request отдаёт статическую страницу с fallback. Браузер показывает её, script отправляет второй request на route server island, сервер возвращает HTML, и браузер заменяет fallback.">
+  <defs>
+    <marker id="si-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
+  </defs>
+  <text x="20" y="20" font-size="12" fill="currentColor" fill-opacity="0.7">Сервер или CDN</text>
+  <text x="20" y="130" font-size="12" fill="currentColor" fill-opacity="0.7">Браузер</text>
+  <g text-anchor="middle">
+    <rect x="20" y="30" width="180" height="50" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+    <text x="110" y="51" font-size="14" font-weight="500" fill="currentColor">Request 1</text>
+    <text x="110" y="69" font-size="12" fill="currentColor" fill-opacity="0.7">статическая страница</text>
+    <rect x="420" y="30" width="240" height="50" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+    <text x="540" y="51" font-size="14" font-weight="500" fill="currentColor">Request 2</text>
+    <text x="540" y="69" font-size="12" fill="currentColor" fill-opacity="0.7">/_server-islands/Reviews → HTML</text>
+    <rect x="20" y="140" width="180" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+    <text x="110" y="161" font-size="14" font-weight="500" fill="currentColor">Показ страницы</text>
+    <text x="110" y="179" font-size="12" fill="currentColor" fill-opacity="0.7">fallback вместо Reviews</text>
+    <rect x="220" y="140" width="180" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+    <text x="310" y="161" font-size="14" font-weight="500" fill="currentColor">Script</text>
+    <text x="310" y="179" font-size="12" fill="currentColor" fill-opacity="0.7">GET с props</text>
+    <rect x="420" y="140" width="240" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+    <text x="540" y="161" font-size="14" font-weight="500" fill="currentColor">Замена fallback</text>
+    <text x="540" y="179" font-size="12" fill="currentColor" fill-opacity="0.7">HTML вставляется в DOM</text>
+  </g>
+  <line x1="110" y1="80" x2="110" y2="138" stroke="var(--role-d)" stroke-width="1.5" marker-end="url(#si-arrow)" />
+  <line x1="200" y1="165" x2="218" y2="165" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" marker-end="url(#si-arrow)" />
+  <path d="M310 140 L310 105 L470 105 L470 82" fill="none" stroke="var(--role-d)" stroke-width="1.5" marker-end="url(#si-arrow)" />
+  <line x1="600" y1="80" x2="600" y2="138" stroke="var(--role-d)" stroke-width="1.5" marker-end="url(#si-arrow)" />
+</svg>
+</Figure>
+
+Ограничения, которые следуют из этого механизма:
+
+- **Нужен adapter.** Server island выполняется на request, поэтому без сервера он работать не может.
+- **Свой URL.** Внутри server island `Astro.url` указывает на `/_server-islands/Reviews`, а не на страницу. URL страницы можно получить из header `Referer`.
+- **Ключ шифрования.** Props шифруются ключом, который создаётся при каждом build. При rolling deployments или CDN, который держит страницы старого build, нужен постоянный ключ: `astro create-key` и переменная `ASTRO_KEY`.
+- **Кэширование.** Server island загружается через GET, поэтому его ответ можно кэшировать обычным `Cache-Control`.
+
+|  | Next.js: Partial Prerendering (PPR) | Astro: server islands |
+| --- | --- | --- |
+| Когда вычисляется dynamic часть | На request, на сервере | На request, на сервере |
+| Как доходит до браузера | В том же response, что static shell, через streaming | Отдельным request, который отправляет script после загрузки страницы |
+| Формат | HTML и Flight | Только HTML |
+| Что нужно от сервера | Инфраструктура, которая хранит shell и продолжает render с места остановки в том же response | Любой host с adapter: страница — обычный static файл, island — обычный route |
+| Граница | Suspense boundary | Директива `server:defer` на component |
+
+## Режимы rendering
+
+В Astro «когда» решается на трёх уровнях: для всего сайта, для страницы и для component.
+
+- **Static (по умолчанию).** Все страницы prerendered при build. Build работает в два шага: сначала Vite собирает страницы, content и client components в JS, затем Astro запускает собранный код как маленький сервер, отправляет request на каждую prerendered page и сохраняет полученный HTML.
+- **On-demand для страницы.** `export const prerender = false` в странице включает render на каждый request. Нужен adapter. `output: 'server'` в конфиге меняет значение по умолчанию на противоположное: тогда страницы рендерятся на request, а `prerender = true` отмечает статические.
+- **On-demand для component.** `server:defer` — server island, см. раздел «Server islands».
+- **Route caching (Astro 7).** Кэш для страниц, которые рендерятся на request. `Astro.cache.set({ maxAge, swr, tags })` в странице или `routeRules` в конфиге задают свежесть по семантике HTTP, `cache.invalidate()` сбрасывает кэш по tag или пути. Хранилище задаётся provider: `memoryCache()` или экспериментальные CDN providers для Netlify, Vercel и Cloudflare. Это аналог ISR.
+
+Данные для страниц Astro берёт из content collections. Обычные content collections загружаются при build. Live content collections, стабильные с Astro 6, загружают данные на request без пересборки сайта.
+
+## Navigation
+
+По умолчанию Astro — MPA, multi-page application. Клик по ссылке — это обычная загрузка нового HTML документа. Старый DOM, JS и state всех islands уничтожаются, новая страница проходит initial load с нуля. Для контентных сайтов это нормально: страница лёгкая, и браузер быстро её загружает. Prefetch можно включить в конфиге, чтобы HTML следующей страницы загружался заранее.
+
+Если нужен переход без перезагрузки документа, в layout добавляют `<ClientRouter />` из `astro:transitions`:
+
+1. Router перехватывает клик по ссылке.
+2. Загружает HTML новой страницы через `fetch`.
+3. Заменяет DOM, используя View Transitions API для анимации.
+4. Запускает scripts и islands новой страницы. Island с `transition:persist` не уничтожается и сохраняет state между страницами.
+
+В Next.js при soft navigation по сети идёт Flight, и React выполняет reconciliation с текущим деревом. Здесь по сети идёт HTML, и меняется DOM. Reconciliation нет, потому что нет одного React tree на всю страницу.
+
+## Endpoints, middleware, Actions
+
+- **Endpoints.** Файл `.ts` в `src/pages/` экспортирует `GET`, `POST` и другие функции. Аналог Route Handler в Next.js.
+- **Middleware.** `src/middleware.ts` с функцией `onRequest` выполняется перед render страниц и endpoints.
+- **Advanced Routing (Astro 7).** Файл `src/fetch.ts` экспортирует стандартный `fetch` handler и даёт полный контроль над request pipeline. Порядок частей (i18n, auth, Actions, middleware, pages) задаётся явно, совместим с Hono. Без этого файла Astro работает как раньше.
+- **Actions.** `defineAction` из `astro:actions` описывает серверную функцию со схемой входных данных. Её можно вызвать из island как обычную функцию или указать в `<form>`. Аналог Server Action, но без возврата Flight: ответ — данные, а UI island обновляет сам.
+- **Adapters.** `@astrojs/node`, `@astrojs/cloudflare`, `@astrojs/netlify`, `@astrojs/vercel`. С Astro 6 dev server выполняет код в том же runtime, что и production, например в workerd для Cloudflare.
+
+В январе 2026 компания Astro вошла в Cloudflare. Фреймворк остаётся open source и развёртывается на любой платформе.
+
+## Build и tooling в Astro 7
+
+- **Vite 8 и Rolldown.** Rolldown — bundler на Rust, который заменил в Vite и esbuild, и Rollup.
+- **Rust compiler.** Новый compiler `.astro` больше не исправляет некорректную разметку молча: незакрытые теги дают ошибку. Пробелы между элементами обрабатываются по правилам JSX.
+- **Sätteri.** Новый Markdown и MDX pipeline на Rust по умолчанию. Старый pipeline на remark и rehype доступен через `@astrojs/markdown-remark`.
+- **Queued rendering.** Render function обходит components не рекурсией, а очередью в одном цикле. Это быстрее и требует меньше памяти.
+
+## Четыре оси в Astro
+
+Четыре оси, описанные в разделе «Шпаргалка: четыре оси» страницы <PageLink to="fullstack/nextjs/rsc-payload" />, в Astro получают другие значения. Именно в этой таблице видна разница философий.
+
+| Ось | Значения в Astro | Чем отличается от Next.js |
+| --- | --- | --- |
+| 1. Pass | Render страницы на сервере: render functions `.astro` плюс server renderers фреймворков для их components. Hydration каждого client island в браузере | Нет RSC pass и нет Flight. Сервер сразу производит HTML. CSR pass выполняется не для страницы, а для каждого island отдельно |
+| 2. Тип navigation | Initial load. Обычная загрузка нового документа (MPA). Переход через `<ClientRouter />` с заменой DOM | Нет soft navigation через Flight и reconciliation |
+| 3. «Когда» | Build (по умолчанию), request для страницы (`prerender = false`), request для component (`server:defer`), кэш с `maxAge` и `swr` (route caching) | Граница — страница или component с `server:defer`, а не Suspense boundary. Dynamic часть приходит отдельным request |
+| 4. Тип component | `.astro` component; component фреймворка без директивы; client island (`client:*`); `client:only`; server island (`server:defer`) | Тип задаётся не в файле component (`'use client'`), а в месте использования: один и тот же React component может быть статическим HTML на одной странице и island на другой |
+
+## Next.js и Astro рядом
+
+Подробнее о том, как работает Next.js App Router: <PageLink to="fullstack/nextjs/rendering-basics" />, <PageLink to="fullstack/nextjs/rendering-strategies" />.
+
+|  | Next.js App Router | Astro |
+| --- | --- | --- |
+| Исходная точка | React-приложение, часть которого выполняется на сервере | HTML-страница, в которую добавлены islands |
+| JS по умолчанию | React, App Router и код всех Client Components | Ноль. JS только у islands и `<script>` |
+| Что идёт по сети | HTML и Flight | Только HTML |
+| Единица hydration | Вся страница: один React root | Каждый island отдельно, свой root, своё условие загрузки |
+| Navigation | Soft navigation: Flight и reconciliation, layouts сохраняют state | MPA: новый документ. Опционально ClientRouter с заменой DOM |
+| Dynamic часть на static странице | Partial Prerendering (PPR): тот же response, граница — Suspense | Server island: отдельный request, граница — `server:defer` |
+| Кэш | `'use cache'` на уровне функции и component | Route caching на уровне ответа route по семантике HTTP |
+| UI фреймворк | Только React | Любой, можно смешивать |
+| Лучше всего подходит | Приложения с большим количеством интерактивности и общим state | Контентные сайты с отдельными интерактивными элементами |
+| Server-side rendering компонентов | В обоих components выполняются на сервере, а результат приходит в браузер готовым HTML | То же |
+
+## Весь путь по шагам
+
+<Flow
+  lanes={[
+  {
+    "id": "s",
+    "label": "Сервер",
+    "where": "На сервере",
+    "role": "a"
+  },
+  {
+    "id": "n",
+    "label": "Сеть",
+    "where": "По сети",
+    "role": "d"
+  },
+  {
+    "id": "b",
+    "label": "Браузер",
+    "where": "В браузере",
+    "role": "c"
+  }
+]}
+  scenarios={[
+  {
+    "id": "build",
+    "label": "Build",
+    "steps": [
+      {
+        "lane": "s",
+        "t": "astro build",
+        "h": "Route tree из src/pages",
+        "p": "Astro читает astro.config и src/pages. Каждый файл .astro или .ts становится route."
+      },
+      {
+        "lane": "s",
+        "t": "Compiler",
+        "h": ".astro → render functions",
+        "p": "Rust compiler превращает каждый .astro файл в render function, которая возвращает HTML. Vite 8 с Rolldown собирает JS chunks только для islands и &lt;script&gt;."
+      },
+      {
+        "lane": "s",
+        "t": "Render",
+        "h": "Request на каждую страницу",
+        "p": "Astro запускает собранный код как маленький сервер и отправляет request на каждую prerendered page. Frontmatter products.astro загружает продукты, render functions производят HTML."
+      },
+      {
+        "lane": "s",
+        "t": "Islands",
+        "h": "Client islands",
+        "p": "Filter и LikeButton передаются в server renderer @astrojs/react. react-dom/server даёт их HTML, Astro оборачивает его в &lt;astro-island&gt; с URL chunk, URL client renderer и props."
+      },
+      {
+        "lane": "s",
+        "t": "Server island",
+        "h": "Reviews откладывается",
+        "p": "Reviews с server:defer не рендерится. На его место ставится fallback «Загрузка отзывов…» и script. Сам component становится route /_server-islands/Reviews."
+      },
+      {
+        "lane": "n",
+        "t": "dist/",
+        "h": "Результат build",
+        "p": "HTML каждой страницы, JS chunks только для islands и server bundle для adapter, если на сайте есть on-demand части."
+      }
+    ]
+  },
+  {
+    "id": "load",
+    "label": "Initial load",
+    "steps": [
+      {
+        "lane": "b",
+        "t": "Request",
+        "h": "GET /products",
+        "p": "Пользователь открывает /products."
+      },
+      {
+        "lane": "n",
+        "t": "HTML",
+        "h": "Готовый файл",
+        "p": "Страница prerendered, поэтому сервер или CDN отдаёт готовый HTML. Render на request не выполняется."
+      },
+      {
+        "lane": "b",
+        "t": "Показ",
+        "h": "Страница сразу полезна",
+        "p": "Браузер показывает страницу. Заголовок и список продуктов — HTML, который никогда не получит JS. На месте Reviews виден fallback."
+      },
+      {
+        "lane": "b",
+        "t": "Filter",
+        "h": "client:load",
+        "p": "Island Filter сразу загружает свой chunk и client renderer React и вызывает hydrateRoot для своего элемента. У него отдельный React root."
+      },
+      {
+        "lane": "b",
+        "t": "LikeButton",
+        "h": "client:visible",
+        "p": "Island LikeButton ждёт, пока кнопка попадёт в зону видимости. Затем загружает chunk и выполняет hydration. Пока этого не случилось, JS LikeButton не загружается вообще."
+      },
+      {
+        "lane": "n",
+        "t": "Request 2",
+        "h": "GET /_server-islands/Reviews",
+        "p": "Script server island отправляет отдельный request на route Reviews с зашифрованными props в query string."
+      },
+      {
+        "lane": "s",
+        "t": "Reviews",
+        "h": "Render на request",
+        "p": "Adapter выполняет Reviews.astro: загружает отзывы и возвращает HTML. Здесь доступны cookies и данные пользователя."
+      },
+      {
+        "lane": "b",
+        "t": "Замена",
+        "h": "Fallback заменяется",
+        "p": "Script вставляет полученный HTML на место fallback. Reviews — не island с JS: это просто HTML."
+      }
+    ]
+  },
+  {
+    "id": "nav",
+    "label": "Navigation",
+    "steps": [
+      {
+        "lane": "b",
+        "t": "Клик",
+        "h": "Обычная ссылка",
+        "p": "Пользователь кликает &lt;a href=\"/products/42\"&gt;. По умолчанию Astro — MPA, и это обычная загрузка нового документа."
+      },
+      {
+        "lane": "n",
+        "t": "Request",
+        "h": "Новый HTML документ",
+        "p": "Сервер или CDN отдаёт HTML новой страницы: готовый файл или результат render на request."
+      },
+      {
+        "lane": "b",
+        "t": "Новая страница",
+        "h": "Всё с нуля",
+        "p": "Старый DOM, JS и state всех islands уничтожаются. Новая страница проходит тот же путь, что initial load."
+      },
+      {
+        "lane": "b",
+        "t": "ClientRouter",
+        "h": "Вариант без перезагрузки",
+        "p": "Если в layout есть &lt;ClientRouter /&gt;, клик перехватывается: router загружает HTML новой страницы через fetch, заменяет DOM с View Transition и запускает islands новой страницы. Island с transition:persist сохраняет state."
+      }
+    ]
+  }
+]}
+/>
+
+## Итог
+
+<Summary title="Вся картина">
+<span data-role="a">**Build.** Compiler превращает `.astro` в render functions, Vite собирает JS только для islands, Astro выполняет request на каждую страницу и сохраняет HTML. Client islands получают HTML от server renderer своего фреймворка и обёртку `<astro-island>`. Server islands заменяются на fallback и script.</span>
+
+<span data-role="d">**Initial load.** Браузер получает статический HTML.</span> <span data-role="c">Страница сразу полезна. Каждый island загружает свой JS и проходит hydration по своему условию.</span> <span data-role="a">Server islands приходят отдельными request.</span>
+
+<span data-role="c">**Navigation.** Новый документ или, с ClientRouter, замена DOM.</span>
+
+Astro отвечает на вопрос «сколько JS можно не отправлять». Его рычаг — граница island: всё вне её остаётся HTML навсегда.
+</Summary>
+
+## Глоссарий
+
+<Glossary>
+<Term name="island">An interactive component on an otherwise static HTML page. It loads its JS and hydrates independently of the rest of the page.</Term>
+<Term name="client island">A framework component with a <code>client:*</code> directive. It is rendered to HTML at build time or on request, then hydrated in the browser.</Term>
+<Term name="server island">An <code>.astro</code> component with <code>server:defer</code>. The page ships a fallback, and the browser fetches the component's HTML in a separate request.</Term>
+<Term name="hydration">Running a component's JS in the browser and attaching it to the HTML that already exists, so that state and event handlers start working.</Term>
+<Term name="renderer">Code that turns a component into output. An integration provides a server renderer (component to HTML) and a client renderer (hydration of an island).</Term>
+<Term name="render function">A function that the Astro compiler generates from an <code>.astro</code> file. It returns HTML as a string, without React elements or Fiber.</Term>
+<Term name="prerender">Rendering a page to a static HTML file at build time. It is the default mode in Astro.</Term>
+<Term name="MPA">Multi-page application: every navigation loads a new HTML document, and the old DOM, JS and state are destroyed.</Term>
+<Term name="ClientRouter">A component from <code>astro:transitions</code> that intercepts link clicks, fetches the next page and swaps the DOM with a view transition.</Term>
+</Glossary>
+
+Версии и API указаны по состоянию на Astro 7 (вышел в июне 2026). Разметка `<astro-island>` и server islands показана упрощённо и отличается в деталях.

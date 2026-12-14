@@ -169,6 +169,17 @@ const { data } = useGetPostQuery(id, { skip: !id })
 </svg>
 </Figure>
 
+## Картинки и видео
+
+`Img` показывает картинку из `public/`: прижата к левому краю, не шире `width` (по умолчанию `28rem`) и не шире колонки. Клик открывает оригинал в новой вкладке.
+
+<Img src="/img/kit/sample.svg" alt="Схема: клиент, кэш и сервер, соединённые стрелками" width="24rem" caption="Подпись под картинкой того же размера, что у Figure." />
+
+`Video` это карточка-ссылка на ролик, не плеер: страница не обращается к YouTube, пока читатель не нажал.
+
+<Video url="https://www.youtube.com/watch?v=u044iM9xsWU" title="Название ролика" channel="Kevin Powell" />
+<Video url="https://www.youtube.com/watch?v=u044iM9xsWU&t=120s" title="Второй ролик с отметкой времени" />
+
 ## Ссылки на страницы
 
 Бейдж подтягивает название и иконку из frontmatter страницы: <PageLink to="frontend/redux/redux-toolkit" />, <PageLink to="frontend/client-cache/rtk-query" />, <PageLink to="frontend/angular" />.

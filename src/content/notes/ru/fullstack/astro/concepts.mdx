@@ -1,0 +1,1413 @@
+---
+title: Концепции Astro
+icon: 🧱
+order: 20
+status: draft
+description: "Разбор Astro по документации: готовый сайт с деревом файлов, структура проекта, компонент, front matter, layouts, роутинг, контент, стили, шрифты, острова и режимы рендеринга."
+legend:
+  - role: a
+    label: "Конфигурация и настройка"
+  - role: b
+    label: "Код на сервере: build или request"
+  - role: c
+    label: "Код в браузере: острова и скрипты"
+  - role: d
+    label: "Результат сборки: то, что получает браузер"
+  - role: f
+    label: "Общее: данные, стили и статические файлы"
+---
+
+## Готовый сайт astro-blog
+
+Проект `astro-blog`: небольшой блог с главной, списком записей, страницей записи, страницей «О сайте», endpoint `posts.json` и одним островом `LikeButton`.
+
+```text cap="Дерево файлов"
+astro-blog/
+├── dist/
+│   ├── _astro/
+│   │   ├── LikeButton.Dk3f9a.js
+│   │   └── client.Bz81aa.js
+│   ├── about/
+│   │   └── index.html
+│   ├── blog/
+│   │   ├── hello-astro/
+│   │   │   └── index.html
+│   │   ├── islands/
+│   │   │   └── index.html
+│   │   └── index.html
+│   ├── favicon.svg
+│   ├── index.html
+│   └── posts.json
+├── public/
+│   └── favicon.svg
+├── src/
+│   ├── components/
+│   │   ├── Header.astro
+│   │   ├── LikeButton.tsx
+│   │   └── PostCard.astro
+│   ├── content/
+│   │   └── blog/
+│   │       ├── hello-astro.md
+│   │       └── islands.md
+│   ├── layouts/
+│   │   └── BaseLayout.astro
+│   ├── pages/
+│   │   ├── blog/
+│   │   │   ├── [id].astro
+│   │   │   └── index.astro
+│   │   ├── about.md
+│   │   ├── index.astro
+│   │   └── posts.json.ts
+│   ├── styles/
+│   │   └── global.css
+│   └── content.config.ts
+├── astro.config.mjs
+├── package.json
+└── tsconfig.json
+```
+
+Какие файлы участвуют в каждом адресе сайта:
+
+| Адрес | Что показывает | Из каких файлов собран |
+| --- | --- | --- |
+| `/` | Последнюю запись и ссылку на все записи | `src/pages/index.astro`, `BaseLayout.astro`, `Header.astro`, `global.css`, `PostCard.astro`, `content.config.ts`, `src/content/blog/islands.md` |
+| `/blog/` | Список всех записей | `src/pages/blog/index.astro`, `BaseLayout.astro`, `Header.astro`, `global.css`, `PostCard.astro`, `content.config.ts`, обе записи в `src/content/blog/` |
+| `/blog/hello-astro/` и `/blog/islands/` | Запись с кнопкой `LikeButton` | `src/pages/blog/[id].astro`, `BaseLayout.astro`, `Header.astro`, `global.css`, `content.config.ts`, файл записи, `LikeButton.tsx`, `astro.config.mjs` |
+| `/about/` | Страницу «О сайте» | `src/pages/about.md`, `BaseLayout.astro`, `Header.astro`, `global.css` |
+| `/posts.json` | Не страницу, а ответ endpoint | `src/pages/posts.json.ts`, `content.config.ts` |
+
+### Конфигурация и public/
+
+```json title="package.json" role="a" cap="Манифест проекта. Скрипты dev, build, preview вызывают CLI Astro. Версии условные."
+{
+  "name": "astro-blog",
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "astro": "^7.0.0",
+    "@astrojs/react": "^5.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}
+```
+
+```js title="astro.config.mjs" role="a" cap="Конфиг Astro. Здесь подключена интеграция React: без неё .tsx-компонент нельзя использовать как остров."
+import { defineConfig } from 'astro/config';
+import react from '@astrojs/react';
+
+export default defineConfig({
+  site: 'https://example.com',   // нужен для абсолютных ссылок, sitemap и RSS
+  integrations: [react()],       // разрешает использовать .tsx-компоненты как острова
+});
+```
+
+```json title="tsconfig.json" role="a" cap="Настройки TypeScript. Astro даёт готовые пресеты: base, strict, strictest."
+{
+  "extends": "astro/tsconfigs/strict",
+  "include": [".astro/types.d.ts", "**/*"],
+  "exclude": ["dist"],
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "jsxImportSource": "react"
+  }
+}
+```
+
+```text title="public/favicon.svg" role="f" cap="Папка public копируется в dist как есть: без обработки, без хэшей в имени."
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="7" fill="#ff5d01"/>
+  <path d="M16 6l6 18h-4l-2-6-2 6h-4z" fill="#fff"/>
+</svg>
+```
+
+### Контент
+
+```ts title="src/content.config.ts" role="b" cap="Описание коллекций контента. Loader говорит, где лежат файлы, schema (Zod) проверяет front matter каждого файла и даёт типы."
+import { defineCollection } from 'astro:content';
+import { glob } from 'astro/loaders';
+import { z } from 'astro/zod';
+
+const blog = defineCollection({
+  // откуда брать записи: все .md из папки
+  loader: glob({ pattern: '**/*.md', base: './src/content/blog' }),
+  // что обязательно должно быть в front matter
+  schema: z.object({
+    title: z.string(),
+    description: z.string(),
+    pubDate: z.coerce.date(),        // строку «2026-12-01» превратит в Date
+  }),
+});
+
+export const collections = { blog };
+```
+
+```md title="src/content/blog/hello-astro.md" role="b" cap="Запись коллекции. Между --- лежит YAML front matter (данные записи), ниже обычный Markdown (тело записи)."
+---
+title: Привет, Astro
+description: Первый пост на новом сайте
+pubDate: 2026-12-01
+---
+Это **Markdown**. Блок между `---` сверху называется front matter:
+в нём хранятся данные записи, а Astro проверяет их по схеме.
+
+## Почему Astro
+
+Страница собирается в готовый HTML ещё на сборке, а JavaScript
+уходит в браузер только для интерактивных кусков.
+```
+
+```md title="src/content/blog/islands.md" role="b" cap="Вторая запись. Файлов может быть сколько угодно, glob() найдёт их все по маске."
+---
+title: Что такое острова
+description: Интерактивные кусочки на статичной странице
+pubDate: 2026-12-05
+---
+**Остров** — интерактивный компонент на статической странице.
+Всё вокруг него остаётся обычным HTML без JavaScript.
+```
+
+### Layout, компоненты и стили
+
+```astro title="src/layouts/BaseLayout.astro" role="b" cap="Layout — обычный компонент с <slot />. Он собирает каркас <html>, а страницы подставляют своё содержимое в слот."
+---
+import Header from '../components/Header.astro';
+import '../styles/global.css';                 // глобальные стили подключаются обычным импортом
+
+interface Props {
+  title?: string;                              // так передаёт .astro-страница
+  frontmatter?: { title: string };             // так передаёт Markdown-страница с layout:
+}
+const { title, frontmatter } = Astro.props;
+const pageTitle = title ?? frontmatter?.title ?? 'Мой блог';
+---
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <link rel="icon" href="/favicon.svg" />
+    <title>{pageTitle}</title>
+  </head>
+  <body>
+    <Header />
+    <main>
+      <slot />                                 <!-- сюда попадёт содержимое страницы -->
+    </main>
+  </body>
+</html>
+```
+
+```astro title="src/components/Header.astro" role="b" cap="Шапка. Выполняется один раз на сборке: Astro.url подставляет путь страницы, и ссылка получает класс active уже в HTML."
+---
+const links = [
+  { href: '/', label: 'Главная' },
+  { href: '/blog/', label: 'Блог' },
+  { href: '/about/', label: 'О сайте' },
+];
+const current = Astro.url.pathname;
+---
+<header>
+  <strong>astro-blog</strong>
+  <nav>
+    {links.map(l => (
+      <a href={l.href} class:list={{ active: current === l.href }}>{l.label}</a>
+    ))}
+  </nav>
+</header>
+
+<style>
+  /* стили scoped: относятся только к этому компоненту */
+  header { display: flex; justify-content: space-between; padding: 1rem 0; }
+  nav { display: flex; gap: 1rem; }
+  a.active { font-weight: 600; }
+</style>
+```
+
+```astro title="src/components/PostCard.astro" role="b" cap="Карточка записи. Props описаны интерфейсом, значения приходят из атрибутов в месте использования."
+---
+interface Props {
+  id: string;
+  title: string;
+  description: string;
+  pubDate: Date;
+}
+const { id, title, description, pubDate } = Astro.props;
+---
+<article>
+  <h2><a href={`/blog/${id}/`}>{title}</a></h2>
+  <time datetime={pubDate.toISOString()}>{pubDate.toLocaleDateString('ru-RU')}</time>
+  <p>{description}</p>
+</article>
+
+<style>
+  article { padding: 1rem 0; border-bottom: 1px solid #ddd; }
+  h2 { margin: 0; }
+</style>
+```
+
+```tsx title="src/components/LikeButton.tsx" role="c" cap="Обычный React-компонент. Без директивы client:* он стал бы статическим HTML, а с директивой из него получается остров."
+import { useState } from 'react';
+
+export default function LikeButton({ initialLikes = 0 }: { initialLikes?: number }) {
+  const [likes, setLikes] = useState(initialLikes);
+  return <button onClick={() => setLikes(likes + 1)}>♥ {likes}</button>;
+}
+```
+
+```css title="src/styles/global.css" role="b" cap="Глобальные стили. Подключены импортом в BaseLayout, Astro сам соберёт и минифицирует их."
+body {
+  font-family: system-ui, sans-serif;
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 0 1rem;
+  line-height: 1.6;
+}
+a { color: #ff5d01; }
+```
+
+### Страницы
+
+```astro title="src/pages/index.astro" role="b" cap="Главная страница. Читает коллекцию, сортирует и показывает последнюю запись. Файл index.astro отвечает за адрес /."
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import PostCard from '../components/PostCard.astro';
+
+const posts = (await getCollection('blog'))
+  .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime());
+---
+<BaseLayout title="Мой блог">
+  <h1>Последняя запись</h1>
+  {posts.slice(0, 1).map(post => (
+    <PostCard id={post.id} {...post.data} />
+  ))}
+  <p><a href="/blog/">Все записи →</a></p>
+</BaseLayout>
+```
+
+```astro title="src/pages/blog/index.astro" role="b" cap="Список всех записей. Файл blog/index.astro отвечает за адрес /blog/."
+---
+import { getCollection } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import PostCard from '../../components/PostCard.astro';
+
+const posts = (await getCollection('blog'))
+  .sort((a, b) => b.data.pubDate.getTime() - a.data.pubDate.getTime());
+---
+<BaseLayout title="Блог">
+  <h1>Блог</h1>
+  {posts.map(post => (
+    <PostCard id={post.id} {...post.data} />
+  ))}
+</BaseLayout>
+```
+
+```astro title="src/pages/blog/[id].astro" role="b" cap="Динамический маршрут. getStaticPaths() перечисляет, какие страницы создать на сборке: по одной на каждую запись коллекции."
+---
+import { getCollection, render } from 'astro:content';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import LikeButton from '../../components/LikeButton';
+
+export async function getStaticPaths() {
+  const posts = await getCollection('blog');
+  return posts.map(post => ({
+    params: { id: post.id },            // подставится вместо [id] в адресе
+    props: { post },                    // придёт на страницу через Astro.props
+  }));
+}
+
+const { post } = Astro.props;
+const { Content } = await render(post); // тело Markdown превращается в компонент
+---
+<BaseLayout title={post.data.title}>
+  <h1>{post.data.title}</h1>
+  <Content />
+  <LikeButton client:visible initialLikes={10} />   <!-- остров: единственное интерактивное место сайта -->
+</BaseLayout>
+```
+
+```md title="src/pages/about.md" role="b" cap="Markdown-файл прямо в src/pages становится страницей. Свойство layout в front matter подключает обёртку."
+---
+layout: ../layouts/BaseLayout.astro
+title: О сайте
+---
+# О сайте
+
+Эта страница — обычный Markdown-файл в `src/pages`.
+Layout берёт из front matter заголовок и оборачивает текст в шапку и каркас.
+```
+
+```ts title="src/pages/posts.json.ts" role="b" cap="Endpoint. Файл .ts в src/pages выдаёт не HTML, а любой ответ. На сборке из него получится статический файл posts.json."
+import { getCollection } from 'astro:content';
+
+export async function GET() {
+  const posts = await getCollection('blog');
+  const list = posts.map(p => ({ id: p.id, title: p.data.title }));
+  return new Response(JSON.stringify(list), {
+    headers: { 'content-type': 'application/json' },
+  });
+}
+```
+
+### Результат сборки
+
+```html title="dist/index.html" role="d" cap="Результат npm run build для /. Обычный HTML: компонент Header уже вычислен, ссылка «Главная» получила active, карточка записи вставлена. Ни одного скрипта."
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width">
+    <link rel="icon" href="/favicon.svg">
+    <title>Мой блог</title>
+    <!-- CSS меньше 4 КБ вставляется прямо в страницу; больше — отдельным файлом из _astro/ -->
+    <style>body{font-family:system-ui,sans-serif;max-width:40rem;margin:0 auto;padding:0 1rem;line-height:1.6}a{color:#ff5d01}header[data-astro-cid-3ef6ksr2]{display:flex;justify-content:space-between;padding:1rem 0}…</style>
+  </head>
+  <body>
+    <header data-astro-cid-3ef6ksr2>
+      <strong data-astro-cid-3ef6ksr2>astro-blog</strong>
+      <nav data-astro-cid-3ef6ksr2>
+        <a href="/" class="active" data-astro-cid-3ef6ksr2>Главная</a>
+        <a href="/blog/" data-astro-cid-3ef6ksr2>Блог</a>
+        <a href="/about/" data-astro-cid-3ef6ksr2>О сайте</a>
+      </nav>
+    </header>
+    <main>
+      <h1>Последняя запись</h1>
+      <article data-astro-cid-hg4wvzjl>
+        <h2 data-astro-cid-hg4wvzjl><a href="/blog/islands/">Что такое острова</a></h2>
+        <time datetime="2026-12-05T00:00:00.000Z" data-astro-cid-hg4wvzjl>05.12.2026</time>
+        <p data-astro-cid-hg4wvzjl>Интерактивные кусочки на статичной странице</p>
+      </article>
+      <p><a href="/blog/">Все записи →</a></p>
+    </main>
+  </body>
+</html>
+```
+
+```html title="dist/about/index.html" role="d" cap="Из about.md получился такой же HTML: Markdown превращён в <h1> и <p>, layout добавил шапку."
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <title>О сайте</title>
+    <style>…</style>
+  </head>
+  <body>
+    <header data-astro-cid-3ef6ksr2>…</header>
+    <main>
+      <h1 id="о-сайте">О сайте</h1>
+      <p>Эта страница — обычный Markdown-файл в <code>src/pages</code>.
+      Layout берёт из front matter заголовок и оборачивает текст в шапку и каркас.</p>
+    </main>
+  </body>
+</html>
+```
+
+```html title="dist/blog/index.html" role="d" cap="Список записей: тот же layout и две карточки из getCollection."
+<!DOCTYPE html>
+<html lang="ru">
+  <head><meta charset="utf-8"><title>Блог</title><style>…</style></head>
+  <body>
+    <header data-astro-cid-3ef6ksr2>…</header>
+    <main>
+      <h1>Блог</h1>
+      <article data-astro-cid-hg4wvzjl>…Что такое острова…</article>
+      <article data-astro-cid-hg4wvzjl>…Привет, Astro…</article>
+    </main>
+  </body>
+</html>
+```
+
+```html title="dist/blog/hello-astro/index.html" role="d" cap="Страница записи — единственный тип страниц с JavaScript. Остров LikeButton вычислен на сборке в готовую кнопку, а в атрибутах <astro-island> записано всё, что нужно для оживления в браузере."
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <title>Привет, Astro</title>
+    <style>…</style>
+  </head>
+  <body>
+    <header data-astro-cid-3ef6ksr2>…</header>
+    <main>
+      <h1>Привет, Astro</h1>
+      <p>Это <strong>Markdown</strong>. Блок между <code>---</code> сверху называется front matter: …</p>
+      <h2 id="почему-astro">Почему Astro</h2>
+      <p>Страница собирается в готовый HTML ещё на сборке, а JavaScript уходит в браузер только для интерактивных кусков.</p>
+
+      <!-- остров: HTML уже готов, JS подгрузится, когда элемент попадёт в зону видимости (client:visible) -->
+      <astro-island uid="Z1xq8a" prefix="r0"
+        component-url="/_astro/LikeButton.Dk3f9a.js" component-export="default"
+        renderer-url="/_astro/client.Bz81aa.js"
+        props="{&quot;initialLikes&quot;:[0,10]}"
+        ssr client="visible"
+        opts="{&quot;name&quot;:&quot;LikeButton&quot;,&quot;value&quot;:true}" await-children>
+        <button>♥ <!-- -->10</button><!--astro:end-->
+      </astro-island>
+    </main>
+
+    <!-- один раз на страницу: определение custom element <astro-island>, который умеет ждать client:visible -->
+    <script>(()=>{ /* class AstroIsland extends HTMLElement { … } customElements.define('astro-island', AstroIsland) */ })()</script>
+  </body>
+</html>
+```
+
+```html title="dist/blog/islands/index.html" role="d" cap="Вторая запись. Остров здесь такой же, потому что LikeButton стоит в шаблоне [id].astro, а один шаблон делает все страницы записей."
+<!DOCTYPE html>
+<html lang="ru">
+  <head><meta charset="utf-8"><title>Что такое острова</title><style>…</style></head>
+  <body>
+    <header data-astro-cid-3ef6ksr2>…</header>
+    <main>
+      <h1>Что такое острова</h1>
+      <p><strong>Остров</strong> — интерактивный компонент на статической странице. Всё вокруг него остаётся обычным HTML без JavaScript.</p>
+      <astro-island … client="visible"><button>♥ <!-- -->10</button></astro-island>
+    </main>
+  </body>
+</html>
+```
+
+```json title="dist/posts.json" role="d" cap="Статический файл, который выпустил endpoint posts.json.ts: функция GET вызвана на сборке, тело ответа записано в файл."
+[{"id":"hello-astro","title":"Привет, Astro"},{"id":"islands","title":"Что такое острова"}]
+```
+
+```text title="dist/favicon.svg" role="d" cap="Копия public/favicon.svg без изменений."
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">…</svg>
+```
+
+```js title="dist/_astro/LikeButton.Dk3f9a.js" role="d" cap="Код острова. Имя содержит хэш содержимого, поэтому файл можно кешировать навсегда. Загружается только на странице, где остров есть, и только когда он виден."
+import { jsxs } from './jsx-runtime.CqB1ab.js';
+import { r as useState } from './index.Fa2p9x.js';
+
+function LikeButton({ initialLikes = 0 }) {
+  const [likes, setLikes] = useState(initialLikes);
+  return jsxs('button', { onClick: () => setLikes(likes + 1), children: ['♥ ', likes] });
+}
+export { LikeButton as default };
+```
+
+```js title="dist/_astro/client.Bz81aa.js" role="d" cap="Клиентский renderer интеграции React: умеет «оживить» готовый HTML острова (hydrateRoot). Один файл на все React-острова сайта."
+import { h as hydrateRoot } from './index.Ha9d0c.js';
+
+// вызывается элементом <astro-island>, когда пора оживлять остров
+export default (element) => (Component, props, slots, { client }) => {
+  if (!element.hasAttribute('ssr')) return;            // client:only: HTML нет, рисуем с нуля
+  hydrateRoot(element, createElement(Component, props)); // client:load/idle/visible: привязываемся к готовому HTML
+};
+```
+
+<Note>**Что заметить.** В дереве нет ни роутера, ни конфигурации маршрутов: адреса получаются из имён файлов в `src/pages/`. В `dist/` почти всё — обычный HTML. JavaScript есть в `_astro/` только для одного острова.</Note>
+
+## Структура проекта
+
+Для Astro имеет смысл только одна папка: `src/pages/`. Всё остальное — договорённости, которые можно менять. Если папки `src/pages/` нет, на сайте не будет ни одной страницы.
+
+| Путь | Что это | Обязательно? |
+| --- | --- | --- |
+| `src/pages/` | Каждый файл здесь становится страницей или endpoint. Адрес берётся из пути файла. | да, зарезервирована |
+| `src/components/` | Переиспользуемые куски интерфейса: компоненты Astro и UI-фреймворков (React, Vue и др.). | нет, конвенция |
+| `src/layouts/` | Компоненты-обёртки: каркас страницы, который делят несколько страниц. | нет, конвенция |
+| `src/styles/` | CSS и Sass. Стили можно держать где угодно в `src/`, главное — импортировать. | нет, конвенция |
+| `src/content.config.ts` | Описание коллекций контента: откуда берутся записи и какая у них схема. | только если есть коллекции |
+| `src/content/` | Здесь в примере лежат Markdown-записи. Путь задаётся в loader коллекции, и название папки может быть любым. | нет, пример |
+| `src/assets/` | Картинки и шрифты, которые Astro должен обработать и оптимизировать. | нет, конвенция |
+| `src/middleware.ts` | Код, который перехватывает каждый запрос. Разбирается ниже в разделе про роутинг. | нет |
+| `public/` | Файлы «как есть»: favicon, robots.txt, PDF, шрифты. Копируются в сборку без обработки. CSS и JS собственного кода сюда класть не стоит: они не соберутся и не оптимизируются. | рекомендуется |
+| `astro.config.mjs` | Конфиг: интеграции, адаптер, параметры сборки, шрифты. Подойдут также `.js` и `.ts`. | рекомендуется |
+| `tsconfig.json` | Настройки TypeScript. Без файла часть возможностей редактора не работает. | рекомендуется |
+| `package.json` | Зависимости и скрипты `dev`, `build`, `preview`. | да |
+| `.astro/`, `dist/`, `node_modules/` | `.astro/` — сгенерированные типы, `dist/` — готовый сайт после сборки, `node_modules/` — зависимости. Все три обычно в `.gitignore`. | создаются сами |
+
+Рабочий цикл из четырёх команд. `npm run dev` запускает dev-сервер (по умолчанию на `localhost:4321`), который следит за `src/`. `npm run build` собирает сайт в `dist/` и показывает ошибки до деплоя. `npm run preview` поднимает локально последнюю сборку: изменения кода без новой сборки в нём не видны. `astro check` проверяет типы, по умолчанию он не запускается и его добавляют в скрипт `build` вручную.
+
+Создать проект можно командой `npm create astro@latest`: мастер предложит шаблон и поставит зависимости. Документация требует Node.js не ниже 22.23.4, нечётные версии вроде 23 не поддерживаются.
+
+## Компонент `.astro`
+
+Компонент Astro — файл `.astro`. Это шаблон на расширенном HTML: у него нет клиентского рантайма, он превращается в HTML на сборке или на запрос. Файл состоит из двух частей, разделённых забором из трёх дефисов.
+
+```astro title="src/components/Greeting.astro" role="b"
+---
+// 1. Компонент-скрипт (code fence, его же называют frontmatter): обычный JS/TS.
+//    Здесь импорты, чтение props, запросы данных, вычисления.
+import Button from './Button.astro';
+
+const { name = 'мир' } = Astro.props;       // входные данные компонента
+const hour = new Date().getHours();
+const greeting = hour < 12 ? 'Доброе утро' : 'Здравствуй';
+---
+<!-- 2. Шаблон: HTML плюс выражения в фигурных скобках -->
+<section>
+  <h1>{greeting}, {name}!</h1>
+  <Button>Нажми</Button>
+</section>
+```
+
+### Главное правило: код выполняется один раз и только на сервере
+
+Скрипт в заборе из `---` никогда не попадает в браузер. Он выполняется при сборке (для статических страниц) или на каждый запрос (для страниц, которые рендерятся по запросу), и после этого остаётся только готовый HTML. Поэтому там можно безопасно вызывать приватные API и читать секреты. Из этого следуют два ограничения:
+
+- Шаблон не реактивен. Выражение `{name}` вычисляется один раз, обновлять его при клике нечем. В документации это сказано так: компоненты Astro — шаблоны, которые выполняются один раз, на этапе рендера.
+- Нет `onClick` и `useState`. Интерактивность в Astro даёт либо тег `<script>`, либо остров (компонент UI-фреймворка). Оба описаны в разделе про острова.
+
+### Выражения в шаблоне
+
+```astro role="b"
+---
+const items = ['Astro', 'React', 'Vue'];
+const visible = true;
+const Tag = 'h2';                           // тег можно хранить в переменной с большой буквы
+const html = '<em>доверенный HTML</em>';
+---
+<ul>
+  {items.map(item => <li>{item}</li>)}      <!-- списки через map, key не нужен -->
+</ul>
+
+{visible && <p>Показываем</p>}              <!-- условия через && и тернарный оператор -->
+{visible ? <p>Да</p> : <p>Нет</p>}
+
+<Tag class="title">Динамический тег</Tag>
+
+<Fragment set:html={html} />                <!-- raw HTML без экранирования, только для доверенных данных -->
+<p class:list={['card', { active: visible }]}>Классы из массива и объекта</p>
+{/* JS-комментарий вырезается из результата, HTML-комментарий останется в DOM */}
+```
+
+Отличия от JSX: атрибуты пишутся как в HTML (`class`, а не `className`), у шаблона может быть несколько корневых элементов без обёртки, а `key` в списках не нужен. Фрагмент можно писать как `<>…</>` или `<Fragment>`.
+
+### Props: входные данные
+
+Props передаются как атрибуты и читаются через `Astro.props`. Значения по умолчанию задаются при деструктуризации, а типы — интерфейсом `Props`, который Astro подхватывает автоматически.
+
+```astro title="src/components/Badge.astro" role="b"
+---
+interface Props {
+  label: string;
+  color?: 'green' | 'red';
+}
+const { label, color = 'green' } = Astro.props;
+---
+<span class:list={['badge', color]}>{label}</span>
+```
+
+```astro role="b" cap="Использование"
+---
+import Badge from '../components/Badge.astro';
+---
+<Badge label="Новое" />
+<Badge label="Ошибка" color="red" />
+```
+
+### Slots: дети компонента
+
+Слот — место, куда компонент вставляет то, что ему передали между тегами. Так работают layouts, карточки, модальные окна. Слоты бывают безымянными и именованными, а ещё у слота может быть запасное содержимое, которое показывается, если ничего не передали.
+
+```astro title="src/components/Card.astro" role="b"
+<article class="card">
+  <header><slot name="title">Заголовок по умолчанию</slot></header>
+  <div><slot /></div>                       <!-- безымянный слот: всё остальное -->
+  <footer><slot name="footer" /></footer>
+</article>
+```
+
+```astro role="b" cap="Использование"
+<Card>
+  <h2 slot="title">Остров</h2>              <!-- попадёт в именованный слот title -->
+  <p>Это уйдёт в безымянный слот.</p>
+  <Fragment slot="footer">                  <!-- Fragment собирает несколько элементов в один слот -->
+    <a href="/more">Подробнее</a> <small>2 мин</small>
+  </Fragment>
+</Card>
+```
+
+Содержимое слота рендерится там, где оно написано в шаблоне, а не внутри компонента. Именованный слот должен быть прямым ребёнком компонента: пронести его через вложенный тег нельзя.
+
+### Стили и скрипты внутри компонента
+
+В шаблон можно положить `<style>` и `<script>`. Стили по умолчанию ограничены этим компонентом, скрипты уходят в браузер. Подробно про оба: разделы «Стили» и «Скрипты и острова».
+
+### Другие типы компонентов
+
+- **Компоненты UI-фреймворков.** Файлы `.tsx`, `.vue`, `.svelte` и другие. По умолчанию рендерятся в статический HTML без JavaScript; директива `client:*` превращает такой компонент в остров. Фреймворк-компонент не может импортировать `.astro`-компонент, а передать ему Astro-содержимое можно только через слот.
+- **HTML-компоненты.** Обычные `.html`-файлы без frontmatter и выражений. Подходят для готовой разметки, ссылаться могут только на файлы из `public/`.
+
+Устройство компонента внутри (render function, renderers, отличие от React): <PageLink to="fullstack/astro/how-it-works" />.
+
+## Два значения слова front matter
+
+В материалах про Astro «front matter» встречается в двух разных смыслах, и путаница здесь самая частая. В обоих случаях это блок в начале файла, но содержимое и работа у него разные.
+
+|  | Забор `---` в .astro | YAML между `---` в .md и .mdx |
+| --- | --- | --- |
+| Что внутри | Код на JS или TS | Данные: пары `ключ: значение` в YAML |
+| Как называют | Component script, code fence, frontmatter | Front matter, frontmatter |
+| Что с ним делает Astro | Выполняет на сервере | Читает как данные страницы или записи |
+| Где используется | Только в файлах `.astro` | В Markdown-страницах и записях коллекций |
+
+<Cols>
+
+```astro role="b" cap=".astro: это код"
+---
+import Layout from '../layouts/Layout.astro';
+const posts = await fetch(url).then(r => r.json());
+---
+<Layout>…</Layout>
+```
+
+```md role="f" cap=".md: это данные"
+---
+title: Привет, Astro
+pubDate: 2026-12-01
+tags: [astro, intro]
+---
+Текст записи.
+```
+
+</Cols>
+
+### Куда попадает YAML front matter
+
+- **Markdown-страница в `src/pages/`.** Данные лежат в объекте `frontmatter`, который получает layout. У страницы есть одно особое свойство `layout`: оно указывает, какой layout её оборачивает. Других специальных свойств у Astro нет.
+- **Запись коллекции.** Front matter становится объектом `entry.data`, и Astro проверяет его по Zod-схеме коллекции. Если в записи нет обязательного поля, сборка падает с понятной ошибкой. Свойство `layout` в коллекциях не распознаётся.
+
+## Layouts
+
+Layout — не отдельная сущность, а обычный компонент со слотом. Он держит повторяющийся каркас: `<html>`, `<head>`, шапку, подвал, подключение шрифтов и глобальных стилей. Страница оборачивается в него, и её содержимое попадает в `<slot />`. Если layout отвечает за весь документ, тег `<html>` должен быть родителем остальных элементов.
+
+```astro title="src/layouts/MySiteLayout.astro" role="b"
+---
+import BaseHead from '../components/BaseHead.astro';
+import Footer from '../components/Footer.astro';
+const { title } = Astro.props;
+---
+<html lang="ru">
+  <head><BaseHead title={title} /></head>
+  <body>
+    <nav><a href="/">Главная</a> <a href="/blog/">Блог</a></nav>
+    <h1>{title}</h1>
+    <article><slot /></article>
+    <Footer />
+  </body>
+</html>
+```
+
+```astro title="src/pages/index.astro" role="b"
+---
+import MySiteLayout from '../layouts/MySiteLayout.astro';
+---
+<MySiteLayout title="Главная">
+  <p>Содержимое страницы, обёрнутое в layout.</p>
+</MySiteLayout>
+```
+
+### Layout для Markdown-страницы
+
+Markdown-файл в `src/pages/` подключает layout через свойство `layout` в front matter. Layout получает данные как `Astro.props.frontmatter`. Кроме них доступны `url`, `file`, `headings` (список заголовков с глубиной и slug) и функции `rawContent()` и `compiledContent()`. Для Markdown-страниц и MDX layout должен содержать `<meta charset="utf-8">`: Astro больше не добавляет его сам.
+
+```astro title="src/layouts/PostLayout.astro" role="b"
+---
+import type { MarkdownLayoutProps } from 'astro';
+import BaseLayout from './BaseLayout.astro';
+
+type Props = MarkdownLayoutProps<{ title: string; author: string }>;
+const { frontmatter, headings } = Astro.props;
+---
+<BaseLayout title={frontmatter.title}>          <!-- вложенный layout: один layout внутри другого -->
+  <p>Автор: {frontmatter.author}</p>
+  <aside>В тексте {headings.length} заголовков</aside>
+  <slot />                                      <!-- отрендеренный Markdown -->
+</BaseLayout>
+```
+
+Layouts можно вкладывать: специфичный `PostLayout` оборачивает текст записи и сам лежит внутри общего `BaseLayout`, который отвечает за навигацию, SEO-теги, стили и шрифты. Вложенность здесь явная: разработчик сам указывает, кто кого оборачивает, и не получает вложенность от структуры папок.
+
+## Страницы и роутинг
+
+Роутинг в Astro основан на файлах: никакого отдельного конфига маршрутов нет. Всё, что лежит в `src/pages/`, становится адресом на сайте.
+
+### Что может быть страницей
+
+| Файл в `src/pages/` | Что получается |
+| --- | --- |
+| `.astro` | Страница на компоненте Astro. Должна выдавать полный HTML-документ: если нет `<!DOCTYPE html>` или `<head>`, Astro добавит их сам. |
+| `.md` | Markdown-страница. Layout подключается через front matter. |
+| `.mdx` | Markdown с компонентами. Нужна интеграция `@astrojs/mdx`. |
+| `.html` | Готовый HTML, используется как есть. Часть возможностей Astro в таких файлах недоступна. |
+| `.js`, `.ts` | Не страница, а endpoint: файл выдаёт любые данные (см. ниже). |
+
+### Файл → адрес
+
+| Файл | Адрес |
+| --- | --- |
+| `src/pages/index.astro` | `/` |
+| `src/pages/about.astro` или `about/index.astro` | `/about/` |
+| `src/pages/blog/index.astro` | `/blog/` |
+| `src/pages/blog/[id].astro` | `/blog/hello-astro/`, `/blog/islands/`… (по странице на значение `id`) |
+| `src/pages/docs/[...path].astro` | `/docs/a/`, `/docs/a/b/c/`… (любая вложенность) |
+| `src/pages/_helpers/Part.astro` | нет адреса: файлы и папки с префиксом `_` в сборку не попадают |
+| `src/pages/404.astro` | страница ошибки 404 (`404.html`); `500.astro` работает для страниц с рендером по запросу |
+
+Ссылки между страницами пишутся обычным `<a href="/blog/">`. Специального компонента `Link` в Astro нет: путь берётся от корня сайта, а не от текущего файла. Если в конфиге задан `base`, он добавляется к ссылкам.
+
+### Динамические маршруты и getStaticPaths
+
+Имя в квадратных скобках превращает файл в шаблон: одна страница генерирует много адресов. В статическом режиме Astro должен заранее знать, какие именно, поэтому файл экспортирует функцию `getStaticPaths()`. Она возвращает список объектов `params` (значения для скобок) и, при желании, `props` (данные страницы). Значения из `params` читаются через `Astro.params`.
+
+```astro title="src/pages/dogs/[dog].astro" role="b"
+---
+export function getStaticPaths() {
+  return [
+    { params: { dog: 'clifford' }, props: { color: 'red' } },
+    { params: { dog: 'snoopy' },   props: { color: 'white' } },
+  ];
+}
+const { dog } = Astro.params;      // 'clifford' или 'snoopy'
+const { color } = Astro.props;     // данные, пришедшие из getStaticPaths
+---
+<h1>{dog} — {color}</h1>
+```
+
+Результат: на сборке будут созданы страницы `/dogs/clifford/` и `/dogs/snoopy/`. Параметр `[...path]` (rest) принимает путь любой глубины, а значение `undefined` отвечает за верхний уровень. Значения, которые вернул `getStaticPaths`, не декодируются, при необходимости к ним применяют `decodeURI()`.
+
+### Пагинация
+
+```astro title="src/pages/blog/[page].astro" role="b"
+---
+import { getCollection } from 'astro:content';
+
+export async function getStaticPaths({ paginate }) {
+  const posts = await getCollection('blog');
+  return paginate(posts, { pageSize: 10 });          // нарежет на страницы по 10
+}
+const { page } = Astro.props;                       // page.data, page.currentPage, page.url.next …
+---
+<ul>{page.data.map(p => <li>{p.data.title}</li>)}</ul>
+{page.url.prev && <a href={page.url.prev}>← Назад</a>}
+{page.url.next && <a href={page.url.next}>Вперёд →</a>}
+```
+
+### Редиректы и rewrite
+
+```js title="astro.config.mjs" role="a"
+export default defineConfig({
+  redirects: {
+    '/old-page': '/new-page',                                   // по умолчанию 301
+    '/blog/[...slug]': { status: 302, destination: '/news/[...slug]' },
+  },
+});
+```
+
+```astro role="b" cap="Динамический редирект и rewrite"
+---
+// редирект на уровне страницы (не в дочернем компоненте)
+if (!Astro.cookies.has('session')) return Astro.redirect('/login');
+
+// rewrite: показать содержимое другого маршрута, адрес в браузере не меняется
+// return Astro.rewrite('/404');
+---
+```
+
+**Приоритет маршрутов.** Когда адресу подходит несколько файлов, побеждает более конкретный: зарезервированные маршруты (`_astro/`, `_server_islands/`, `_actions/`), потом маршруты с большим числом сегментов, статические выше динамических, именованные параметры выше rest, предрендеренные выше серверных, endpoints выше страниц, файлы выше редиректов. Равные по правилам сортируются по алфавиту. Редирект из конфига никогда не заменяет существующую страницу.
+
+### Endpoints
+
+Файл `.js` или `.ts` в `src/pages/` выдаёт не HTML, а произвольный ответ: JSON, XML, картинку. Расширение из имени файла в адресе остаётся, поэтому называют `data.json.ts`. Функция `GET` возвращает `Response`. В статическом режиме она вызывается на сборке, и тело ответа записывается в файл. С рендером по запросу (`export const prerender = false`) она работает как API-ручка: можно экспортировать `POST`, `DELETE` и другие методы или `ALL` для всех остальных.
+
+```ts title="src/pages/api/like.ts" role="b"
+import type { APIRoute } from 'astro';
+export const prerender = false;                 // этот endpoint работает на каждый запрос
+
+export const POST: APIRoute = async ({ request }) => {
+  const { id } = await request.json();
+  return new Response(JSON.stringify({ ok: true, id }), { status: 200 });
+};
+```
+
+### Middleware
+
+Файл `src/middleware.ts` перехватывает запрос перед рендером страницы или endpoint. Экспортируется функция `onRequest`. Она получает `context` и `next` и должна вернуть `Response` или результат `next()`. Через `context.locals` данные передаются страницам и endpoints (`Astro.locals`), но живут только один запрос. Цепочку собирает `sequence()`. Для предрендеренных страниц middleware отрабатывает на сборке, для остальных — на запрос.
+
+```ts title="src/middleware.ts" role="b"
+import { defineMiddleware, sequence } from 'astro:middleware';
+
+const auth = defineMiddleware(async (context, next) => {
+  context.locals.user = { id: 1, name: 'John' };   // доступно как Astro.locals.user
+  return next();                                   // продолжить цепочку и отрендерить страницу
+});
+
+export const onRequest = sequence(auth /*, ещё middleware */);
+```
+
+### Интернационализация (i18n)
+
+Настраивается в конфиге: список языков и язык по умолчанию. Каждому языку соответствует папка в `src/pages/` с таким же именем. Помощники из `astro:i18n` строят ссылки, а `Astro.currentLocale` и `Astro.preferredLocale` подсказывают язык страницы и язык пользователя.
+
+```js title="astro.config.mjs" role="a"
+export default defineConfig({
+  i18n: {
+    locales: ['en', 'es', 'uk'],
+    defaultLocale: 'en',
+    routing: { prefixDefaultLocale: false },       // /about/ для en, /es/about/ для es
+  },
+});
+```
+
+Структура: `src/pages/about.astro` для языка по умолчанию, `src/pages/es/about.astro`, `src/pages/uk/about.astro` для остальных.
+
+### Prefetch и view transitions
+
+**Prefetch** заранее подгружает страницу, на которую ведёт ссылка. Включается в конфиге (`prefetch: true`), а режим задаётся атрибутом `data-astro-prefetch`: `hover` (по умолчанию), `tap`, `viewport`, `load`. Опция `prefetchAll` применяет prefetch ко всем ссылкам.
+
+**View transitions** анимируют переход между страницами. Компонент `ClientRouter` из `astro:transitions` в общем layout превращает сайт в клиентский роутер: страницы подгружаются без полной перезагрузки, а директивы `transition:name`, `transition:animate` и `transition:persist` управляют анимацией и сохранением элементов (например, играющего видео). Побочный эффект — скрипты не перезапускаются сами, поэтому инициализацию оборачивают в событие `astro:page-load`. Те же анимации умеют и нативные cross-document view transitions браузера. Как `ClientRouter` меняет navigation, описано на странице <PageLink to="fullstack/astro/how-it-works" />.
+
+```astro title="src/layouts/BaseLayout.astro" role="b"
+---
+import { ClientRouter } from 'astro:transitions';
+---
+<html>
+  <head>
+    <ClientRouter />                                  <!-- включает клиентский роутер и prefetch -->
+  </head>
+  <body>
+    <main transition:animate="slide"><slot /></main>
+    <audio controls transition:persist src="/radio.mp3"></audio>
+  </body>
+</html>
+```
+
+## Markdown и коллекции контента
+
+Astro заточен под контентные сайты, поэтому работа с текстом встроена в него. Есть три уровня: Markdown как страница, Markdown как импортируемый файл и коллекции контента.
+
+### Markdown и MDX
+
+**Markdown** поддерживается из коробки: GitHub Flavored Markdown, YAML front matter, автоматические `id` у заголовков (по ним строятся якорные ссылки). **MDX** — Markdown, в который можно вставлять компоненты и JSX-выражения; для него нужна интеграция `@astrojs/mdx`. Файлы лежат где угодно в `src/`; в `src/pages/` они сразу становятся страницами.
+
+Обработкой Markdown занимается процессор. По документации Astro 7 по умолчанию это Sätteri (быстрый, на Rust), а до седьмой версии был unified (экосистема remark и rehype). Если нужны remark/rehype-плагины, ставят `@astrojs/markdown-remark` и выбирают процессор unified. Плагины делятся на mdast (до превращения в HTML) и hast (после).
+
+### Три способа взять Markdown в компонент
+
+| Способ | Когда |
+| --- | --- |
+| Страница в `src/pages/` | Одна статичная страница: «О сайте», «Контакты» |
+| `import Post, { frontmatter } from './post.md'`, `import.meta.glob()` | Разовое использование без схемы |
+| Коллекция контента | Группа однотипных файлов: блог, товары, авторы |
+
+### Коллекции контента
+
+Коллекция — набор записей одной формы. Она даёт проверку данных, типы и подсказки редактора. Определяется в `src/content.config.ts`, у каждой коллекции три составляющих.
+
+- **Loader.** Откуда брать записи. `glob()` читает много файлов по маске (Markdown, MDX, JSON, YAML, TOML), `file()` — один файл с несколькими записями. Свой loader умеет тянуть данные из CMS или базы.
+- **Schema.** Описание полей на Zod: `z.string()`, `z.coerce.date()`, `z.array()`. Каждая запись проверяется, а из схемы выводятся типы TypeScript. Схема необязательна, но рекомендуется.
+- **Запросы.** `getCollection()` возвращает все записи (можно с фильтром), `getEntry()` — одну. Порядок записей не гарантирован, сортировать их нужно самостоятельно. `render()` превращает тело записи в компонент `<Content />`.
+
+```ts title="src/content.config.ts" role="a"
+import { defineCollection, reference } from 'astro:content';
+import { glob } from 'astro/loaders';
+import { z } from 'astro/zod';
+
+const authors = defineCollection({
+  loader: glob({ pattern: '*.json', base: './src/content/authors' }),
+  schema: z.object({ name: z.string() }),
+});
+
+const blog = defineCollection({
+  loader: glob({ pattern: '**/*.md', base: './src/content/blog' }),
+  schema: ({ image }) => z.object({
+    title: z.string(),
+    pubDate: z.coerce.date(),
+    cover: image(),                       // картинка из src/, будет оптимизирована
+    author: reference('authors'),         // ссылка на запись другой коллекции
+  }),
+});
+
+export const collections = { authors, blog };
+```
+
+```astro role="b" cap="Запросы и страница записи"
+---
+import { getCollection, getEntry, render } from 'astro:content';
+
+// все опубликованные записи
+const published = await getCollection('blog', ({ data }) => !data.draft);
+
+// одна запись и её автор по ссылке
+const post = await getEntry('blog', 'hello-astro');
+const author = await getEntry(post.data.author);
+
+// тело записи → компонент
+const { Content, headings } = await render(post);
+---
+<h1>{post.data.title}</h1>
+<p>Автор: {author.data.name}</p>
+<Content />
+```
+
+Страницы из коллекции создаются тем же динамическим маршрутом, что показан выше: `getStaticPaths()` вызывает `getCollection()` и отдаёт по одной записи на адрес. Если идентификатор записи содержит `/`, файл называют `[...id].astro`.
+
+### Как данные доходят до страницы
+
+<Flow
+  lanes={[
+  {
+    "id": "1",
+    "label": "Файлы",
+    "where": "src/content/blog/*.md",
+    "role": "f"
+  },
+  {
+    "id": "2",
+    "label": "Проверка",
+    "where": "content.config.ts",
+    "role": "a"
+  },
+  {
+    "id": "3",
+    "label": "getCollection",
+    "where": "entry.id, entry.data, entry.body",
+    "role": "b"
+  },
+  {
+    "id": "4",
+    "label": "render",
+    "where": "Content, headings",
+    "role": "b"
+  }
+]}
+  scenarios={[
+  {
+    "id": "collection",
+    "label": "Путь данных коллекции",
+    "steps": [
+      {
+        "lane": "1",
+        "t": "Файлы",
+        "h": "Файлы",
+        "p": "Markdown, JSON или данные из CMS. Читаются loader'ом коллекции."
+      },
+      {
+        "lane": "2",
+        "t": "Проверка",
+        "h": "Проверка",
+        "p": "Front matter каждой записи проверяется по Zod-схеме. Ошибка в данных ломает сборку."
+      },
+      {
+        "lane": "3",
+        "t": "getCollection",
+        "h": "getCollection",
+        "p": "Страница запрашивает записи. Данные приходят уже проверенные и с типами."
+      },
+      {
+        "lane": "4",
+        "t": "render",
+        "h": "render",
+        "p": "Тело записи становится компонентом <code>&lt;Content /&gt;</code> и встраивается в HTML страницы."
+      }
+    ]
+  }
+]}
+/>
+
+Коллекции делятся на два вида. **Build-time** (описанные выше) загружаются на сборке и хранятся в слое данных: поддерживают MDX и оптимизацию картинок. **Live**-коллекции описываются в `src/live.config.ts` и запрашиваются в момент обращения через `getLiveCollection()` и `getLiveEntry()`: подходят для часто меняющихся данных, но им нужен адаптер и они не поддерживают MDX и картинки.
+
+### Картинки
+
+Картинки, которые Astro должен оптимизировать, кладутся в `src/` (обычно `src/assets/`) и выводятся компонентами `Image` и `Picture` из `astro:assets`. У них обязателен `alt`, размеры выставляются автоматически, чтобы страница не прыгала. `Picture` отдаёт несколько форматов (AVIF, WebP) с запасным. Файлы из `public/` отдаются без обработки. В Markdown работает обычная запись `![alt](путь)`, а компоненты `Image` и `Picture` доступны только в `.astro` и `.mdx`.
+
+```astro role="b"
+---
+import { Image, Picture } from 'astro:assets';
+import hero from '../assets/hero.jpg';
+---
+<Image src={hero} alt="Озеро на рассвете" />
+<Picture src={hero} formats={['avif', 'webp']} alt="Озеро на рассвете" />
+```
+
+## Стили
+
+В Astro стили живут рядом с разметкой. Основная идея: тег `<style>` внутри компонента по умолчанию относится только к этому компоненту.
+
+### Scoped-стили
+
+Astro добавляет к элементам компонента атрибут вида `data-astro-cid-xxxx` и переписывает селекторы так, чтобы они искали только эти элементы. Поэтому простые селекторы вроде `h1` не протекают на остальную страницу. Стили не доходят и до дочерних компонентов: если нужно стилизовать ребёнка, его оборачивают в элемент и стилизуют обёртку.
+
+```astro role="b" cap="Исходник компонента"
+<h1>Привет</h1>
+<style>
+  h1 { color: orange; }
+</style>
+```
+
+```html role="d" cap="Результат в dist"
+<h1 data-astro-cid-j7pv25f6>Привет</h1>
+<style>h1[data-astro-cid-j7pv25f6]{color:orange}</style>
+```
+
+### Глобальные стили и приёмы
+
+```astro role="b"
+---
+const isRed = true;
+const accent = '#ff5d01';
+---
+<!-- глобально: без изоляции -->
+<style is:global>
+  body { margin: 0; }
+</style>
+
+<!-- глобально только для части селектора -->
+<style>
+  article :global(h2) { margin-top: 2rem; }     /* h2 внутри article, даже из чужих компонентов */
+</style>
+
+<!-- классы по условию -->
+<div class:list={['box', { red: isRed }]}>…</div>
+
+<!-- значение из frontmatter в CSS-переменную -->
+<style define:vars={{ accent }}>
+  a { color: var(--accent); }
+</style>
+```
+
+### Подключение внешних стилей
+
+- **Импорт в frontmatter:** `import '../styles/global.css';` — Astro соберёт, минифицирует и подключит файл. Это основной способ подключать глобальный CSS, обычно в layout.
+- **Пакет из npm:** `import 'normalize.css/normalize.css';` с расширением в пути.
+- **Тег `<link rel="stylesheet">`** с путём от `public/` или внешним URL. Astro такой файл не обрабатывает.
+
+Порядок каскада от слабых к сильным: теги `<link>` в head, затем импортированные стили, затем scoped-стили. Сначала решает специфичность, при равной побеждает правило, которое объявлено позже. Импорты применяются по порядку, поэтому глобальный CSS layout'а импортируют первым.
+
+### Tailwind, Sass и остальное
+
+- **Tailwind 4:** `npx astro add tailwind`, затем `@import "tailwindcss";` в глобальном CSS. Старая интеграция `@astrojs/tailwind` нужна только для Tailwind 3.
+- **Sass, Less, Stylus:** ставится пакет препроцессора, а в компоненте пишется `<style lang="scss">`. Работает через Vite.
+- **CSS Modules:** файлы `.module.css` в React и Preact.
+- **PostCSS:** конфиг `postcss.config.cjs` в корне проекта.
+
+**В продакшене** CSS минифицируется и режется на куски по страницам. Файлы больше 4 КБ подключаются как `<link>`, меньшие вставляются в страницу прямо в `<style>`. Порог настраивается через `vite.build.assetsInlineLimit`, а режим — через `build.inlineStylesheets` (`'never'` или `'always'`).
+
+## Шрифты
+
+У Astro есть встроенный Fonts API. Шрифт описывается в конфиге, Astro скачивает файлы на сборке и отдаёт их со своего же сайта: это быстрее и не отправляет посетителя на сторонние серверы. Подключение состоит из трёх шагов: описать, добавить в `<head>`, использовать в CSS.
+
+### 1. Описать в конфиге
+
+```js title="astro.config.mjs" role="a"
+import { defineConfig, fontProviders } from 'astro/config';
+
+export default defineConfig({
+  fonts: [
+    {
+      name: 'Roboto',
+      cssVariable: '--font-roboto',               // имя CSS-переменной, через которую шрифт будет доступен
+      provider: fontProviders.fontsource(),       // где брать: fontsource, google, bunny, adobe, fontshare, npm …
+      weights: [400, 700],                        // только нужные начертания
+      subsets: ['latin', 'cyrillic'],
+    },
+    {
+      name: 'DistantGalaxy',
+      cssVariable: '--font-distant-galaxy',
+      provider: fontProviders.local(),            // свой файл из проекта
+      options: {
+        variants: [{ src: ['./src/assets/fonts/DistantGalaxy.woff2'], weight: 'normal', style: 'normal' }],
+      },
+    },
+  ],
+});
+```
+
+### 2. Добавить в head
+
+```astro title="src/layouts/BaseLayout.astro" role="b"
+---
+import { Font } from 'astro:assets';
+---
+<html>
+  <head>
+    <Font cssVariable="--font-roboto" />
+    <Font cssVariable="--font-distant-galaxy" preload />   <!-- preload только для шрифтов выше сгиба -->
+  </head>
+  <body><slot /></body>
+</html>
+```
+
+### 3. Использовать в CSS
+
+```css role="f"
+body { font-family: var(--font-roboto); }
+h1   { font-family: var(--font-distant-galaxy); }
+```
+
+Что делает Astro сам: подбирает запасной шрифт под тот же вид (по умолчанию `sans-serif`, можно задать через `fallbacks`), чтобы текст не прыгал при загрузке. При сборке файлы копируются в `_astro/fonts` с долгим кешированием. Для variable-шрифтов указывают диапазон `"100 900"`. С Tailwind шрифт привязывают в теме: `@theme inline { --font-sans: var(--font-roboto); }`.
+
+## Скрипты и острова
+
+Astro по умолчанию не отправляет в браузер JavaScript. Интерактивность добавляется там, где она нужна, одним из двух способов.
+
+### Способ 1: тег &lt;script>
+
+Лёгкий путь для небольшого поведения без фреймворка. Скрипт без атрибутов (кроме `src`) Astro обрабатывает: поддерживает TypeScript и импорты, превращает в `type="module"`, дедуплицирует (один раз на страницу, даже если компонент использован много раз) и может вставить в HTML. Любой другой атрибут отключает обработку. Для осознанного отказа от неё есть `is:inline`: скрипт остаётся в HTML как написан.
+
+Событий в духе `onClick` в Astro нет: обработчики вешают через `addEventListener`. Значения из frontmatter в браузер не попадают, их передают через `data-*` атрибуты. Чтобы одна разметка была безопасно переиспользуемой, скрипт удобно оформить как web component: браузер сам вызывает `connectedCallback()` для каждого экземпляра.
+
+```astro title="src/components/Heart.astro" role="c"
+---
+const { message = 'Спасибо!' } = Astro.props;
+---
+<astro-heart data-message={message}>
+  <button>💜</button> <span>0</span>
+</astro-heart>
+
+<script>
+  class AstroHeart extends HTMLElement {
+    connectedCallback() {
+      let count = 0;
+      const span = this.querySelector('span')!;
+      this.querySelector('button')!.addEventListener('click', () => {
+        span.textContent = String(++count);
+        console.log(this.dataset.message);       // значение из frontmatter пришло через data-атрибут
+      });
+    }
+  }
+  customElements.define('astro-heart', AstroHeart);
+</script>
+```
+
+### Способ 2: острова (client islands)
+
+**Остров** — интерактивный компонент на странице, остальное содержимое которой статично. Каждый остров загружается и оживает независимо от остальных, поэтому тяжёлый остров ниже по странице не задерживает лёгкий выше. Островом может быть компонент React, Preact, Vue, Svelte, Solid или Alpine (нужна соответствующая интеграция), а на одной странице допустимо смешивать фреймворки.
+
+Остров получается из обычного компонента фреймворка добавлением директивы `client:*`. Без неё компонент выполнится на сервере и превратится в статический HTML, а его JS в браузер не попадёт. Директивы отличаются тем, когда подгружается JS:
+
+Директивы `client:load`, `client:idle`, `client:visible`, `client:media="(max-width: 50em)"` и `client:only="react"` отличаются тем, когда загружается JS и оживает остров. Таблица условий и ответ на вопрос, есть ли HTML с сервера, лежат в разделе «Client islands» страницы <PageLink to="fullstack/astro/how-it-works" />. Если до острова с `client:visible` не доскроллят, JS не загрузится никогда.
+
+```astro role="b"
+---
+import LikeButton from '../components/LikeButton';    // React-компонент
+import Filter from '../components/Filter';
+---
+<LikeButton />                                  <!-- статический HTML, JS не уходит -->
+<LikeButton client:visible initialLikes={10} /> <!-- остров: оживёт при появлении в зоне видимости -->
+<Filter client:load initialCategory="keyboards" />
+```
+
+**Как это выглядит в HTML.** Остров оборачивается в элемент `<astro-island>`, в атрибутах которого записано, что нужно для оживления: адрес кода компонента, адрес renderer'а фреймворка, сериализованные props и условие загрузки (пример — в `dist/blog/hello-astro/index.html` в дереве выше). У каждого острова свой отдельный React-корень.
+
+- **Props острова** должны быть сериализуемыми: объекты, строки, числа, массивы, Map, Set, Date, URL. Функции передать можно только для серверного рендера, но не для интерактивности.
+- **Дети и слоты.** React, Preact и Solid получают children через пропс `children`, Svelte и Vue — через `<slot />`. Содержимое, отрендеренное Astro, можно вложить в остров только слотом из `.astro`-файла.
+- **Ограничения.** Компонент Astro нельзя гидратировать директивой `client:*` (будет ошибка): для него есть только `<script>`. Фреймворк-компонент не может импортировать `.astro`-файл.
+
+### Server islands
+
+**Server island** — компонент, который рендерится на сервере отдельно от основной страницы, например аватар вошедшего пользователя на кешируемой странице. Включается директивой `server:defer` (нужен адаптер). Как он работает пошагово, какие у него ограничения и как шифруются props: раздел «Server islands» страницы <PageLink to="fullstack/astro/how-it-works" />.
+
+```astro role="b"
+---
+import Avatar from '../components/Avatar.astro';
+---
+<Avatar server:defer>
+  <img slot="fallback" src="/anonymous.svg" alt="" />    <!-- показывается, пока остров едет с сервера -->
+</Avatar>
+```
+
+|  | Client island | Server island |
+| --- | --- | --- |
+| Директива | `client:*` | `server:defer` |
+| Что за компонент | React, Vue, Svelte и т. д. | Компонент Astro (или любой, который можно вывести на сервере) |
+| Где выполняется | HTML на сборке или на запрос, затем в браузере | Только на сервере, отдельным запросом |
+| Зачем | Интерактивность | Персональное или часто меняющееся содержимое на закешированной странице |
+
+## Режимы рендеринга
+
+Здесь карта: когда и где выполняется каждый кусок кода. Как устроен render внутри, описано на странице <PageLink to="fullstack/astro/how-it-works" />.
+
+### Значение по умолчанию: всё на сборке
+
+Если ничего не настраивать, Astro работает в режиме `output: 'static'`. Команда `astro build` проходит по всем страницам, выполняет их код (frontmatter, компоненты, запросы данных) и записывает готовые HTML-файлы в `dist/`. Этот этап называют пререндером. Сервер приложения не нужен: `dist/` можно положить на любой статический хостинг. Запросы данных через `fetch()` в frontmatter выполняются тоже один раз на сборке.
+
+### Рендер по запросу (on-demand, SSR)
+
+Для страниц, которые зависят от запроса (cookie, заголовки, параметры, данные пользователя), включают рендер по запросу. Для этого нужен адаптер под среду запуска: официальные есть для Node.js, Netlify, Vercel и Cloudflare. Рендер включается точечно или глобально:
+
+```astro role="b" cap="Точечно: одна страница по запросу"
+---
+export const prerender = false;                  // эта страница рендерится на каждый запрос
+
+const user = Astro.cookies.get('session')?.value;
+const lang = Astro.request.headers.get('accept-language');
+if (!user) return Astro.redirect('/login');
+---
+<p>Привет, {user}</p>
+```
+
+```js role="b" cap="Глобально: output: 'server'"
+import node from '@astrojs/node';
+
+export default defineConfig({
+  output: 'server',            // все страницы по запросу; точечно возвращаются в статику через
+  adapter: node({ mode: 'standalone' }),  // export const prerender = true
+});
+```
+
+Режим `output: 'server'` ничего не добавляет по возможностям, а лишь меняет значение по умолчанию. Документация советует начинать со статического режима. В рендере по запросу HTML стримится: Astro отправляет в браузер каждый компонент, как только он отрендерен. Заголовки ответа можно менять только на уровне страницы, но не внутри компонентов, в том числе layouts. Доступны `Astro.request`, `Astro.cookies`, `Astro.response`, `Astro.redirect()` и `Astro.locals`.
+
+### Где выполняется что
+
+| Код | Статическая страница | Страница по запросу |
+| --- | --- | --- |
+| frontmatter и шаблон `.astro`, `fetch()` в нём | на сборке, один раз | на каждый запрос |
+| Компонент UI-фреймворка без `client:*` | на сборке, итог — HTML | на запрос, итог — HTML |
+| Остров с `client:*` | HTML на сборке, затем второй вызов в браузере | HTML на запрос, затем второй вызов в браузере |
+| Остров с `client:only` | только в браузере |  |
+| Тег `<script>` | только в браузере |  |
+| Server island (`server:defer`) | отдельным запросом к серверу, после того как страница отдана |  |
+| Endpoint `GET` | на сборке, итог — файл | на каждый запрос |
+| Middleware | на сборке для предрендеренных страниц | на запрос |
+
+В режиме разработки (`astro dev`) отдельной сборки нет: dev-сервер рендерит страницы по обращению, а запросы данных выполняются заново при каждом обновлении.
+
+### Жизнь запроса, коротко
+
+<Flow
+  lanes={[
+  {
+    "id": "1",
+    "label": "Dev",
+    "where": "localhost:4321",
+    "role": "f"
+  },
+  {
+    "id": "2",
+    "label": "Build",
+    "where": "dist/",
+    "role": "a"
+  },
+  {
+    "id": "3",
+    "label": "Запрос",
+    "where": "HTML",
+    "role": "b"
+  },
+  {
+    "id": "4",
+    "label": "Браузер",
+    "where": "JS только для островов",
+    "role": "c"
+  }
+]}
+  scenarios={[
+  {
+    "id": "request",
+    "label": "Жизнь запроса",
+    "steps": [
+      {
+        "lane": "1",
+        "t": "Dev",
+        "h": "Dev",
+        "p": "<code>astro dev</code>: страницы рендерятся по обращению, правки видны сразу."
+      },
+      {
+        "lane": "2",
+        "t": "Build",
+        "h": "Build",
+        "p": "<code>astro build</code>: пререндер всех страниц, сборка CSS и JS островов, копирование <code>public/</code>."
+      },
+      {
+        "lane": "3",
+        "t": "Запрос",
+        "h": "Запрос",
+        "p": "Статика: хост отдаёт готовый файл. По запросу: адаптер запускает код страницы и стримит HTML."
+      },
+      {
+        "lane": "4",
+        "t": "Браузер",
+        "h": "Браузер",
+        "p": "Показывает HTML. Скрипты и острова подгружаются по своим директивам."
+      }
+    ]
+  }
+]}
+/>
+
+В разделе документации «Server rendering» есть ещё три возможности, которые здесь не разбираются: **Actions** (типобезопасные серверные функции для форм и вызовов из клиента), **Sessions** (серверное хранилище сессий) и **Caching** (управление кешем ответов). Они нужны, когда сайт становится приложением.
+
+## Соответствие понятий Next.js и Astro
+
+Таблица переводит понятия Next.js на Astro (Next.js описан в <PageLink to="fullstack/nextjs" />). Смысл не везде совпадает один в один, поэтому в последней колонке отмечено главное отличие.
+
+| Next.js | Astro | Отличие |
+| --- | --- | --- |
+| `app/page.tsx` | `src/pages/index.astro` | Страницей может быть `.astro`, `.md`, `.mdx`, `.html` |
+| `app/layout.tsx` | Компонент-layout со `<slot />` | Вложенность явная: страница сама оборачивается в layout |
+| Server Component | Компонент `.astro` | Не React, нет Fiber и state, выдаёт HTML |
+| Client Component (`'use client'`) | Остров (`client:*`) | Остров включается там, где компонент используют, а не в самом файле. Без директивы JS не уходит |
+| `<Link>` | Обычный `<a>` | Клиентская навигация опциональна: `ClientRouter` и prefetch |
+| `generateStaticParams` | `getStaticPaths` | Возвращает `params` и `props` |
+| `getStaticProps` | Top-level `await` во frontmatter | Отдельной функции нет |
+| Route Handlers (`route.ts`) | Endpoints (`.ts` в `src/pages`) | Функции `GET`, `POST` и т. д. |
+| `middleware.ts` | `src/middleware.ts` | `onRequest`, `locals`, `sequence()` |
+| `next/image` | `Image` из `astro:assets` | Работает в `.astro` и `.mdx`, в React-компонентах — обычный `<img>` |
+| `next/font` | Fonts API: `fonts` в конфиге и `<Font />` | Шрифт описывается в конфиге, а не в коде |
+| `Suspense` и стриминг частей страницы | Server islands (`server:defer`), стриминг HTML | Остров делает отдельный запрос и рендерится на сервере |
+| Metadata API | Теги в `<head>` layout'а | Конфиг для SEO не используется |
+
+Главное различие философии: Next.js строит приложение вокруг React и по умолчанию гидратирует всё дерево, а Astro строит сайт из HTML и гидратирует только острова. Документация называет это противопоставлением MPA (много страниц, каждая отдаётся готовой) и SPA (одно приложение, которое рендерится в браузере).
+
+## Карта документации
+
+Так разложена документация на docs.astro.build и что в каком разделе искать. Конспект выше идёт по тому же порядку.
+
+| Раздел документации | Страницы | Что внутри |
+| --- | --- | --- |
+| Welcome | [Why Astro](https://docs.astro.build/en/concepts/why-astro/), [Islands](https://docs.astro.build/en/concepts/islands/) | Философия, острова, сравнение с SPA |
+| Start a new project | [Install](https://docs.astro.build/en/install-and-setup/), [Project structure](https://docs.astro.build/en/basics/project-structure/), [Develop and build](https://docs.astro.build/en/develop-and-build/) | Создание проекта, папки, команды |
+| Configuration | [Configuring Astro](https://docs.astro.build/en/guides/configuring-astro/), TypeScript, environment variables, integrations | Конфиг и подключение возможностей |
+| Routing and navigation | [Pages](https://docs.astro.build/en/basics/astro-pages/), [Routing](https://docs.astro.build/en/guides/routing/), [Endpoints](https://docs.astro.build/en/guides/endpoints/), [Middleware](https://docs.astro.build/en/guides/middleware/), [i18n](https://docs.astro.build/en/guides/internationalization/), [Prefetch](https://docs.astro.build/en/guides/prefetch/), [View transitions](https://docs.astro.build/en/guides/view-transitions/) | Разделы «Страницы и роутинг» и «Два значения слова front matter» |
+| Build your UI | [Components](https://docs.astro.build/en/basics/astro-components/), [Layouts](https://docs.astro.build/en/basics/layouts/), [Styling](https://docs.astro.build/en/guides/styling/), [Fonts](https://docs.astro.build/en/guides/fonts/), [Scripts](https://docs.astro.build/en/guides/client-side-scripts/), [Framework components](https://docs.astro.build/en/guides/framework-components/) | Разделы «Компонент `.astro`», «Layouts», «Стили», «Шрифты», «Скрипты и острова» |
+| Add content to your site | [Markdown](https://docs.astro.build/en/guides/markdown-content/), [Content collections](https://docs.astro.build/en/guides/content-collections/), [Images](https://docs.astro.build/en/guides/images/), [Data fetching](https://docs.astro.build/en/guides/data-fetching/) | Раздел «Markdown и коллекции контента» |
+| Server rendering | [On-demand rendering](https://docs.astro.build/en/guides/on-demand-rendering/), [Server islands](https://docs.astro.build/en/guides/server-islands/), Actions, Sessions, Caching | Разделы «Скрипты и острова» и «Режимы рендеринга» |
+| Reference | [Template syntax](https://docs.astro.build/en/reference/astro-syntax/), [Directives](https://docs.astro.build/en/reference/directives-reference/), Configuration reference, Runtime API | Справочник: все директивы, опции и функции |
+| Migrate to Astro | [From Next.js](https://docs.astro.build/en/guides/migrate-to-astro/from-nextjs/) и другие | Переход с других инструментов |
+
+## Глоссарий
+
+<Glossary>
+<Term name="component script">Code between the two <code>---</code> fences at the top of an <code>.astro</code> file (also called frontmatter or code fence). It runs only on the server.</Term>
+<Term name="front matter">A YAML block between <code>---</code> at the top of a <code>.md</code> or <code>.mdx</code> file. It holds data about a page or an entry, not code.</Term>
+<Term name="component template">The part of an <code>.astro</code> file below the fence: HTML with expressions in curly braces.</Term>
+<Term name="props">Input data of a component. They are passed as attributes and read through <code>Astro.props</code>.</Term>
+<Term name="slot">A place in a component where the content passed between its tags is inserted. It can be unnamed, named, or have fallback content.</Term>
+<Term name="layout">A wrapper component for a page that contains a <code>&lt;slot /&gt;</code>. It is not a special file type.</Term>
+<Term name="page">A file in <code>src/pages/</code> that becomes a URL on the site.</Term>
+<Term name="dynamic route">A file with a parameter in its name (<code>[id].astro</code>, <code>[...path].astro</code>) that produces many URLs.</Term>
+<Term name="getStaticPaths">A function of a dynamic route that lists the URLs and data for a static build.</Term>
+<Term name="endpoint">A <code>.js</code> or <code>.ts</code> file in <code>src/pages/</code> that returns an arbitrary response instead of a page.</Term>
+<Term name="middleware">An <code>onRequest</code> function that intercepts requests before rendering and passes data on through <code>locals</code>.</Term>
+<Term name="redirect and rewrite">A redirect sends the browser to another URL. A rewrite serves the content of another route under the current URL.</Term>
+<Term name="partial">A page without doctype and head: an HTML fragment for libraries such as htmx. It is marked with <code>export const partial = true</code>.</Term>
+<Term name="content collection">A set of entries of the same shape (posts, products) with a loader, a schema and types.</Term>
+<Term name="loader">The part of a collection that knows where entries come from: <code>glob()</code>, <code>file()</code> or a custom one.</Term>
+<Term name="schema">A Zod description of an entry's fields. It validates front matter and produces types.</Term>
+<Term name="entry">One item of a collection: <code>id</code>, <code>data</code>, <code>body</code>.</Term>
+<Term name="live collection">A collection that is queried at the moment of the request instead of at build time.</Term>
+<Term name="MDX">Markdown with components and JSX expressions. It needs the <code>@astrojs/mdx</code> integration.</Term>
+<Term name="scoped style">A style from a component's <code>&lt;style&gt;</code> that applies only to that component's elements.</Term>
+<Term name="directive">A special attribute in a template: <code>class:list</code>, <code>set:html</code>, <code>define:vars</code>, <code>is:inline</code>, <code>client:&#42;</code>, <code>server:defer</code>, <code>transition:&#42;</code>.</Term>
+<Term name="integration">An Astro plugin that adds support for a framework (React, Vue), MDX, Tailwind or sitemap.</Term>
+<Term name="adapter">A plugin that prepares on-demand rendering for a specific platform: Node.js, Vercel, Netlify, Cloudflare.</Term>
+<Term name="prerender">Rendering a page into a ready file at build time. It is the default in Astro.</Term>
+<Term name="on-demand rendering (SSR)">Rendering a page on every request. It is enabled by an adapter together with <code>prerender = false</code> or <code>output: 'server'</code>.</Term>
+<Term name="island">An interactive component on a static page. It is either a client island or a server island.</Term>
+<Term name="hydration">Bringing the ready HTML of an island to life: the browser runs the component's JS and attaches it to the existing markup.</Term>
+<Term name="renderer">A part of a framework integration: the server renderer turns a component into HTML, the client renderer hydrates an island.</Term>
+<Term name="ClientRouter">A component from <code>astro:transitions</code> that enables client-side navigation and view transitions.</Term>
+<Term name="prefetch">Loading a linked page before the click. The mode is set with <code>data-astro-prefetch</code>.</Term>
+<Term name="public/">A folder whose files are copied into the build without processing.</Term>
+<Term name="dist/">The folder with the finished site after <code>astro build</code>.</Term>
+<Term name=".astro/">A service folder with generated types. It is not committed to the repository.</Term>
+</Glossary>
+
+Источник — официальная документация Astro (docs.astro.build), версия 7, прочитана 9 декабря 2026. Размеры файлов, хэши в именах и версии пакетов в демо-проекте условные. Примеры кода написаны по описаниям документации и приведены к рабочему виду, но не прогонялись в живом проекте.

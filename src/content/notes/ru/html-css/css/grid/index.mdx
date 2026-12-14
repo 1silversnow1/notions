@@ -1,0 +1,556 @@
+---
+title: Grid
+description: "Двумерная сетка: треки и линии, fr, minmax и repeat, auto-fit против auto-fill, области, выравнивание и типичные раскладки."
+icon: ▦
+order: 20
+status: draft
+legend:
+  - role: a
+    label: Grid-контейнер
+  - role: b
+    label: Grid-элемент
+  - role: c
+    label: HTML-разметка
+  - role: d
+    label: Результат и вывод
+  - role: f
+    label: Общее
+---
+
+## Что такое Grid
+
+Grid это модель раскладки на двух осях сразу: родитель описывает строки и колонки, а дети занимают ячейки этой сетки. Родитель с `display: grid` называется grid-контейнером, его прямые дети это grid-элементы. Строки и колонки вместе называются треками (tracks), а границы между треками линиями (lines). Область между двумя соседними строчными и двумя соседними колоночными линиями это ячейка (cell).
+
+```html title="index.html" role="c"
+<div class="container">
+  <div>1</div><div>2</div><div>3</div>
+  <div>4</div><div>5</div><div>6</div>
+</div>
+```
+
+```css title="basic.css" role="a"
+.container {
+  display: grid;
+  grid-template-columns: 200px 1fr 100px; /* три колонки: фиксированная, гибкая, фиксированная */
+  grid-template-rows: 80px auto 60px;     /* три строки: 80px, по содержимому, 60px */
+  gap: 20px;                              /* промежуток между треками */
+}
+```
+
+Колонки и строки, которые автор описал сам, образуют явную сетку (explicit grid). Элементы, которым не хватило места в ней, браузер размещает в неявной сетке (implicit grid), о ней ниже.
+
+## Размеры треков
+
+Размер каждого трека задаётся в списке `grid-template-columns` и `grid-template-rows`. Значения подходят и для неявных треков (`grid-auto-columns`, `grid-auto-rows`).
+
+| Значение | Что значит |
+| --- | --- |
+| `200px`, `10rem` | Фиксированный размер |
+| `30%` | Доля ширины контейнера без учёта `gap`. Для строк работает, если у контейнера задана высота |
+| `1fr` | Доля свободного места (fraction) после фиксированных треков и треков по содержимому |
+| `auto` | По содержимому. Без `fr` такие треки забирают остаток свободного места |
+| `min-content` | Самый узкий вариант: текст переносится по каждому пробелу |
+| `max-content` | Самый широкий вариант: весь текст в одну строку |
+| `fit-content(150px)` | Как `max-content`, но не шире указанного размера |
+| `minmax(200px, 1fr)` | Диапазон: не меньше `200px`, не больше доли свободного места |
+
+### fr
+
+Единица `fr` делит свободное место пропорционально числам. Свободное место это ширина контейнера минус фиксированные треки и промежутки.
+
+```css title="fr.css" role="a"
+.container {
+  display: grid;
+  width: 700px;
+  gap: 20px;
+  grid-template-columns: 100px 1fr 2fr;
+  /* свободно: 700 − 100 − 2 × 20 = 560px; доля 560 / 3 = 186.7px */
+  /* колонки: 100px, 186.7px, 373.3px */
+}
+```
+
+У `fr` есть скрытый нижний предел: минимум трека `1fr` равен `auto`, то есть `min-content`. Поэтому длинное слово не даёт колонке сжаться (подробнее в подводных камнях).
+
+### minmax и repeat
+
+Функция `minmax(мин, макс)` задаёт диапазон размера трека. Функция `repeat(n, список)` повторяет список треков `n` раз: `repeat(2, 100px 1fr)` это то же, что `100px 1fr 100px 1fr`.
+
+```css title="repeat.css" role="a"
+.container {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);    /* три равные колонки */
+  grid-template-rows: repeat(2, auto);      /* две строки по содержимому */
+  gap: 20px;
+}
+```
+
+```css title="minmax.css" role="a"
+.holy {
+  /* боковые колонки от 150px до 250px, центр забирает остальное */
+  grid-template-columns: minmax(150px, 250px) 1fr minmax(150px, 250px);
+}
+/* контейнер 700px: колонки 250px, 200px, 250px */
+```
+
+## Положение элементов по линиям
+
+Линии нумеруются с единицы слева направо и сверху вниз. Последняя линия также имеет номер `-1`, предпоследняя `-2`. Элемент занимает область между начальной и конечной линией.
+
+```css title="lines.css" role="b"
+.item {
+  grid-column-start: 1;
+  grid-column-end: 3;     /* от линии 1 до линии 3: две колонки */
+}
+
+.shorter {
+  grid-column: 1 / 3;     /* то же самое одной строкой: начало / конец */
+  grid-column: span 2;    /* две колонки там, куда элемент попадёт при авторазмещении */
+  grid-column: 2 / span 3; /* начать с линии 2 и занять три колонки */
+  grid-column: 1 / -1;    /* от первой до последней линии явной сетки */
+  grid-row: 1 / 3;        /* то же для строк */
+}
+```
+
+Свойство `grid-area` задаёт сразу четыре линии: `row-start / column-start / row-end / column-end`.
+
+```css title="area-lines.css" role="b"
+.item {
+  grid-area: 1 / 1 / 3 / 3; /* занимает квадрат 2 × 2, начиная с первой строки и первой колонки */
+}
+```
+
+### Именованные линии
+
+Линию можно назвать в квадратных скобках, а потом сослаться на имя. У одной линии может быть несколько имён.
+
+```css title="named-lines.css" role="a"
+.container {
+  display: grid;
+  grid-template-columns:
+    [sidebar-start] 240px
+    [sidebar-end content-start] 1fr
+    [content-end];
+  gap: 20px;
+}
+
+.sidebar { grid-column-start: sidebar-start; grid-column-end: sidebar-end; }
+.content { grid-column-start: content-start; grid-column-end: content-end; }
+```
+
+## Именованные области
+
+Свойство `grid-template-areas` рисует сетку словами: каждая строка в кавычках это строка сетки, каждое слово это ячейка. Одинаковые слова образуют одну область, точка означает пустую ячейку. Область должна быть прямоугольником, иначе браузер отбросит всё свойство. Элемент ставится в область через `grid-area: имя`.
+
+```html title="index.html" role="c"
+<div class="container">
+  <header class="header">Header</header>
+  <nav class="sidebar">Sidebar</nav>
+  <main class="content">Content</main>
+  <footer class="footer">Footer</footer>
+</div>
+```
+
+```css title="areas.css" role="a"
+.container {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  grid-template-areas:
+    "header  header"
+    "sidebar content"
+    "footer  footer";
+  gap: 20px;
+}
+
+.header  { grid-area: header; }
+.sidebar { grid-area: sidebar; }
+.content { grid-area: content; }
+.footer  { grid-area: footer; }
+```
+
+Сокращение `grid-template` задаёт строки, колонки и области одним свойством: `строки / колонки`.
+
+```css title="grid-template.css" role="a"
+.container {
+  grid-template: 100px 1fr / 200px 1fr;  /* две строки и две колонки */
+  grid-template:
+    "header header" 100px
+    "sidebar content" 1fr
+    / 250px 1fr;                          /* области, размеры строк после строки в кавычках, колонки после слэша */
+}
+```
+
+## Классический layout
+
+Одну и ту же раскладку «шапка, боковая колонка, контент, подвал» можно описать через области или через координаты линий.
+
+<Cols>
+
+```css title="layout-areas.css" role="a" cap="Через grid-template-areas"
+.container {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  grid-template-areas:
+    "header header"
+    "sidebar content"
+    "footer footer";
+}
+
+.header  { grid-area: header; }
+.sidebar { grid-area: sidebar; }
+.content { grid-area: content; }
+.footer  { grid-area: footer; }
+```
+
+```css title="layout-lines.css" role="b" cap="Через координаты линий"
+.container {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+}
+
+.header  { grid-column: 1 / 3; }
+.sidebar { grid-column: 1 / 2; }
+.content { grid-column: 2 / 3; }
+.footer  { grid-column: 1 / 3; }
+```
+
+</Cols>
+
+Области читаются как рисунок, и порядок строк виден сразу. Координаты короче, когда сетка простая, но порядок элементов в разметке тогда задаёт строки: шапка, боковая колонка и контент идут по очереди, а `footer` попадает на новую строку.
+
+## Авторазмещение и неявная сетка
+
+Элемент без координат браузер ставит в первую свободную ячейку. Свойство `grid-auto-flow` задаёт порядок обхода: `row` (по умолчанию) заполняет строку за строкой, `column` колонку за колонкой.
+
+```css title="auto-placement.css" role="a"
+.container {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  /* строк не описано: каждый ряд из трёх элементов браузер создаёт сам */
+}
+```
+
+Строки и колонки, которых нет в шаблоне, создаёт сам браузер, и это неявная сетка. Размер её треков задают `grid-auto-rows` и `grid-auto-columns`. Без них неявные треки имеют размер `auto`.
+
+```css title="implicit.css" role="a"
+.container {
+  display: grid;
+  grid-template-columns: repeat(3, 100px);
+  grid-auto-rows: 40px;      /* каждая новая строка выше шаблона будет 40px */
+  /* четвёртый элемент попадает в новую строку: высота 40px */
+}
+
+.rows { grid-auto-rows: minmax(100px, auto); } /* не ниже 100px, но растёт вместе с содержимым */
+```
+
+### dense
+
+Когда элемент не помещается в оставшиеся ячейки строки, он переходит дальше, а в строке остаётся дыра. Значение `dense` разрешает браузеру вернуться назад и заполнить дыры более поздними элементами. Побочный эффект: визуальный порядок перестаёт совпадать с порядком в разметке.
+
+```css title="dense.css" role="a"
+.container {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-auto-flow: row dense; /* заполнять по строкам и уплотнять дыры */
+  gap: 10px;
+}
+```
+
+## auto-fit против auto-fill
+
+Количество колонок можно не задавать, а попросить браузер уложить столько, сколько помещается. Для этого в `repeat` вместо числа стоит `auto-fill` или `auto-fit`. Число колонок равно `floor((ширина + gap) / (минимум + gap))`. Если для строки не хватает места, элементы переносятся на следующую, как при `flex-wrap: wrap`.
+
+Разница между режимами видна, только когда карточек мало и все помещаются в одну строку. Остаются пустые колонки, и режимы обращаются с ними по-разному.
+
+- `auto-fill` запоминает вычисленное число колонок и сохраняет пустые колонки как треки. Карточки не растягиваются на их место.
+- `auto-fit` схлопывает пустые колонки до нуля вместе с промежутками, и карточки растягиваются на всю строку, как при `flex-grow`.
+
+```css title="fit-fill.css" role="a"
+.fill { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+.fit  { grid-template-columns: repeat(auto-fit,  minmax(120px, 1fr)); }
+
+/* контейнер 700px, gap 16px, три карточки: помещается пять колонок */
+/* auto-fill: три карточки по 127.2px и две пустые колонки */
+/* auto-fit:  три карточки по 222.7px, пустые колонки схлопнуты */
+```
+
+<Figure caption="Пять карточек в строке на восемь колонок: auto-fill оставляет пустые колонки, auto-fit растягивает карточки">
+<svg viewBox="0 0 560 250" width="560" height="250" role="img" aria-label="Две раскладки пяти карточек: с пустыми колонками и растянутые">
+  <defs>
+    <pattern id="grid-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line x1="0" y1="0" x2="0" y2="8" stroke="var(--role-f)" stroke-width="2" opacity="0.35" />
+    </pattern>
+  </defs>
+  <text x="20" y="22" fill="var(--role-f)" font-size="14">auto-fill</text>
+  <rect x="20" y="34" width="58" height="58" rx="4" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="86" y="34" width="58" height="58" rx="4" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="152" y="34" width="58" height="58" rx="4" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="218" y="34" width="58" height="58" rx="4" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="284" y="34" width="58" height="58" rx="4" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="350" y="34" width="58" height="58" rx="4" fill="url(#grid-hatch)" stroke="var(--border-strong)" stroke-dasharray="4 3" />
+  <rect x="416" y="34" width="58" height="58" rx="4" fill="url(#grid-hatch)" stroke="var(--border-strong)" stroke-dasharray="4 3" />
+  <rect x="482" y="34" width="58" height="58" rx="4" fill="url(#grid-hatch)" stroke="var(--border-strong)" stroke-dasharray="4 3" />
+  <text x="49" y="69" text-anchor="middle" fill="currentColor" font-size="14">1</text>
+  <text x="115" y="69" text-anchor="middle" fill="currentColor" font-size="14">2</text>
+  <text x="181" y="69" text-anchor="middle" fill="currentColor" font-size="14">3</text>
+  <text x="247" y="69" text-anchor="middle" fill="currentColor" font-size="14">4</text>
+  <text x="313" y="69" text-anchor="middle" fill="currentColor" font-size="14">5</text>
+  <text x="478" y="112" text-anchor="middle" fill="var(--role-f)" font-size="13">три пустые колонки сохранены</text>
+
+  <text x="20" y="152" fill="var(--role-f)" font-size="14">auto-fit</text>
+  <rect x="20" y="164" width="98" height="58" rx="4" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <rect x="126" y="164" width="98" height="58" rx="4" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <rect x="232" y="164" width="98" height="58" rx="4" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <rect x="338" y="164" width="98" height="58" rx="4" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <rect x="444" y="164" width="96" height="58" rx="4" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="69" y="199" text-anchor="middle" fill="currentColor" font-size="14">1</text>
+  <text x="175" y="199" text-anchor="middle" fill="currentColor" font-size="14">2</text>
+  <text x="281" y="199" text-anchor="middle" fill="currentColor" font-size="14">3</text>
+  <text x="387" y="199" text-anchor="middle" fill="currentColor" font-size="14">4</text>
+  <text x="492" y="199" text-anchor="middle" fill="currentColor" font-size="14">5</text>
+  <text x="280" y="242" text-anchor="middle" fill="var(--role-f)" font-size="13">пустые колонки схлопнуты, карточки заняли всю строку</text>
+</svg>
+</Figure>
+
+Ползунки ниже считают раскладку по формулам CSS. Если карточек столько же, сколько колонок, или больше, режимы совпадают.
+
+<GridFitDiagram />
+
+### Карточки
+
+Типичная сетка карточек без медиазапросов использует `auto-fit` и `min()`. Вложенный `min(250px, 100%)` защищает от переполнения: если контейнер уже `250px`, минимум трека равен ширине контейнера, и карточка встаёт в одну колонку.
+
+```css title="cards.css" role="a"
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+  gap: 20px;
+}
+/* контейнер 200px: одна колонка 200px, без горизонтальной прокрутки */
+```
+
+Сетка с фиксированным числом колонок задаётся числом в `repeat` и не перестраивается.
+
+```css title="four.css" role="a"
+.four { grid-template-columns: repeat(4, 1fr); }
+```
+
+## Выравнивание
+
+В сетке два уровня выравнивания, и их легко перепутать. Свойства `justify-items` и `align-items` двигают элемент внутри своей ячейки. Свойства `justify-content` и `align-content` двигают всю сетку внутри контейнера и работают, когда сетка меньше контейнера. Префикс `justify` относится к горизонтали, `align` к вертикали. Сокращения: `place-items` это `align-items` плюс `justify-items`, `place-content` это `align-content` плюс `justify-content`, `place-self` то же для одного элемента.
+
+<Cols>
+
+```css title="place-items.css" role="a" cap="place-items: элемент в своей ячейке"
+.container {
+  display: grid;
+  grid-template-columns: repeat(2, 100px);
+  grid-template-rows: repeat(2, 40px);
+  place-items: center;   /* каждый элемент по центру своей ячейки */
+}
+```
+
+```css title="place-content.css" role="a" cap="place-content: вся сетка в контейнере"
+.container {
+  display: grid;
+  width: 500px;
+  height: 300px;
+  grid-template-columns: repeat(2, 100px);
+  grid-template-rows: repeat(2, 40px);
+  place-content: center; /* сетка 200 × 80 по центру контейнера 500 × 300 */
+}
+```
+
+</Cols>
+
+Индивидуальное выравнивание элемента задают `justify-self`, `align-self` и `place-self`.
+
+```css title="self.css" role="b"
+.item {
+  place-self: center;     /* по центру своей ячейки */
+  place-self: stretch end; /* по вертикали растянут, по горизонтали у конца */
+}
+```
+
+## Галерея
+
+Плитка, в которой часть карточек крупнее остальных. Крупную карточку растягивают на несколько колонок и строк через `span`, а `dense` закрывает дыры.
+
+<Cols>
+
+```css title="gallery-dense.css" role="a" cap="Авторазмещение с dense"
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-auto-flow: dense;
+  gap: 10px;
+}
+
+.big {
+  grid-column: span 2;
+  grid-row: span 2;
+}
+```
+
+```css title="gallery-manual.css" role="b" cap="Ручное позиционирование"
+.item-1 {
+  grid-column: 1 / 3;
+  grid-row: 1 / 3;
+}
+/* остальные элементы авторазмещение расставит вокруг */
+```
+
+</Cols>
+
+## Holy grail layout
+
+Классическая раскладка «шапка, три колонки, подвал»: боковые колонки ограничены по ширине, центральная забирает всё остальное.
+
+```css title="holy-grail.css" role="a"
+.page {
+  display: grid;
+  grid-template-columns: minmax(150px, 250px) 1fr minmax(150px, 250px);
+  grid-template-areas:
+    "header header header"
+    "nav    main   aside"
+    "footer footer footer";
+}
+
+.page > header { grid-area: header; }
+.page > nav    { grid-area: nav; }
+.page > main   { grid-area: main; }
+.page > aside  { grid-area: aside; }
+.page > footer { grid-area: footer; }
+```
+
+При контейнере `700px` колонки получают `250px`, `200px` и `250px`. Боковые треки с диапазоном `minmax` растут до своего максимума раньше, чем `1fr` получает остаток, поэтому при `550px` колонки равны `250px`, `50px` и `250px`: центр отдаёт место боковым. Если центр должен оставаться читаемым, на узкой ширине боковые колонки убирают медиазапросом или контейнерным запросом.
+
+## Перекрывающиеся элементы
+
+Несколько элементов могут занять одну и ту же ячейку: сетка не запрещает пересечения. Поздний элемент в разметке лежит выше, порядок слоёв меняется через `z-index`, и у элементов сетки он работает без `position`.
+
+```css title="overlap.css" role="a"
+.container {
+  display: grid;
+}
+
+.item1 { grid-area: 1 / 1 / 2 / 2; }
+.item2 { grid-area: 1 / 1 / 2 / 2; z-index: 1; } /* лежит в той же ячейке, поверх item1 */
+```
+
+Приём удобен для подписи поверх картинки без `position: absolute`: оба элемента остаются в потоке, и контейнер подстраивается под больший.
+
+## Подводные камни
+
+<Toggles>
+<Toggle title="Колонка 1fr вылезает за контейнер" sub="1fr против minmax(0, 1fr)">
+
+Минимум у `1fr` равен `auto`, то есть `min-content`. Длинное слово не даёт колонке стать уже, и сетка выходит за контейнер.
+
+```css title="overflow.css" role="d" cap="Контейнер 200px, в первой колонке длинное слово"
+.a { grid-template-columns: 1fr 1fr; }
+/* 215px и 8px: колонки не помещаются в 200px, сетка вылезает за контейнер */
+
+.b { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+/* 100px и 100px: минимум по содержимому убран */
+```
+
+Лечится `minmax(0, 1fr)` у колонки или `min-width: 0` у элемента. Сам `fr` нельзя ставить минимумом в `minmax`.
+
+</Toggle>
+<Toggle title="Треки auto растягиваются" sub="Неявная сетка и stretch">
+
+Неявные треки имеют размер `auto`, а у контейнера `justify-content` по умолчанию работает как `stretch`: свободное место делится между треками `auto`. Если поставить элемент в колонку, которой нет в шаблоне, браузер создаст все недостающие колонки, и они раздуются.
+
+```css title="implicit-stretch.css" role="d" cap="Контейнер 700px, элемент поставлен в пятую колонку"
+.container {
+  display: grid;
+  grid-template-columns: repeat(2, 100px);
+  gap: 10px;
+}
+.far { grid-column: 5; }
+/* колонки 3 и 4 созданы неявно и пустые, колонка 5 получила 158.7px при содержимом около 8px */
+```
+
+Размер неявных треков задают `grid-auto-columns` и `grid-auto-rows`.
+
+</Toggle>
+<Toggle title="Выровнять колонки вложенных карточек" sub="subgrid">
+
+Вложенная сетка по умолчанию считает свои треки заново и не знает о соседях. Значение `subgrid` вместо списка треков берёт треки родительской сетки.
+
+```css title="subgrid.css" role="a"
+.cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
+.card {
+  display: grid;
+  grid-row: span 3;                  /* карточка занимает три строки родителя */
+  grid-template-rows: subgrid;       /* её строки совпадают со строками родителя */
+}
+/* заголовки, тексты и кнопки разных карточек выравниваются по общим строкам */
+```
+
+</Toggle>
+<Toggle title="Промежутки между треками" sub="gap">
+
+`gap` это не трек: в нём ничего не размещается. Он ставится только между треками и не добавляется у краёв. Свободное место для `fr` считается уже после вычета промежутков. Проценты в `gap` берутся от размера контейнера. Старые имена `grid-gap`, `grid-row-gap` и `grid-column-gap` работают как псевдонимы.
+
+</Toggle>
+<Toggle title="Проценты у элемента считаются от ячейки" sub="width: 50%">
+
+У элемента сетки процент в `width` и `height` считается от его ячейки или области, а не от контейнера. Элемент с `width: 50%` в колонке `200px` получит `100px`.
+
+</Toggle>
+<Toggle title="Порядок для клавиатуры не меняется" sub="order и dense">
+
+`order` и `grid-auto-flow: dense` меняют только внешний вид. Табуляция и скринридер идут в порядке разметки, поэтому визуальный порядок не должен сильно расходиться с ним.
+
+</Toggle>
+</Toggles>
+
+## Grid или Flexbox
+
+| | Grid | Flexbox |
+| --- | --- | --- |
+| Измерений | Два: строки и колонки сразу | Одно: ряд или колонка |
+| Кто главный | Сетка: шаблон задаёт размеры, содержимое в него вписывается | Содержимое: размеры вытекают из него |
+| Раскладка по двум осям | Основная задача | Только через перенос строк, колонки соседних строк не выровнены |
+| Равные колонки | Да, `1fr` равен при любом padding | Нет, `flex: 1` зависит от padding |
+| Перекрытие элементов | Простое: общая ячейка | Нужен `position` |
+| Переполнение и сжатие | Ограничено: `minmax`, `auto-fit`, `min()` | Сильная сторона: `flex-shrink`, `flex-wrap` |
+| Типичное применение | Каркас страницы, сетка карточек, галерея | Панель, ряд кнопок, центрирование, карточка с прижатым футером |
+
+Две модели не конкурируют. Каркас страницы и сетку карточек строят на Grid, а содержимое ячейки (ряд кнопок, шапку карточки) на Flexbox. Подробнее про вторую модель: <PageLink to="html-css/css/flexbox" />.
+
+## Видео
+
+<Video url="https://www.youtube.com/watch?v=vNwoDkn7AIc&t=52s" title="Place-content vs. place-items | What's the difference to vertically & horizontally center?" channel="Kevin Powell" />
+<Video url="https://www.youtube.com/watch?v=OZ6qKoq7RJU&t=685s" title="The magic of auto-fit and auto-fill (and the difference between them)" channel="Kevin Powell" />
+
+Справочник свойств: <PageLink to="html-css/css/grid/api" />. Живая песочница: <PageLink to="html-css/css/grid/storybook" />.
+
+## Итог
+
+<Summary title="Что решает Grid">
+<span data-role="a">Grid-контейнер описывает треки: фиксированные, гибкие `fr` и диапазоны `minmax`,</span> <span data-role="b">элементы встают в ячейки по линиям, областям или авторазмещению,</span> <span data-role="d">а `repeat(auto-fit, minmax(min(250px, 100%), 1fr))` даёт адаптивную сетку карточек без медиазапросов.</span>
+</Summary>
+
+## Глоссарий
+
+<Glossary>
+<Term name="grid container">An element with <code>display: grid</code> or <code>inline-grid</code>. It defines the tracks its direct children are placed in.</Term>
+<Term name="grid item">A direct child of a grid container. It occupies one or more cells.</Term>
+<Term name="track">A grid row or a grid column.</Term>
+<Term name="grid line">The line between two tracks (or at the grid edge). Lines are numbered from 1 and from -1 at the end, and may have names.</Term>
+<Term name="grid cell">The area between two adjacent row lines and two adjacent column lines.</Term>
+<Term name="grid area">A rectangular group of cells, referenced by line numbers or by a name from <code>grid-template-areas</code>.</Term>
+<Term name="explicit grid">The tracks declared by the author in <code>grid-template-*</code>.</Term>
+<Term name="implicit grid">Tracks the browser adds when items do not fit in the explicit grid. Sized by <code>grid-auto-rows</code> and <code>grid-auto-columns</code>.</Term>
+<Term name="fr">A fraction of the free space left after fixed tracks and gaps. Its minimum is <code>auto</code>, not zero.</Term>
+<Term name="auto-fill">Creates as many tracks as fit in the container and keeps the empty ones.</Term>
+<Term name="auto-fit">Creates as many tracks as fit in the container and collapses the empty ones to zero, so the filled tracks stretch.</Term>
+<Term name="subgrid">A nested grid whose rows or columns are taken from the parent grid.</Term>
+</Glossary>

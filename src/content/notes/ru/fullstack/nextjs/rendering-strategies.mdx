@@ -1,0 +1,867 @@
+---
+title: Стратегии рендеринга
+icon: 🧭
+order: 20
+status: draft
+description: Пять способов получить HTML страницы (SPA, SSR, SSG, ISR, стриминг), собранных вручную на Express и EJS, с запуском и реальными ответами сервера.
+legend:
+  - role: a
+    label: "Сервер и сборка"
+  - role: b
+    label: "Данные и кеш"
+  - role: c
+    label: "Шаблон и HTML"
+  - role: d
+    label: "Браузер и клиентский JS"
+  - role: f
+    label: "Вывод и конфиг"
+---
+
+Страница строит пять стратегий рендеринга без фреймворка: сервер на Node.js (Express), шаблоны на EJS и одни и те же данные, список постов. Каждый пример запущен, а блоки «Вывод» взяты из этих запусков. Версии: Node.js 26, Express 5.3, EJS 7.0.
+
+## Установка
+
+```bash
+mkdir rendering-demo && cd rendering-demo
+npm init -y
+npm install express ejs
+```
+
+В `package.json` добавляется поле `"type": "module"`, чтобы работали `import` и `export`.
+
+```json title="package.json" role="f"
+{
+  "name": "rendering-demo",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "ejs": "^7.0.2",
+    "express": "^5.3.0"
+  }
+}
+```
+
+## EJS
+
+Шаблонизатор (template engine) принимает шаблон и данные и возвращает строку HTML. Шаблон это обычный HTML с вставками: `<%= value %>` подставляет значение с экранированием, `<% ... %>` выполняет JavaScript, например цикл. Без шаблонизатора HTML склеивается из строк вручную, и любое значение с `<` ломает разметку или открывает XSS. EJS это самый простой из популярных шаблонизаторов, Handlebars и Pug работают по тому же принципу.
+
+Внутри шаблон превращается в JavaScript-функцию. Текст между тегами становится строкой, теги становятся кодом, а данные попадают в функцию как переменные. Ниже упрощённая версия в 13 строк.
+
+```js title="lib/mini-ejs.js" role="c"
+// Упрощённый EJS: шаблон превращается в JS-функцию, функция получает данные
+const escape = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+
+export function render(template, data) {
+  let code = 'let out = ""\n'
+  for (const part of template.split(/(<%[=-]?[\s\S]*?%>)/)) {
+    if (part.startsWith('<%=')) code += `out += escape(${part.slice(3, -2)})\n` // значение с экранированием
+    else if (part.startsWith('<%-')) code += `out += (${part.slice(3, -2)})\n` // значение как есть
+    else if (part.startsWith('<%')) code += part.slice(2, -2) + '\n' // обычный JS: if, for
+    else code += `out += ${JSON.stringify(part)}\n` // текст шаблона
+  }
+  return new Function('escape', 'data', `with (data) { ${code}; return out }`)(escape, data)
+}
+```
+
+```js title="lib/mini-ejs.demo.js" role="c"
+import { render } from './mini-ejs.js'
+
+const template = `<ul>
+<% for (const post of posts) { %>  <li><%= post.title %></li>
+<% } %></ul>`
+
+console.log(render(template, { posts: [{ title: 'HTTP' }, { title: 'A <b> & B' }] }))
+```
+
+```text title="Вывод" role="f"
+<ul>
+  <li>HTTP</li>
+  <li>A &lt;b&gt; &amp; B</li>
+</ul>
+```
+
+Настоящий EJS делает то же самое, плюс `include`, кеш скомпилированных шаблонов и обработку ошибок с номером строки. Дальше на странице работает именно он.
+
+## Данные и шаблоны
+
+Все примеры используют одни и те же модули. Данные лежат в памяти, а каждая функция «ходит в базу» с задержкой через `setTimeout`: пост и список ждут 200 мс, комментарии 800 мс. Задержки нужны, чтобы разница между стратегиями была видна в миллисекундах.
+
+```js title="lib/data.js" role="b"
+// Хранилище в памяти. Каждая функция «ходит в базу» с задержкой.
+const posts = [
+  { id: 1, title: 'Как работает HTTP', body: 'Запрос, ответ и заголовки.', likes: 3 },
+  { id: 2, title: 'Что такое кеш', body: 'Сохранить результат, чтобы не считать заново.', likes: 7 },
+  { id: 3, title: 'Зачем нужен индекс', body: 'Поиск по ключу вместо перебора всех строк.', likes: 1 },
+]
+
+const comments = [
+  { author: 'Аня', text: 'Отличный разбор' },
+  { author: 'Борис', text: 'Добавьте примеры' },
+]
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+export async function loadPosts() {
+  await delay(200)
+  return posts.map(({ id, title }) => ({ id, title }))
+}
+
+export async function loadPost(id) {
+  await delay(200)
+  return posts.find((p) => p.id === Number(id)) ?? null
+}
+
+export async function loadComments(postId) {
+  await delay(800) // медленный запрос: именно его будем стримить
+  return comments
+}
+
+export async function updatePost(id, patch) {
+  const post = posts.find((p) => p.id === Number(id))
+  if (post) Object.assign(post, patch)
+  return post
+}
+```
+
+`render.js` оборачивает EJS в три функции: общую `renderView`, а также `renderPostsPage` и `renderPostPage`. Каждая принимает данные и возвращает Promise со строкой HTML.
+
+```js title="lib/render.js" role="c"
+import ejs from 'ejs'
+
+const view = (name) => new URL(`../views/${name}.ejs`, import.meta.url).pathname
+
+// Время в формате ЧЧ:ММ:СС.мс. Эту же запись повторит клиентский скрипт
+export const now = () => new Date().toISOString().slice(11, 23)
+
+// Любой шаблон из папки views: имя + данные = строка HTML
+export const renderView = (name, locals = {}) => ejs.renderFile(view(name), { scripts: [], ...locals })
+
+export const renderPostsPage = (posts, locals) => renderView('posts', { posts, ...locals })
+
+export const renderPostPage = (post, locals) => renderView('post', { post, renderedAt: now(), ...locals })
+```
+
+Шаблоны складываются в папку `views`. `head.ejs` и `foot.ejs` общие, их подключает `include`. В `post.ejs` стоят время отрисовки и кнопка с счётчиком: время нужно, чтобы увидеть, когда страница построена, а кнопка нужна для примера с гидратацией.
+
+```html title="views/head.ejs" role="c"
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title><%= title %></title>
+</head>
+<body>
+<div id="root" data-root>
+```
+
+```html title="views/foot.ejs" role="c"
+</div>
+<% for (const src of scripts) { -%>
+<script type="module" src="<%= src %>"></script>
+<% } -%>
+</body>
+</html>
+```
+
+```html title="views/posts.ejs" role="c"
+<%- include('head', { title: 'Посты' }) -%>
+<h1>Посты</h1>
+<ul>
+<% for (const post of posts) { -%>
+  <li><a href="/posts/<%= post.id %>"><%= post.title %></a></li>
+<% } -%>
+</ul>
+<%- include('foot', { scripts }) -%>
+```
+
+```html title="views/post.ejs" role="c"
+<%- include('head', { title: post.title }) -%>
+<article>
+  <h1><%= post.title %></h1>
+  <p><%= post.body %></p>
+  <p>Отрисовано в <time data-rendered><%= renderedAt %></time></p>
+  <button data-like data-count="<%= post.likes %>">♥ <%= post.likes %></button>
+</article>
+<%- include('foot', { scripts }) -%>
+```
+
+## SPA и CSR
+
+Client-Side Rendering (CSR) строит HTML в браузере. Приложение, которое целиком работает так, называется Single Page Application (SPA). Сервер отдаёт один и тот же почти пустой HTML на любой URL, а список постов собирает JavaScript после того, как запросит данные у API.
+
+```js title="01-spa/server.js" role="a"
+import express from 'express'
+import { loadPosts } from '../lib/data.js'
+
+const app = express()
+
+// API: единственное, что делает сервер кроме раздачи файлов
+app.get('/api/posts', async (req, res) => {
+  res.json(await loadPosts())
+})
+
+// Статика: index.html и app.js
+app.use(express.static(new URL('./public', import.meta.url).pathname))
+
+// Любой другой URL получает тот же index.html: дальше роутинг делает браузер
+app.get('/{*splat}', (req, res) => {
+  res.sendFile(new URL('./public/index.html', import.meta.url).pathname)
+})
+
+app.listen(3001, () => console.log('SPA: http://localhost:3001'))
+```
+
+```html title="01-spa/public/index.html" role="c"
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Посты</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
+```
+
+```js title="01-spa/public/app.js" role="d"
+const root = document.getElementById('root')
+
+// Рендер: из данных строим DOM. Пока данных нет, показываем «Загрузка…»
+function render(posts) {
+  root.replaceChildren()
+  const h1 = document.createElement('h1')
+  h1.textContent = 'Посты'
+  const ul = document.createElement('ul')
+  for (const post of posts) {
+    const li = document.createElement('li')
+    li.textContent = post.title
+    ul.append(li)
+  }
+  root.append(h1, ul)
+}
+
+root.textContent = 'Загрузка…'
+const started = performance.now()
+
+// Данные просим только теперь, когда JS уже скачан и выполняется
+const posts = await fetch('/api/posts').then((r) => r.json())
+render(posts)
+
+console.log(`данные пришли и список нарисован через ${Math.round(performance.now() - started)} мс после старта скрипта`)
+```
+
+```text title="Вывод" role="f"
+$ curl localhost:3001/posts/1
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Посты</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
+
+$ curl localhost:3001/api/posts
+[{"id":1,"title":"Как работает HTTP"},{"id":2,"title":"Что такое кеш"},{"id":3,"title":"Зачем нужен индекс"}]
+[TTFB 0.204s]
+
+Консоль браузера (Playwright, страница /posts):
+log  данные пришли и список нарисован через 203 мс после старта скрипта
+DOM  Посты | Как работает HTTP | Что такое кеш | Зачем нужен индекс
+```
+
+<Flow
+  lanes={[
+    { id: 'd', label: 'Browser', where: 'Клиентский JS', role: 'd' },
+    { id: 'a', label: 'Server', where: 'Express', role: 'a' },
+    { id: 'b', label: 'Data', where: 'loadPosts()', role: 'b' },
+  ]}
+  scenarios={[
+    {
+      id: 'spa',
+      label: 'Открыть /posts',
+      steps: [
+        { lane: 'd', t: 'GET /posts', h: 'Браузер просит страницу', p: 'Сервер отвечает за 6 мс файлом <code>index.html</code> с пустым <code>&lt;div id="root"&gt;</code>.' },
+        { lane: 'd', t: 'GET /app.js', h: 'Браузер скачивает скрипт', p: 'Пока скрипт не выполнен, на экране ничего нет.' },
+        { lane: 'd', t: 'fetch', h: 'Скрипт просит данные', p: 'Запрос <code>/api/posts</code> уходит только теперь, после загрузки JS.' },
+        { lane: 'b', t: '200 мс', h: 'Сервер ждёт базу', p: '<code>loadPosts()</code> возвращает список.' },
+        { lane: 'd', t: 'render', h: 'Скрипт строит DOM', p: 'Список появляется на экране через 203 мс после старта скрипта.' },
+      ],
+    },
+  ]}
+/>
+
+Цена такая. Браузер видит список только после трёх последовательных шагов: HTML, JS, данные (этот порядок называют waterfall). Поисковик или превью ссылки в мессенджере читает только пустой `<div id="root">`. Зато серверу не нужно ничего рендерить, поэтому достаточно статического хостинга и API, а переходы между экранами идут без запросов HTML.
+
+## SSR
+
+Server-Side Rendering (SSR) строит HTML на сервере для каждого запроса. Обработчик маршрута загружает данные, передаёт их шаблону и отправляет готовую строку. Браузер получает разметку с контентом в первом же ответе.
+
+```js title="02-ssr/server.js" role="a"
+import express from 'express'
+import { loadPosts, loadPost } from '../lib/data.js'
+import { renderPostsPage, renderPostPage } from '../lib/render.js'
+
+const app = express()
+
+app.get('/posts', async (req, res) => {
+  const posts = await loadPosts() // 1. данные, на сервере, до ответа
+  const html = await renderPostsPage(posts) // 2. шаблон + данные = HTML
+  res.send(html) // 3. первый байт уходит только здесь
+})
+
+app.get('/posts/:id', async (req, res) => {
+  const post = await loadPost(req.params.id)
+  if (!post) return res.status(404).send('Пост не найден')
+  res.send(await renderPostPage(post))
+})
+
+app.listen(3002, () => console.log('SSR: http://localhost:3002/posts'))
+```
+
+```text title="Вывод" role="f"
+$ curl localhost:3002/posts
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Посты</title>
+</head>
+<body>
+<div id="root" data-root>
+<h1>Посты</h1>
+<ul>
+  <li><a href="/posts/1">Как работает HTTP</a></li>
+  <li><a href="/posts/2">Что такое кеш</a></li>
+  <li><a href="/posts/3">Зачем нужен индекс</a></li>
+</ul>
+</div>
+</body>
+</html>
+
+$ curl -o /dev/null -w "TTFB %{time_starttransfer}s" localhost:3002/posts
+TTFB 0.204s
+```
+
+<Flow
+  lanes={[
+    { id: 'd', label: 'Browser', where: 'Клиент', role: 'd' },
+    { id: 'a', label: 'Server', where: 'Обработчик запроса', role: 'a' },
+    { id: 'b', label: 'Data', where: 'loadPosts()', role: 'b' },
+    { id: 'c', label: 'Template', where: 'posts.ejs', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'ssr',
+      label: 'Открыть /posts',
+      steps: [
+        { lane: 'd', t: 'GET /posts', h: 'Браузер просит страницу', p: 'Сервер на этот момент не отправил ни байта.' },
+        { lane: 'b', t: '200 мс', h: 'Сервер загружает данные', p: '<code>await loadPosts()</code> до начала рендера.' },
+        { lane: 'c', t: 'render', h: 'EJS собирает HTML', p: 'Шаблон и список превращаются в одну строку.' },
+        { lane: 'a', t: 'res.send', h: 'Сервер отвечает', p: 'Первый байт уходит только сейчас, TTFB 204 мс.' },
+        { lane: 'd', t: 'paint', h: 'Браузер рисует список', p: 'Контент виден сразу. JS на этой странице нет.' },
+      ],
+    },
+  ]}
+/>
+
+Цена такая. TTFB (Time To First Byte) равен времени самого медленного запроса за данными: здесь 204 мс против 6 мс у SPA. Это работа сервера на каждый запрос, поэтому нагрузка растёт вместе с трафиком. Данные зато свежие, и ответ можно строить из cookies и заголовков. У страницы нет JS, значит кнопки на ней не работают, и этот вопрос решает гидратация.
+
+## Гидратация
+
+Гидратация (hydration) оживляет HTML, который пришёл с сервера. Разметка кнопки уже на странице, но обработчика клика у неё нет. Браузерный скрипт находит готовые элементы, вешает на них обработчики и не строит DOM заново. React делает это функцией `hydrateRoot`, здесь тот же механизм на чистом JS.
+
+Сервер отдаёт тот же SSR-HTML с одним добавлением: тегом `<script src="/hydrate.js">`. Для наглядности скрипт отдаётся с задержкой в секунду, как большой бандл.
+
+```js title="03-hydration/server.js" role="a"
+import express from 'express'
+import { loadPost } from '../lib/data.js'
+import { renderPostPage } from '../lib/render.js'
+
+const app = express()
+
+// Тот же SSR, но в HTML добавлен тег <script>: браузер скачает hydrate.js
+app.get('/posts/:id', async (req, res) => {
+  const post = await loadPost(req.params.id)
+  res.send(await renderPostPage(post, { scripts: ['/hydrate.js'] }))
+})
+
+// Скрипт отдаётся с задержкой 1 секунда: имитация большого JS-бандла
+app.get('/hydrate.js', (req, res) => {
+  setTimeout(() => {
+    res.type('js').sendFile(new URL('./public/hydrate.js', import.meta.url).pathname)
+  }, 1000)
+})
+
+app.listen(3003, () => console.log('Hydration: http://localhost:3003/posts/1'))
+```
+
+```js title="03-hydration/public/hydrate.js" role="d"
+// Браузерный скрипт. HTML на странице уже есть, DOM заново не строится
+const button = document.querySelector('[data-like]')
+const time = document.querySelector('time[data-rendered]')
+
+// 1. Проверка: клиент считает то же, что сервер, и сравнивает с готовой разметкой
+const serverText = time.textContent
+const clientText = new Date().toISOString().slice(11, 23) // та же запись, что в lib/render.js
+if (serverText !== clientText) {
+  console.warn(`Hydration mismatch: на сервере «${serverText}», в браузере «${clientText}»`)
+  time.textContent = clientText // React перерисовал бы эту часть заново
+}
+
+// 2. Оживление: обработчик вешается на существующую кнопку
+let count = Number(button.dataset.count)
+button.addEventListener('click', () => {
+  count += 1
+  button.textContent = `♥ ${count}`
+})
+
+console.log(`кнопка ожила, счётчик = ${count}`)
+```
+
+Скрипт делает две вещи. Сначала он считает время так же, как сервер, и сравнивает с тем, что уже стоит в `<time>`. Затем вешает обработчик на существующую кнопку. Сравнение показывает hydration mismatch: клиент выполнил тот же код в другую миллисекунду, получил другой текст, и готовая разметка перестала совпадать с ожидаемой. React в такой ситуации пишет предупреждение и перерисовывает несовпавшую часть заново. Типичные причины: `Date.now()`, `Math.random()`, ветка по `typeof window`.
+
+```text title="Вывод" role="f"
+Консоль браузера (Playwright, страница /posts/1):
+warn  Hydration mismatch: на сервере «15:20:56.571», в браузере «15:20:57.588»
+log   кнопка ожила, счётчик = 3
+
+Клик по кнопке через 276 мс после ответа (hydrate.js ещё грузится):
+кнопка осталась «♥ 3»
+Клик через 1793 мс (скрипт загружен):
+кнопка стала «♥ 4»
+```
+
+<Flow
+  lanes={[
+    { id: 'd', label: 'Browser', where: 'Клиент', role: 'd' },
+    { id: 'a', label: 'Server', where: 'Express', role: 'a' },
+    { id: 'c', label: 'HTML', where: 'SSR-разметка', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'hydration',
+      label: 'Открыть /posts/1',
+      steps: [
+        { lane: 'a', t: 'SSR', h: 'Сервер отдаёт готовый HTML', p: 'В нём есть статья, время и кнопка «♥ 3», но нет обработчиков.' },
+        { lane: 'd', t: 'paint', h: 'Браузер рисует страницу', p: 'Кнопка видна. Клик по ней ничего не делает: скрипт ещё качается.' },
+        { lane: 'd', t: 'GET /hydrate.js', h: 'Скрипт загружен', p: 'Окно «видно, но не работает» закончилось, в нашем примере оно длится секунду.' },
+        { lane: 'c', t: 'compare', h: 'Скрипт сверяет разметку', p: 'Время на клиенте и на сервере разное, в консоли предупреждение.' },
+        { lane: 'd', t: 'addEventListener', h: 'Скрипт вешает обработчик', p: 'Следующий клик увеличивает счётчик.' },
+      ],
+    },
+  ]}
+/>
+
+Цена такая. Пока JS не загружен и не выполнен, страница выглядит готовой, но клики теряются. Чем больше JS, тем длиннее это окно. Код всех компонентов страницы едет в браузер и выполняется там ещё раз.
+
+## SSG
+
+Static Site Generation (SSG) выполняет тот же рендер один раз при сборке. Скрипт сборки загружает данные, прогоняет каждый пост через шаблон и пишет файлы. На запрос сервер только отдаёт файл с диска, поэтому такие файлы кладут на CDN.
+
+```js title="04-ssg/build.js" role="a"
+import { mkdir, writeFile, rm } from 'node:fs/promises'
+import { loadPosts, loadPost } from '../lib/data.js'
+import { renderPostsPage, renderPostPage } from '../lib/render.js'
+
+const out = new URL('./dist/', import.meta.url).pathname
+const started = Date.now()
+
+await rm(out, { recursive: true, force: true })
+await mkdir(`${out}posts`, { recursive: true })
+
+// Список: один рендер
+const list = await loadPosts()
+await writeFile(`${out}posts/index.html`, await renderPostsPage(list))
+
+// Каждый пост: свой рендер и свой файл
+for (const { id } of list) {
+  const post = await loadPost(id)
+  await writeFile(`${out}posts/${id}.html`, await renderPostPage(post))
+  console.log(`записан posts/${id}.html`)
+}
+
+console.log(`сборка заняла ${Date.now() - started} мс, страниц: ${list.length + 1}`)
+```
+
+```js title="04-ssg/serve.js" role="a"
+import express from 'express'
+
+const app = express()
+
+// Весь «сервер»: отдать файл с диска. Ни шаблона, ни данных, ни базы
+app.use('/posts', express.static(new URL('./dist/posts', import.meta.url).pathname, { extensions: ['html'] }))
+
+app.listen(3004, () => console.log('SSG: http://localhost:3004/posts/1'))
+```
+
+```text title="Вывод" role="f"
+$ node 04-ssg/build.js
+записан posts/1.html
+записан posts/2.html
+записан posts/3.html
+сборка заняла 823 мс, страниц: 4
+
+$ ls 04-ssg/dist/posts
+1.html
+2.html
+3.html
+index.html
+
+$ curl -w "[TTFB %{time_starttransfer}s]" localhost:3004/posts/1
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>Как работает HTTP</title>
+</head>
+<body>
+<div id="root" data-root>
+<article>
+  <h1>Как работает HTTP</h1>
+  <p>Запрос, ответ и заголовки.</p>
+  <p>Отрисовано в <time data-rendered>15:20:34.318</time></p>
+  <button data-like data-count="3">♥ 3</button>
+</article>
+</div>
+</body>
+</html>
+[TTFB 0.006568s]
+```
+
+<Flow
+  lanes={[
+    { id: 'a', label: 'Build', where: 'build.js', role: 'a' },
+    { id: 'b', label: 'Data', where: 'loadPost()', role: 'b' },
+    { id: 'c', label: 'HTML', where: 'dist/posts', role: 'c' },
+    { id: 'd', label: 'Browser', where: 'Клиент', role: 'd' },
+  ]}
+  scenarios={[
+    {
+      id: 'ssg',
+      label: 'Сборка и запрос',
+      steps: [
+        { lane: 'b', t: 'build', h: 'Скрипт сборки загружает посты', p: 'Это происходит один раз, за 823 мс на четыре страницы.' },
+        { lane: 'c', t: 'writeFile', h: 'Каждая страница пишется в файл', p: 'Время отрисовки <code>15:20:34.318</code> навсегда остаётся в файле.' },
+        { lane: 'd', t: 'GET /posts/1', h: 'Браузер просит страницу', p: 'Сервер читает файл, базу и шаблон он не трогает.' },
+        { lane: 'd', t: 'paint', h: 'Браузер получает готовый HTML', p: 'TTFB 7 мс.' },
+      ],
+    },
+  ]}
+/>
+
+Цена такая. Данные заморожены на момент сборки, поэтому новый пост появится только после пересборки. Время сборки растёт с числом страниц: сто тысяч товаров это сто тысяч рендеров. Файл одинаков для всех, значит в нём нет данных из cookies или заголовков запроса.
+
+## ISR
+
+Incremental Static Regeneration (ISR) убирает главный недостаток SSG, устаревание. Страница отдаётся из кеша, а пересчитывается в фоне. Схема называется stale-while-revalidate: отдать то, что есть, даже если оно устарело, и параллельно обновить. Параметр `revalidate` задаёт, через сколько секунд страница считается устаревшей.
+
+```js title="05-isr/server.js" role="a"
+import express from 'express'
+import { loadPost, updatePost } from '../lib/data.js'
+import { renderPostPage } from '../lib/render.js'
+
+const REVALIDATE_MS = 3000 // через сколько секунд страница считается устаревшей
+const cache = new Map() // id → { html, at }
+const inFlight = new Map() // id → Promise: уже идущий пересчёт
+
+// Рендер и запись в кеш. Параллельные вызовы для одного id делят один пересчёт
+function regenerate(id) {
+  if (!inFlight.has(id)) {
+    const job = (async () => {
+      const post = await loadPost(id)
+      if (!post) return null
+      const html = await renderPostPage(post)
+      cache.set(id, { html, at: Date.now() })
+      return html
+    })().finally(() => inFlight.delete(id))
+    inFlight.set(id, job)
+  }
+  return inFlight.get(id)
+}
+
+const app = express()
+
+app.get('/posts/:id', async (req, res) => {
+  const { id } = req.params
+  const entry = cache.get(id)
+
+  if (!entry) {
+    // MISS: страницы ещё нет, первый посетитель ждёт рендер
+    const html = await regenerate(id)
+    if (!html) return res.status(404).send('Пост не найден')
+    return res.set('X-Cache', 'MISS').send(html)
+  }
+
+  const stale = Date.now() - entry.at > REVALIDATE_MS
+  res.set('X-Cache', stale ? 'STALE' : 'HIT').send(entry.html) // ответ уходит сразу из кеша
+  if (stale) regenerate(id) // без await: пересчёт идёт в фоне, после ответа
+})
+
+// Правка данных (имитация админки). Кеш сам о ней не узнает
+app.post('/admin/posts/:id', express.json(), async (req, res) => {
+  res.json(await updatePost(req.params.id, req.body))
+})
+
+// Пересчёт по событию: помечаем страницу устаревшей, следующий запрос запустит пересчёт
+app.post('/revalidate/:id', (req, res) => {
+  const entry = cache.get(req.params.id)
+  if (entry) entry.at = 0
+  res.json({ revalidated: Boolean(entry) })
+})
+
+app.listen(3005, () => console.log('ISR: http://localhost:3005/posts/1'))
+```
+
+У запроса три исхода, и сервер сообщает их в заголовке `X-Cache`.
+
+- `MISS`: страницы в кеше нет, посетитель ждёт рендер.
+- `HIT`: страница свежая, ответ идёт из кеша без рендера.
+- `STALE`: страница устарела, посетитель получает её сразу, а пересчёт запускается в фоне.
+
+Проверка идёт пятью запросами с правкой данных и паузой в 4 секунды.
+
+```text title="Вывод" role="f"
+$ curl /posts/1   # запрос 1: кеш пуст
+X-Cache: MISS
+TTFB 0.209315s
+  <h1>Как работает HTTP</h1>
+  <p>Отрисовано в <time data-rendered>15:20:34.967</time></p>
+
+$ curl /posts/1   # запрос 2: сразу после первого
+X-Cache: HIT
+TTFB 0.000872s
+  <h1>Как работает HTTP</h1>
+  <p>Отрисовано в <time data-rendered>15:20:34.967</time></p>
+
+$ curl -X POST /admin/posts/1 -d {"title":"HTTP: обновлено"}
+{"id":1,"title":"HTTP: обновлено","body":"Запрос, ответ и заголовки.","likes":3}
+$ curl /posts/1   # запрос 3: сразу после правки
+X-Cache: HIT
+TTFB 0.000864s
+  <h1>Как работает HTTP</h1>
+  <p>Отрисовано в <time data-rendered>15:20:34.967</time></p>
+
+... пауза 4 секунды (больше revalidate = 3 с) ...
+$ curl /posts/1   # запрос 4: страница устарела
+X-Cache: STALE
+TTFB 0.000727s
+  <h1>Как работает HTTP</h1>
+  <p>Отрисовано в <time data-rendered>15:20:34.967</time></p>
+
+$ curl /posts/1   # запрос 5: через полсекунды, фоновый пересчёт закончился
+X-Cache: HIT
+TTFB 0.000713s
+  <h1>HTTP: обновлено</h1>
+  <p>Отрисовано в <time data-rendered>15:20:39.333</time></p>
+```
+
+Запрос 3 пришёл после правки данных, но показал старый заголовок: кеш о правке не знает. Запрос 4 тоже получил старую страницу, и именно он запустил пересчёт. Запрос 5 получил новую. Эндпоинт `/revalidate/:id` ускоряет это: он помечает страницу устаревшей, и следующий же запрос запускает пересчёт.
+
+<Flow
+  lanes={[
+    { id: 'd', label: 'Browser', where: 'Клиент', role: 'd' },
+    { id: 'a', label: 'Server', where: 'Обработчик', role: 'a' },
+    { id: 'b', label: 'Cache', where: 'Map в памяти', role: 'b' },
+    { id: 'c', label: 'Template', where: 'regenerate()', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'isr',
+      label: 'Устаревшая страница',
+      steps: [
+        { lane: 'd', t: 'GET /posts/1', h: 'Приходит запрос', p: 'Страница в кеше уже старше 3 секунд.' },
+        { lane: 'b', t: 'STALE', h: 'Сервер находит старую версию', p: 'Он отвечает ей сразу, TTFB меньше 1 мс.' },
+        { lane: 'c', t: 'regenerate', h: 'Пересчёт стартует после ответа', p: 'Данные загружаются заново, EJS собирает новый HTML.' },
+        { lane: 'b', t: 'cache.set', h: 'Новая версия попадает в кеш', p: 'Её получит следующий посетитель.' },
+      ],
+    },
+  ]}
+/>
+
+Цена такая. Нужен работающий сервер, в отличие от чистого SSG. Первый посетитель после устаревания видит старую версию. Кеш общий для всех, поэтому персонализации нет.
+
+## Стриминг SSR
+
+Обычный SSR отправляет ответ, когда готово всё. Если на странице один медленный блок, как комментарии за 800 мс, вся страница ждёт его. Стриминг отправляет готовую часть сразу и дописывает остальное в тот же ответ через `res.write`. HTTP-ответ при этом идёт без `Content-Length`, частями (`Transfer-Encoding: chunked`), и браузер рисует HTML по мере прихода байтов.
+
+Шаблон комментариев приходит позже оболочки. Он кладёт данные в тег `<template>` и коротким скриптом заменяет текст «Загрузка комментариев…». Скрипт работает без остального JS страницы.
+
+```html title="views/stream-shell.ejs" role="c"
+<%- include('head', { title: post.title }) -%>
+<article>
+  <h1><%= post.title %></h1>
+  <p><%= post.body %></p>
+  <section id="comments"><p>Загрузка комментариев…</p></section>
+</article>
+```
+
+```html title="views/stream-comments.ejs" role="c"
+<template id="comments-data"><ul>
+<% for (const c of comments) { -%>
+  <li><b><%= c.author %></b>: <%= c.text %></li>
+<% } -%>
+</ul></template>
+<script>document.getElementById('comments').replaceChildren(document.getElementById('comments-data').content)</script>
+```
+
+```js title="06-streaming/server.js" role="a"
+import express from 'express'
+import { loadPost, loadComments } from '../lib/data.js'
+import { renderView } from '../lib/render.js'
+
+const app = express()
+
+// Без стриминга: ответ уходит одним куском, когда готово всё
+app.get('/posts/:id/blocking', async (req, res) => {
+  const post = await loadPost(req.params.id)
+  const comments = await loadComments(post.id) // 800 мс: вся страница ждёт
+  res.send(
+    (await renderView('stream-shell', { post })) +
+      (await renderView('stream-comments', { comments })) +
+      (await renderView('foot')),
+  )
+})
+
+// Стриминг: каждый готовый кусок уходит сразу, ответ остаётся открытым
+app.get('/posts/:id/stream', async (req, res) => {
+  res.type('html')
+  const post = await loadPost(req.params.id)
+
+  // Кусок 1: оболочка. Медленные комментарии заменены текстом «Загрузка…»
+  res.write(await renderView('stream-shell', { post }))
+
+  // Кусок 2: когда комментарии готовы, дописываем их и скрипт подмены
+  const comments = await loadComments(post.id)
+  res.write(await renderView('stream-comments', { comments }))
+
+  // Закрываем документ и ответ
+  res.end(await renderView('foot'))
+})
+
+app.listen(3006, () => console.log('Streaming: http://localhost:3006/posts/1/stream'))
+```
+
+```text title="Вывод" role="f"
+$ curl -N localhost:3006/posts/1/stream | (время от старта и строка)
+  165 мс  <!doctype html>
+  165 мс  <html lang="ru">
+  165 мс  <head>
+  165 мс    <meta charset="utf-8">
+  165 мс    <title>Как работает HTTP</title>
+  165 мс  </head>
+  165 мс  <body>
+  165 мс  <div id="root" data-root>
+  165 мс  <article>
+  165 мс    <h1>Как работает HTTP</h1>
+  165 мс    <p>Запрос, ответ и заголовки.</p>
+  165 мс    <section id="comments"><p>Загрузка комментариев…</p></section>
+  165 мс  </article>
+  967 мс  <template id="comments-data"><ul>
+  967 мс    <li><b>Аня</b>: Отличный разбор</li>
+  967 мс    <li><b>Борис</b>: Добавьте примеры</li>
+  967 мс  </ul></template>
+  967 мс  <script>document.getElementById('comments').replaceChildren(document.getElementById('comments-data').content)</script>
+  967 мс  </div>
+  967 мс  </body>
+  967 мс  </html>
+
+заголовок ответа  Transfer-Encoding: chunked
+
+$ curl -w ... /stream  и  /blocking
+stream:   TTFB 0.203712s, всё 1.004204s
+blocking: TTFB 1.006630s, всё 1.006918s
+```
+
+<Flow
+  lanes={[
+    { id: 'd', label: 'Browser', where: 'Клиент', role: 'd' },
+    { id: 'a', label: 'Server', where: 'res.write', role: 'a' },
+    { id: 'b', label: 'Data', where: 'loadComments()', role: 'b' },
+  ]}
+  scenarios={[
+    {
+      id: 'stream',
+      label: 'Открыть /stream',
+      steps: [
+        { lane: 'a', t: '200 мс', h: 'Сервер загружает пост', p: 'Только это нужно для оболочки страницы.' },
+        { lane: 'd', t: 'chunk 1', h: 'Оболочка уходит первым куском', p: 'Заголовок и текст видны сразу, вместо комментариев «Загрузка…».' },
+        { lane: 'b', t: '800 мс', h: 'Сервер ждёт комментарии', p: 'Ответ остаётся открытым.' },
+        { lane: 'd', t: 'chunk 2', h: 'Комментарии дописываются', p: 'Скрипт заменяет «Загрузка…» списком. Ответ закрыт.' },
+      ],
+    },
+  ]}
+/>
+
+Цена такая. Первый байт ждёт только данных оболочки: 204 мс против 1007 мс без стриминга. Общее время почти то же, около секунды. Статус и заголовки уходят с первым куском, поэтому после него нельзя отправить редирект или 404. Остаётся и JS: в браузер по-прежнему едет весь код страницы.
+
+## Сравнение подходов
+
+| | SPA | SSR | SSG | ISR | Стриминг SSR |
+| --- | --- | --- | --- | --- | --- |
+| Где и когда строится HTML | В браузере, после загрузки JS | На сервере, на каждый запрос | При сборке | При сборке и в фоне после устаревания | На сервере, по частям |
+| Что приходит первым | Пустой `div` | HTML с контентом | HTML с контентом | HTML с контентом | Оболочка страницы |
+| TTFB в примерах | 6 мс, но контент ещё через 203 мс | 204 мс | 7 мс | 1 мс (HIT), 209 мс (MISS) | 204 мс |
+| Нужен сервер | Нет, нужен API | Да, на каждый запрос | Нет, достаточно CDN | Да, для пересчёта | Да, на каждый запрос |
+| Свежесть данных | Всегда свежие | Всегда свежие | На момент сборки | Не старше `revalidate` плюс один запрос | Всегда свежие |
+| Персонализация | Да | Да | Нет | Нет | Да |
+| Подходит для | Кабинеты за логином, админки | Персональные страницы | Документация, блоги, лендинги | Каталоги и статьи, которые иногда меняются | Страницы с одним медленным блоком |
+
+## Что дальше
+
+Server Components, граница server и client, Partial Prerendering и то, какую из стратегий выбирает Next.js для каждой страницы, разобраны отдельно. RSC Payload и путь компонентов до браузера: <PageLink to="fullstack/nextjs/rsc-payload" />. Режимы рендеринга, кеши и PPR в Next.js: <PageLink to="fullstack/nextjs/rendering-basics" />.
+
+## Итог
+
+<Summary title="Что и где происходит">
+<span data-role="d">В SPA браузер строит страницу сам, после загрузки JS и данных.</span> <span data-role="a">В SSR сервер строит HTML на каждый запрос,</span> <span data-role="d">а гидратация подключает к нему обработчики.</span> <span data-role="a">SSG строит HTML один раз при сборке,</span> <span data-role="b">ISR держит его в кеше и пересчитывает в фоне,</span> <span data-role="c">стриминг дописывает медленные части в тот же ответ.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="SSR убирает JavaScript из браузера.">
+
+Он убирает только пустой экран. Код компонентов всё равно едет в браузер и выполняется при гидратации.
+
+</Toggle>
+<Toggle title="Гидратация перерисовывает страницу.">
+
+Она использует готовый DOM и только вешает обработчики. Перерисовка нужна лишь для частей, где разметка не совпала (hydration mismatch).
+
+</Toggle>
+<Toggle title="При ISR пользователь ждёт пересчёта страницы.">
+
+Первый посетитель после устаревания получает старую версию сразу (`STALE`). Пересчёт идёт в фоне, и следующий посетитель получает новую.
+
+</Toggle>
+<Toggle title="Стриминг ускоряет загрузку данных.">
+
+Данные грузятся за то же время: 1004 мс против 1007 мс. Ускоряется только первый байт, потому что готовая часть уходит раньше.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="CSR">Client-Side Rendering: HTML is built in the browser by JavaScript after it loads.</Term>
+<Term name="SPA">Single Page Application: one HTML shell for every URL, routing and rendering happen in the browser.</Term>
+<Term name="SSR">Server-Side Rendering: the server builds the HTML for each request.</Term>
+<Term name="SSG">Static Site Generation: HTML is built once at build time and served as files.</Term>
+<Term name="ISR">Incremental Static Regeneration: pages are served from a cache and rebuilt in the background after a revalidate interval.</Term>
+<Term name="stale-while-revalidate">Serve the cached copy even if it is out of date, and refresh it in parallel.</Term>
+<Term name="TTFB">Time To First Byte: the time between sending a request and receiving the first byte of the response.</Term>
+<Term name="waterfall">A chain of requests where each one starts only after the previous one finishes.</Term>
+<Term name="hydration">Attaching event handlers and state to HTML that the server already rendered, without rebuilding the DOM.</Term>
+<Term name="hydration mismatch">A difference between the server HTML and what the client would render, which forces a re-render of that part.</Term>
+<Term name="streaming">Sending an HTTP response in chunks as parts of the page become ready.</Term>
+<Term name="chunked transfer encoding">An HTTP/1.1 mode where the body is sent in chunks without a known Content-Length.</Term>
+<Term name="template engine">A library that combines a template and data into a string of HTML.</Term>
+</Glossary>

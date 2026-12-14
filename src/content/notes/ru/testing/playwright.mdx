@@ -1,0 +1,894 @@
+---
+title: Playwright
+icon: 🎭
+order: 30
+status: draft
+description: "Как работают E2E-тесты на Playwright и как AI-агент проверяет страницу в браузере через Playwright MCP: установка, поиск элементов, snapshot и сравнение двух способов."
+legend:
+  - role: a
+    label: "Установка, конфиг и подключение"
+  - role: b
+    label: "Тест и Playwright"
+  - role: c
+    label: "Агент"
+  - role: d
+    label: "Ответы: вывод запуска, tool result, Playwright MCP"
+  - role: e
+    label: "HTML и accessibility tree"
+  - role: f
+    label: "Общее: структура и справка"
+---
+
+## E2E-тестирование на Playwright
+
+### Что такое E2E-тест и из чего он состоит
+
+E2E (end-to-end) тест проверяет приложение целиком, так же, как это делает пользователь: открывает настоящую страницу в настоящем браузере, кликает, печатает и смотрит на результат. Бэкенд, роутинг и сеть при этом настоящие (или частично подменены).
+
+Playwright — это библиотека и тест-раннер от Microsoft, которые умеют управлять браузером из кода. В одном E2E-прогоне участвуют пять сущностей:
+
+<Figure caption="Участники одного E2E-прогона: тест-файл, test runner, Playwright, браузер и приложение">
+<svg viewBox="0 0 440 392" width="440" height="392" role="img" aria-label="Тест-файл, Test runner, Playwright, Браузер, Приложение">
+  <defs>
+    <marker id="arrow-s1a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
+  </defs>
+  <rect x="10" y="8" width="420" height="51" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5" />
+  <text x="24" y="29" font-size="14" font-weight="600" fill="currentColor">Test file</text>
+  <text x="24" y="48" font-size="12" fill="currentColor" fill-opacity="0.75">*.spec.ts: actions и assertions, написанные человеком</text>
+  <rect x="10" y="85" width="420" height="68" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5" />
+  <text x="24" y="106" font-size="14" font-weight="600" fill="currentColor">Test runner</text>
+  <text x="24" y="125" font-size="12" fill="currentColor" fill-opacity="0.75">@playwright/test: находит тесты, запускает, собирает</text>
+  <text x="24" y="142" font-size="12" fill="currentColor" fill-opacity="0.75">отчёт</text>
+  <rect x="10" y="179" width="420" height="51" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2.5" />
+  <text x="24" y="200" font-size="14" font-weight="600" fill="currentColor">Playwright</text>
+  <text x="24" y="219" font-size="12" fill="currentColor" fill-opacity="0.75">библиотека: превращает click() в команды браузеру</text>
+  <rect x="10" y="256" width="420" height="51" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="277" font-size="14" font-weight="600" fill="currentColor">Браузер</text>
+  <text x="24" y="296" font-size="12" fill="currentColor" fill-opacity="0.75">Chromium, Firefox или WebKit, сборки от Playwright</text>
+  <rect x="10" y="333" width="420" height="51" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="354" font-size="14" font-weight="600" fill="currentColor">Приложение</text>
+  <text x="24" y="373" font-size="12" fill="currentColor" fill-opacity="0.75">сайт на dev-сервере или стенде</text>
+  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
+    <line x1="220" y1="60" x2="220" y2="84" marker-end="url(#arrow-s1a)" />
+    <line x1="220" y1="154" x2="220" y2="178" marker-end="url(#arrow-s1a)" />
+    <line x1="220" y1="231" x2="220" y2="255" marker-end="url(#arrow-s1a)" />
+    <line x1="220" y1="308" x2="220" y2="332" marker-end="url(#arrow-s1a)" />
+  </g>
+</svg>
+</Figure>
+
+- **Кто пишет сценарий:** человек, заранее, в файле.
+- **Кто запускает браузер:** test runner через Playwright. Руками ничего открывать не нужно.
+- **Кто кликает:** Playwright, по командам из test file.
+- **Кто решает, прошёл ли тест:** assertions (`expect(...)`) в файле.
+- **Где приложение:** отдельно. Его поднимают отдельно (dev-сервер) или поручают раннеру через настройку `webServer`.
+
+#### Роль самого Playwright: мост между кодом и браузером
+
+Test runner только организует прогон: какие тесты, в каком порядке, параллельно ли, какой отчёт. Сам он браузером не управляет. Управляет **библиотека Playwright** — адаптер между удобным API в коде теста и низкоуровневым протоколом, на котором говорит браузер.
+
+Браузеры умеют принимать команды извне по служебному протоколу отладки. Для Chromium это Chrome DevTools Protocol (CDP), для Firefox и WebKit Playwright поставляет собственные доработанные сборки со своим протоколом. Эти команды очень примитивные: «нажми мышь в точке x, y», «выполни этот JS», «дай дерево DOM». Playwright превращает одну строку кода теста в цепочку таких команд и добавляет логику, которой в протоколе нет.
+
+<Figure caption="Путь команды из кода теста к браузеру: код, Playwright, протокол браузера, браузер">
+<svg viewBox="0 0 440 315" width="440" height="315" role="img" aria-label="Код теста, API Playwright, протокол браузера, браузер">
+  <defs>
+    <marker id="arrow-s1b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
+  </defs>
+  <rect x="10" y="8" width="420" height="51" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5" />
+  <text x="24" y="29" font-size="14" font-weight="600" fill="currentColor">Код теста</text>
+  <text x="24" y="48" font-size="12" fill="currentColor" fill-opacity="0.75">getByRole('button', &#123; name: 'Add' &#125;).click()</text>
+  <rect x="10" y="85" width="420" height="68" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2.5" />
+  <text x="24" y="106" font-size="14" font-weight="600" fill="currentColor">Playwright</text>
+  <text x="24" y="125" font-size="12" fill="currentColor" fill-opacity="0.75">находит элемент, ждёт, считает координаты, выбирает</text>
+  <text x="24" y="142" font-size="12" fill="currentColor" fill-opacity="0.75">протокол нужного браузера</text>
+  <rect x="10" y="179" width="420" height="51" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="200" font-size="14" font-weight="600" fill="currentColor">Протокол</text>
+  <text x="24" y="219" font-size="12" fill="currentColor" fill-opacity="0.75">CDP или протокол сборки Firefox / WebKit</text>
+  <rect x="10" y="256" width="420" height="51" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="277" font-size="14" font-weight="600" fill="currentColor">Браузер</text>
+  <text x="24" y="296" font-size="12" fill="currentColor" fill-opacity="0.75">выполняет примитивные команды</text>
+  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
+    <line x1="220" y1="60" x2="220" y2="84" marker-end="url(#arrow-s1b)" />
+    <line x1="220" y1="154" x2="220" y2="178" marker-end="url(#arrow-s1b)" />
+    <line x1="220" y1="231" x2="220" y2="255" marker-end="url(#arrow-s1b)" />
+  </g>
+</svg>
+</Figure>
+
+Во что превращается одна строка `page.getByRole('button', { name: 'Add' }).click()`:
+
+<Flow
+  lanes={[
+  {
+    "id": "pw",
+    "label": "Playwright",
+    "where": "библиотека",
+    "role": "b"
+  },
+  {
+    "id": "br",
+    "label": "Браузер",
+    "where": "страница и протокол",
+    "role": "f"
+  }
+]}
+  scenarios={[
+  {
+    "id": "click",
+    "label": "Один click()",
+    "steps": [
+      {
+        "lane": "pw",
+        "t": "поиск",
+        "h": "Найти элемент",
+        "p": "Playwright внедряет в страницу свой скрипт, который вычисляет роли и имена (accessibility tree, см. раздел «Как Playwright находит элементы») и находит кнопку «Add». Если элементов несколько, действие падает с ошибкой «strict mode violation»: Playwright не кликает наугад."
+      },
+      {
+        "lane": "br",
+        "t": "ожидание",
+        "h": "Дождаться пригодности",
+        "p": "Проверить, что элемент виден, включён, не двигается (анимация закончилась) и не перекрыт другим элементом. Если нет — повторять до таймаута."
+      },
+      {
+        "lane": "pw",
+        "t": "скролл",
+        "h": "Подготовить клик",
+        "p": "Проскроллить элемент в область видимости и вычислить координаты его центра."
+      },
+      {
+        "lane": "br",
+        "t": "протокол",
+        "h": "Отправить команды протокола",
+        "p": "Например, в CDP это пара событий мыши:  <code>Input.dispatchMouseEvent { type: &quot;mousePressed&quot;, x: 412, y: 96, button: &quot;left&quot;, clickCount: 1 }</code><br><code>Input.dispatchMouseEvent { type: &quot;mouseReleased&quot;, x: 412, y: 96, button: &quot;left&quot;, clickCount: 1 }</code>"
+      }
+    ]
+  }
+]}
+/>
+
+Без Playwright всё это пришлось бы писать вручную, причём отдельно под каждый браузер. Вот что берёт на себя библиотека:
+
+| Задача | Что делает Playwright |
+| --- | --- |
+| Запуск браузеров | Скачивает свои сборки (`npx playwright install`), запускает и закрывает их |
+| Единый API | Один и тот же код работает в Chromium, Firefox и WebKit; разница протоколов спрятана внутри |
+| Поиск элементов | Locators по роли, имени, тексту, test id, CSS; вычисление accessibility tree |
+| Ожидания | Auto-wait перед каждым действием, повторы при поиске |
+| Изоляция | Browser context: отдельные cookies и storage без перезапуска браузера |
+| Сеть | Перехват и подмена запросов, чтение ответов |
+| Отладка | Скриншоты, видео, trace (запись всех шагов, DOM и сети) |
+
+Отсюда главное для дальнейшего: **test runner и Playwright MCP — это два разных клиента одной и той же библиотеки.** Runner отдаёт ей команды из test file, MCP — tool calls агента. Поиск элементов, ожидания и клики в обоих случаях делает Playwright, одинаково.
+
+### Установка
+
+Нужен Node.js 20 или новее.
+
+```bash role="a"
+# вариант 1: мастер — создаст playwright.config.ts, пример теста и скачает браузеры
+npm init playwright@latest
+
+# вариант 2: вручную
+npm i -D @playwright/test
+npx playwright install chromium      # скачать браузер (без аргумента — все три)
+```
+
+### Как пишется тест
+
+Минимальный проект — это конфиг и папка с тестами.
+
+```text role="a" cap="Структура проекта"
+my-app/
+├─ playwright.config.ts     ← где и как запускать
+└─ e2e/
+   └─ todos.spec.ts     ← сами тесты
+```
+
+#### Конфиг
+
+```ts title="playwright.config.ts" role="a"
+import { defineConfig } from '@playwright/test';
+
+export default defineConfig({
+  testDir: './e2e',                    // где искать *.spec.ts
+  timeout: 30_000,                     // лимит на один тест
+  use: {
+    baseURL: 'http://localhost:3000',  // page.goto('/todos') → localhost:3000/todos
+    testIdAttribute: 'data-qa',        // какой атрибут читает getByTestId (по умолчанию data-testid)
+    headless: true,                    // браузер без окна
+    trace: 'retain-on-failure',        // при падении сохранить запись прогона
+  },
+});
+```
+
+#### Тест
+
+Тест состоит из двух частей: **actions** (действия: найти элемент через locator → сделать с ним что-то) и **assertions** (проверки через `expect`), которые выносят вердикт pass/fail.
+
+```ts title="e2e/todos.spec.ts" role="b"
+import { test, expect } from '@playwright/test';
+
+test.describe('Todos', () => {
+  test.beforeEach(async ({ page }) => {        // перед каждым тестом
+    await page.goto('/todos');
+  });
+
+  test('добавление задачи', async ({ page }) => {
+    // actions
+    await page.getByRole('button', { name: 'Add' }).click();
+    await page.getByLabel('Title').fill('Buy milk');
+    await page.getByRole('combobox', { name: 'Priority' }).selectOption('High');
+    await page.getByRole('button', { name: 'Save' }).click();
+
+    // assertions
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(page.getByRole('row', { name: /Buy milk/ })).toBeVisible();
+  });
+
+  test('Save заблокирован без названия', async ({ page }) => {
+    await page.getByRole('button', { name: 'Add' }).click();
+    await expect(page.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+});
+```
+
+#### Запуск
+
+```bash role="a"
+npx playwright test                 # все тесты
+npx playwright test --headed        # с окном браузера
+npx playwright test --ui            # интерактивный режим: шаги, снимки, «перемотка»
+npx playwright show-trace trace.zip # разобрать упавший прогон
+```
+
+```text role="d" cap="Вывод запуска"
+Running 2 tests using 1 worker
+
+  ✓  1 e2e/todos.spec.ts:8:3 › Todos › добавление задачи (1.4s)
+  ✓  2 e2e/todos.spec.ts:20:3 › Todos › Save заблокирован без названия (0.6s)
+
+  2 passed (2.3s)
+```
+
+### Что происходит при запуске
+
+```text role="f"
+npx playwright test
+  ├─ Test runner читает конфиг, находит *.spec.ts
+  ├─ Запускает браузер (один на воркер; воркеры работают параллельно)
+  └─ Для КАЖДОГО теста:
+       ├─ создаёт browser context — чистый «профиль»: свои cookies и localStorage
+       ├─ создаёт page и передаёт в тест как ({ page })           ← fixture
+       ├─ выполняет beforeEach, затем тело теста, строка за строкой:
+       │
+       │   page.getByRole('button', { name: 'Add' })
+       │     → только ОПИСАНИЕ, поиска ещё нет                        (locator ленивый)
+       │   .click()
+       │     → команда уходит в браузер: найти → дождаться, что элемент
+       │       виден, включён, не перекрыт, не двигается → скролл → клик (auto-wait)
+       │   await expect(locator).toBeVisible()
+       │     → проверять снова и снова, пока не станет true              (web-first assertion)
+       │       или упасть по таймауту (по умолчанию 5 с)
+       │
+       └─ закрывает context → следующий тест начинается с нуля
+```
+
+1. **Locator — это описание, а не найденный элемент.** Поиск выполняется заново в момент каждого действия, поэтому перерисовки страницы ему не мешают.
+2. **Каждое действие само ждёт**, пока элемент станет пригодным для взаимодействия. Ручные `sleep` не нужны.
+3. **Каждый `expect` повторяется**, пока условие не выполнится или не истечёт таймаут. В Jest проверка одноразовая. В браузере ответ сервера и перерисовка приходят через сотни миллисекунд, поэтому без повторов E2E-тесты постоянно падали бы на таймингах.
+4. **Каждый тест изолирован** в своём контексте браузера. Тесты не видят cookies и данные друг друга.
+
+Пункты 1 и 2 — это работа библиотеки Playwright (см. «Роль самого Playwright: мост между кодом и браузером» выше). Пункты 3 и 4 — работа test runner: `expect` с повторами и fixtures входят в `@playwright/test`, а не в саму библиотеку.
+
+### Как Playwright находит элементы
+
+Рекомендуемые locators Playwright (`getByRole`, `getByLabel`) ищут элементы не по CSS-классам, а по **accessibility tree**. Это ключевое понятие и для тестов, и для MCP.
+
+#### DOM и accessibility tree
+
+**DOM** — это то, что написано в разметке: теги, классы, атрибуты. **Accessibility tree** (accessibility tree) браузер строит из DOM для скринридеров, то есть для незрячих пользователей. Скринридеру не важны обёртки и классы, ему нужен ответ «что это за элемент и что с ним можно сделать». Поэтому у каждого узла дерева есть три свойства:
+
+- **role** — что это: `button`, `textbox`, `checkbox`, `heading`, `dialog`, `row`…
+- **name** (accessible name) — как элемент называется для пользователя: текст кнопки, связанный `<label>`, `aria-label`, `alt`. Это **не** HTML-атрибут `name` у `<input name="…">`: тот нужен для отправки формы и в accessibility tree не попадает.
+- **state** — состояние: `checked`, `disabled`, `expanded`, `selected`…
+
+<Cols>
+
+```html role="e" cap="DOM"
+<div class="sc-x1y2 header">
+  <h2 class="title">Todos</h2>
+  <button class="btn btn--primary" data-qa="add-btn"><svg/>Add</button>
+  <label for="s">Search</label><input id="s" class="input"/>
+</div>
+```
+
+```text role="e" cap="Accessibility tree: классы, обёртки, svg и data-qa отброшены"
+heading "Todos" [level=2]
+button "Add"
+textbox "Search"
+```
+
+</Cols>
+
+Правила, как получить role и name, описаны в спецификациях W3C (ARIA и Accessible Name Computation). Playwright вычисляет дерево сам по этим правилам, одинаково во всех трёх браузерах. Посмотреть дерево вручную можно в Chrome: DevTools → Elements → вкладка **Accessibility**.
+
+#### Что добавляют ARIA-атрибуты
+
+ARIA-атрибуты пишутся прямо в accessibility tree, поэтому они тоже часть «семантики».
+
+| Атрибут | Что меняет в дереве | Как ловит Playwright |
+| --- | --- | --- |
+| `role="button"`, `role="dialog"`… | роль | `getByRole('button')` |
+| `aria-label`, `aria-labelledby` | имя | `getByRole(…, { name })`, `getByLabel` |
+| `aria-checked / expanded / selected / pressed / disabled / level` | состояние | `getByRole('checkbox', { checked: true })` |
+| `aria-describedby` | описание | не в поиске, а в `toHaveAccessibleDescription()` |
+| `aria-hidden="true"` | убирает узел из дерева | не найдётся (кроме `includeHidden: true`) |
+
+- **Приоритет имени:** `aria-labelledby` → `aria-label` → нативное (label, текст, alt) → `title`/`placeholder`. Кнопка с текстом «Add» и `aria-label="Create"` находится только по «Create».
+- **`getByText`** ищет по видимому тексту DOM, а не по дереву, поэтому `aria-label` на него не влияет.
+- **ARIA меняет описание, а не поведение.** У `<div role="button">` нет ни фокуса по Tab, ни нажатия по Enter. Нативный `<button>` лучше во всех смыслах.
+
+#### Виды locators и их приоритет
+
+Каждый вид locator ищет по своему признаку. Ниже — какой HTML находит каждый из них.
+
+| Locator | Ищет по | Какой HTML находит |
+| --- | --- | --- |
+| `getByRole('button', { name: 'Add' })` | role + accessible name | `<button>Add</button>`<br />`<button aria-label="Add"><svg/></button>`<br />`<div role="button">Add</div>` |
+| `getByRole('textbox', { name: 'Email' })` | role + accessible name из label | `<label for="e">Email</label><input id="e" name="user_email">`<br /><br />name здесь — «Email» из label, а не `user_email` |
+| `getByRole('heading', { name: 'Todos', level: 2 })` | role + name + state | `<h2>Todos</h2>` |
+| `getByRole('checkbox', { name: 'Active', checked: true })` | role + name + state | `<label><input type="checkbox" checked> Active</label>` |
+| `getByLabel('Search')` | текст связанного label или `aria-label` | `<label for="s">Search</label><input id="s">`<br />`<input aria-label="Search">` |
+| `getByPlaceholder('Find todo')` | атрибут `placeholder` | `<input placeholder="Find todo">` |
+| `getByText('Todos')` | видимый текст в DOM | `<span>Todos</span>`, `<p>Todos</p>` — любой тег |
+| `getByTestId('add-btn')` | test id атрибут (`testIdAttribute`) | `<button data-qa="add-btn">…</button>` |
+| `locator('.btn--primary')` | CSS-селектор | `<button class="btn btn--primary">…</button>` |
+
+Role берётся из самого тега, указывать `role` в разметке не нужно: `<button>` → `button`, `<a href>` → `link`, `<input type="text">` → `textbox`, `<input type="checkbox">` → `checkbox`, `<select>` → `combobox`, `<h1>`…`<h6>` → `heading`, `<tr>` → `row`. Атрибут `role` нужен, только когда тег не тот (`<div role="button">`).
+
+По умолчанию `name` совпадает по подстроке и без учёта регистра: `{ name: 'Add' }` найдёт и «Add», и «Add todo». Для точного совпадения — `{ name: 'Add', exact: true }`, для шаблона — регулярное выражение `{ name: /^Add$/ }`.
+
+Когда тест пишет человек, locator выбирает он сам. Когда locator подбирает Playwright (генератор codegen, кнопка «Pick locator» или MCP, о котором дальше), он берёт **лучший уникальный** вариант по шкале:
+
+1. `getByTestId` если на элементе есть test id. Это явный контракт, ему доверяют больше всего
+2. `getByRole(role, { name })` предпочтительный по философии Playwright: тест ищет элемент так же, как пользователь
+3. `getByLabel` / `getByPlaceholder` / `getByAltText` / `getByTitle`
+4. `getByText` если у элемента есть видимый текст
+5. CSS, цепочки, `.nth()` крайний случай; `.nth(3)` — сигнал, что элементу не хватает имени или test id
+
+Если имя неуникально (десять кнопок «Delete» в таблице), locator уточняется через родителя:
+
+```ts role="b"
+page.getByRole('row', { name: /Buy milk/ }).getByRole('button', { name: 'Delete' })
+```
+
+## AI-агент и Playwright MCP
+
+### Как AI-агент работает с браузером
+
+Агент — это модель (например, Claude), которая выполняет задачу, вызывая **инструменты**. Сама модель не умеет ни открывать браузер, ни видеть страницу: всё это делают инструменты, а модель получает их ответы в виде текста или картинок.
+
+Стандартный способ подключать агенту инструменты — **MCP (Model Context Protocol)**. MCP-сервер — это программа, которая объявляет набор инструментов («кликнуть», «прочитать страницу»…). AI-клиент (Claude Code, Claude Desktop и другие) подключается к серверу, и модель может вызывать эти инструменты.
+
+Подключить браузер агенту можно по-разному, и от этого зависит, **что агент видит**:
+
+| Способ | Чей браузер | Как агент видит страницу |
+| --- | --- | --- |
+| Браузерное расширение (например, Claude in Chrome) | Chrome пользователя, его профиль и логины | Скриншоты и DOM |
+| Встроенный браузер AI-клиента | Панель внутри приложения, отдельный профиль | Скриншоты и DOM |
+| **Playwright MCP** | Свой браузер, который запускает MCP-сервер | **Текстовый snapshot accessibility tree** |
+
+Скриншоты дорогие (картинка на каждом шаге) и неточные (клик по координатам). Полный DOM — тоже дорого: десятки тысяч токенов на экран современного SPA. Playwright MCP предлагает третий вариант — компактный текст из accessibility tree, о котором шла речь в разделе 5.
+
+### Что такое Playwright MCP и как подключить
+
+**Playwright MCP — это MCP-сервер, обёртка поверх библиотеки Playwright.** Это не модель, не агент и не тест-раннер. Он запускает браузер, превращает функции Playwright в инструменты для агента и после каждого действия возвращает агенту текстовое описание страницы.
+
+<Figure caption="Участники проверки через Playwright MCP: агент, MCP-сервер, Playwright, браузер и приложение">
+<svg viewBox="0 0 440 392" width="440" height="392" role="img" aria-label="Агент, MCP-сервер, Playwright, Браузер, Приложение">
+  <defs>
+    <marker id="arrow-s7" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
+  </defs>
+  <rect x="10" y="8" width="420" height="51" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="24" y="29" font-size="14" font-weight="600" fill="currentColor">Агент</text>
+  <text x="24" y="48" font-size="12" fill="currentColor" fill-opacity="0.75">модель: решает, какой tool call сделать</text>
+  <rect x="10" y="85" width="420" height="68" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2.5" />
+  <text x="24" y="106" font-size="14" font-weight="600" fill="currentColor">Playwright MCP</text>
+  <text x="24" y="125" font-size="12" fill="currentColor" fill-opacity="0.75">сервер: выполняет tool call, возвращает tool result со</text>
+  <text x="24" y="142" font-size="12" fill="currentColor" fill-opacity="0.75">snapshot</text>
+  <rect x="10" y="179" width="420" height="51" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2.5" />
+  <text x="24" y="200" font-size="14" font-weight="600" fill="currentColor">Playwright</text>
+  <text x="24" y="219" font-size="12" fill="currentColor" fill-opacity="0.75">та же библиотека, что в E2E-тестах, с тем же auto-wait</text>
+  <rect x="10" y="256" width="420" height="51" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="277" font-size="14" font-weight="600" fill="currentColor">Браузер</text>
+  <text x="24" y="296" font-size="12" fill="currentColor" fill-opacity="0.75">свой, запускается сервером</text>
+  <rect x="10" y="333" width="420" height="51" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="354" font-size="14" font-weight="600" fill="currentColor">Приложение</text>
+  <text x="24" y="373" font-size="12" fill="currentColor" fill-opacity="0.75">dev-сервер или стенд</text>
+  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
+    <line x1="220" y1="60" x2="220" y2="84" marker-end="url(#arrow-s7)" />
+    <line x1="220" y1="154" x2="220" y2="178" marker-end="url(#arrow-s7)" />
+    <line x1="220" y1="231" x2="220" y2="255" marker-end="url(#arrow-s7)" />
+    <line x1="220" y1="308" x2="220" y2="332" marker-end="url(#arrow-s7)" />
+  </g>
+</svg>
+</Figure>
+
+Эта цепочка отличается от цепочки E2E-прогона только началом: «test file → test runner» заменились на «агент → MCP-сервер». Всё, что правее, осталось прежним. MCP-сервер — просто ещё один клиент библиотеки Playwright: `browser_click` вызывает тот же `locator.click()`, который проходит те же шаги — найти, дождаться, проскроллить, отправить команды протокола.
+
+#### Основные инструменты
+
+| Инструмент | Что делает |
+| --- | --- |
+| `browser_navigate` | открыть URL |
+| `browser_snapshot` | получить текстовый snapshot страницы |
+| `browser_click`, `browser_type`, `browser_fill_form`, `browser_select_option` | actions; внутри — `locator.click()`, `fill()` и т.д. |
+| `browser_wait_for` | дождаться текста или исчезновения элемента |
+| `browser_console_messages`, `browser_network_requests` | консоль браузера и сетевые запросы |
+| `browser_take_screenshot` | скриншот, если важен внешний вид |
+| `browser_evaluate`, `browser_run_code` | выполнить произвольный JS или код Playwright (в версии 1.66 второй инструмент называется `browser_run_code_unsafe`: он исполняет произвольный JavaScript в процессе сервера) |
+| `browser_verify_*` | assertions (нужен флаг `--caps=testing`), см. раздел «Кто решает, что всё работает» |
+
+#### Подключение
+
+Отдельно ставить `@playwright/test` для этого не нужно: браузер для MCP скачивается сам при первом запуске. Нужен Node.js 20+.
+
+<Tabs>
+<Tab label="Claude Code">
+
+```bash role="a"
+claude mcp add playwright npx @playwright/mcp@latest
+```
+
+С флагами (всё после `--` передаётся серверу):
+
+```bash role="a"
+claude mcp add playwright -- \
+  npx @playwright/mcp@latest --caps=testing
+```
+
+Сервер доступен со следующей сессии; проверить можно командой `/mcp`.
+
+</Tab>
+<Tab label="Claude Desktop и другие клиенты">
+
+Добавить в конфиг MCP-серверов клиента и перезапустить приложение:
+
+```json role="a"
+{
+  "mcpServers": {
+    "playwright": {
+      "command": "npx",
+      "args": ["@playwright/mcp@latest", "--caps=testing"]
+    }
+  }
+}
+```
+
+</Tab>
+</Tabs>
+
+| Флаг сервера | Что делает |
+| --- | --- |
+| `--caps=testing` | включает verify-инструменты |
+| `--caps=vision,pdf,devtools,network,storage` | другие наборы инструментов через запятую; базовый набор `core` включён всегда |
+| `--headless` | браузер без окна (по умолчанию окно видно) |
+| `--browser=firefox` | другой движок (по умолчанию Chromium) |
+
+По умолчанию сессия браузера (cookies, логины) сохраняется между запусками, так что залогиниться достаточно один раз.
+
+### Snapshot и ref'ы: что видит агент
+
+Snapshot — это accessibility tree из раздела «Как Playwright находит элементы», переведённое в текст. На каждый узел MCP вешает временную метку **ref** и у себя хранит соответствие «ref → элемент на странице».
+
+```text role="e"
+- heading "Todos" [level=2] [ref=e3]
+- button "Add" [ref=e5]
+- textbox "Search" [ref=e7]
+```
+
+Агент читает этот текст и вызывает `browser_click(target="e5")`. MCP находит элемент по ref и выполняет обычный Playwright-клик со всем auto-wait.
+
+|  | Ref (`e5`) | Locator (`getByRole…`) |
+| --- | --- | --- |
+| Кто создаёт | Playwright MCP | Автор теста или генератор Playwright |
+| Сколько живёт | Пока актуален snapshot. Устаревший ref даёт ошибку «Ref not found… capture new snapshot» | Постоянно, хранится в коде |
+| Где используется | Только внутри сессии MCP, для навигации агента | В коде теста |
+
+- **Ref'ы не попадают в тесты.** Вне сессии их не существует. Если записать `e5` в тест, он сломается при первом запуске.
+- **Целиться можно не только по ref.** `target` принимает и обычный селектор Playwright: `browser_click(target='[data-qa="add-btn"]')`.
+- **Ref есть всегда, а понятность — нет.** MCP повесит ref даже на безымянный `<div>`, но в snapshot это будет `generic [ref=e12]`, и агент не поймёт, что перед ним. Качество snapshot напрямую зависит от семантики HTML.
+
+<Cols>
+
+```text role="e" cap="Хорошая разметка"
+- button "Delete todo" [ref=e12]
+```
+
+```text role="e" cap="Плохая разметка"
+- generic [ref=e12]   # ← иконка? кнопка? обёртка?
+```
+
+</Cols>
+
+### Agent loop: от tool call к tool result и следующему шагу
+
+В E2E-тесте у Playwright был файл со всеми командами. Здесь файла нет: агент работает как в консоли (REPL): делает **один** **tool call** (вызов инструмента), читает **tool result** (ответ инструмента) и решает, каким будет следующий вызов.
+
+#### Что содержит tool result
+
+Агент вызвал `browser_click(target="e5")`. Ответ — текст из нескольких блоков (точные заголовки зависят от версии):
+
+```text role="d"
+### Ran Playwright code
+await page.getByRole('button', { name: 'Add' }).click();
+
+### Page
+- Page URL: http://localhost:3000/todos
+- Page Title: Todos
+- Console: 0 errors, 1 warning
+
+### Snapshot
+- main [ref=e1]:
+  - heading "Todos" [level=1] [ref=e2]
+  - table [ref=e10]: ...
+- dialog "New todo" [ref=e20]:
+  - textbox "Title" [ref=e21]
+  - combobox "Priority" [ref=e22]
+  - button "Cancel" [ref=e23]
+  - button "Save" [ref=e24]
+```
+
+| Блок | Что это | Зачем агенту |
+| --- | --- | --- |
+| **Ran Playwright code** | Код, который Playwright **реально выполнил**. Ref превращён в постоянный locator по шкале из раздела «Как Playwright находит элементы» | Понять, что нажато, и накопить строки для будущего теста |
+| **Page** | URL, заголовок, сводка консоли | Понять, был ли переход и не упал ли JS |
+| **Snapshot** | Accessibility tree **после** действия, с новыми ref'ами | Решить, что делать дальше |
+
+Чего MCP **не** возвращает — оценки «всё работает». Отчёт о проверке пишет сам агент.
+
+#### Пример: проверить добавление задачи
+
+Задача агенту: «по кнопке Add открывается форма, после Save запись появляется в таблице».
+
+<Flow
+  lanes={[
+  {
+    "id": "agent",
+    "label": "Агент",
+    "where": "модель решает следующий вызов",
+    "role": "c"
+  },
+  {
+    "id": "mcp",
+    "label": "Playwright MCP",
+    "where": "выполняет вызов, возвращает snapshot",
+    "role": "d"
+  }
+]}
+  scenarios={[
+  {
+    "id": "verify",
+    "label": "Проверить добавление задачи",
+    "steps": [
+      {
+        "lane": "mcp",
+        "t": "navigate",
+        "h": "Открыть страницу",
+        "p": "<code>browser_navigate(&quot;http://localhost:3000/todos&quot;)</code><br><code>← snapshot: button &quot;Add&quot; [ref=e5], table [ref=e10]</code>"
+      },
+      {
+        "lane": "agent",
+        "t": "click",
+        "h": "Нажать Add, форма открылась",
+        "p": "<code>browser_click(target=&quot;e5&quot;)</code><br><code>← код:     getByRole(&#x27;button&#x27;, { name: &#x27;Add&#x27; }).click()</code><br><code>← snapshot: dialog &quot;New todo&quot;, textbox &quot;Title&quot; [ref=e21], button &quot;Save&quot; [ref=e24]</code><br>агент: «диалог открылся, заполняю имя»"
+      },
+      {
+        "lane": "mcp",
+        "t": "type",
+        "h": "Ввести название",
+        "p": "<code>browser_type(target=&quot;e21&quot;, text=&quot;Buy milk&quot;)</code><br><code>← код:     getByRole(&#x27;textbox&#x27;, { name: &#x27;Title&#x27; }).fill(&#x27;Buy milk&#x27;)</code>"
+      },
+      {
+        "lane": "mcp",
+        "t": "click",
+        "h": "Нажать Save",
+        "p": "<code>browser_click(target=&quot;e24&quot;)</code><br><code>← код:     getByRole(&#x27;button&#x27;, { name: &#x27;Save&#x27; }).click()</code>"
+      },
+      {
+        "lane": "agent",
+        "t": "wait_for",
+        "h": "Дождаться строки в таблице",
+        "p": "<code>browser_wait_for(text=&quot;Buy milk&quot;)</code><br><code>← snapshot: диалога нет, в таблице row &quot;Buy milk …&quot; [ref=e31]; консоль: 0 errors</code>"
+      },
+      {
+        "lane": "agent",
+        "t": "network",
+        "h": "Проверить запрос",
+        "p": "<code>browser_network_requests</code><br><code>← POST /api/todos 201</code>"
+      },
+      {
+        "lane": "agent",
+        "t": "отчёт",
+        "h": "Отчёт агента",
+        "p": "Отчёт агента: ✅ форма открывается ✅ сохраняется (201) ✅ запись видна в таблице"
+      }
+    ]
+  }
+]}
+/>
+
+#### Если что-то пошло не так
+
+- **Ref устарел** (страница перерисовалась): ошибка «Ref not found». Агент снимает свежий snapshot и берёт новый ref.
+- **Элемент не найден или перекрыт:** Playwright ждёт (auto-wait), потом возвращает таймаут с причиной. Это находка для отчёта.
+- **В консоли ошибка или запрос вернул 4xx/5xx:** тоже находка, даже если внешне всё выглядит нормально.
+
+### Кто решает, что всё работает
+
+В E2E-тесте вердикт выносил `expect`. В агентном режиме `expect` не обязателен: проверка — это сам агент, который читает snapshot, консоль и сеть после каждого tool call. Разметим пример из раздела «Agent loop»:
+
+| Шаг | Что происходит | Кто оценивает |
+| --- | --- | --- |
+| 2 «диалог открылся» | агент прочитал snapshot и сделал вывод | агент |
+| 3–4 type, click | действие выполнилось или нет | Playwright |
+| 5 «строка появилась» | агент сравнил snapshot до и после | агент |
+| 6 «201 — это ок» | данные дал Playwright, вывод сделал агент | агент |
+| 7 отчёт | агент собрал всё вместе | агент |
+
+Данные, на которых агент делает выводы, точные (snapshot, коды ответов, логи консоли), поэтому выводы обычно верные. Но это интерпретация, а не механическая проверка. Ещё агент сам решает, **что** проверять: если он не подумал проверить обязательность поля, этой проверки не будет.
+
+<Note kind="warn" title="Взгляд агента одноразовый">Действия ждут сами, а snapshot — моментальный снимок без повторов. Если посмотреть слишком рано, пока запрос ещё летит, агент решит «строки нет», хотя через 300 мс она появится. `expect` повторил бы проверку, а агент — нет. Поэтому перед выводом нужен `browser_wait_for` (шаг 5 в примере).</Note>
+
+#### Verify-инструменты: `expect` внутри MCP
+
+С флагом `--caps=testing` у MCP появляются инструменты проверки, например `browser_verify_element_visible`. Проверку выполняет Playwright тем же механизмом `expect`, с повторами. Ответ — `Done` или ошибка, а строка `expect(...)` записывается в сгенерированный код.
+
+```text role="c"
+browser_verify_element_visible(role="row", name="Buy milk")
+← Done
+← код: await expect(page.getByRole('row', { name: 'Buy milk' })).toBeVisible()
+```
+
+Это опция, а не обязательное условие. Она нужна, если нужен доказуемый вердикт или сессию потом сохранят как тест. Чтобы сдвинуть вердикт от агента к `expect`, агенту дают такие правила:
+
+1. Каждый критерий приёмки подтверждать verify-инструментом, а не словами «вижу в snapshot».
+2. Рядом с каждым ✅ в отчёте указывать доказательство: `Done`, код ответа, «0 errors».
+3. Пункт без доказательства помечать ⚠️ «не проверено», а не ✅.
+
+### Ограничение: `data-qa` и DOM
+
+Snapshot строится из accessibility tree, а `data-qa` — не ARIA-атрибут, поэтому в snapshot он не попадает. Отсюда разрыв: Playwright при генерации locator видит `data-qa` (и выберет `getByTestId`), а агент при навигации — нет. Если разметка несемантическая, агент видит `generic`, хотя по коду знает, что это за элемент.
+
+Почему тогда не показывать агенту DOM целиком? Потому что у каждого способа «видеть» есть цена:
+
+| Способ | Плюс | Минус |
+| --- | --- | --- |
+| Полный DOM | видно всё, включая атрибуты | десятки тысяч токенов, и так после каждого шага |
+| Скриншот | видно внешний вид | нет атрибутов и структуры, клики по координатам |
+| Snapshot MCP | компактно, сразу с ref'ами | теряет атрибуты и визуальные детали |
+
+Разрыв закрывается, не выходя из MCP:
+
+1. **Целиться по селектору.** Знакомый `data-qa` агент передаёт напрямую: `browser_click(target='[data-qa="add-btn"]')`.
+2. **Точечно читать DOM.** По умолчанию агент видит только snapshot, но может явно спросить DOM через `browser_evaluate`: `[...document.querySelectorAll('[data-qa]')].map(el => ({ qa: el.dataset.qa, tag: el.tagName, text: el.textContent.trim() }))`
+3. **Чинить семантику.** `generic` в snapshot означает, что так же элемент «видит» скринридер. Это баг доступности, и его исправление помогает и людям, и агенту.
+
+## Сравнение и выбор флоу
+
+### Файл против REPL
+
+<Cols>
+
+**Файл · E2E-тест**
+
+**Скрипт целиком**
+
+- Все actions и assertions написаны заранее
+- Runner выполняет их подряд, модель не участвует
+- Вердикт выносит `expect` с повторами
+- Каждый запуск одинаковый
+
+**REPL · агент через MCP**
+
+**По одному tool call**
+
+- Файла со всеми командами нет
+- Агент делает tool call → читает tool result → решает следующий
+- Вердикт выносит агент (или verify, если включён)
+- Агент может пройти сценарий по-разному
+
+</Cols>
+
+|  | Расширение / встроенный браузер | Агент + Playwright MCP | E2E-тест (файл) |
+| --- | --- | --- | --- |
+| Кто выбирает сценарий | Агент | Агент | Человек, заранее |
+| Кто кликает | Расширение по tool call агента | Playwright по tool call агента | Playwright по коду |
+| Как видна страница | Скриншоты, DOM | Snapshot + ref | Locators |
+| Кто выносит вердикт | Агент по скриншоту | Агент по snapshot (+ verify) | `expect` |
+| Повторяемость | низкая | средняя | полная |
+| Токены на прогон | Много | Меньше | 0 |
+| Визуальная сверка с макетом | да | через скриншот-инструмент | screenshot-тесты |
+| Что остаётся после | Отчёт | Отчёт (и тест, если попросить) | Тест в репозитории и CI |
+
+### Два флоу тестирования
+
+<Cols>
+
+**Флоу 1 · E2E-тесты**
+
+**Без агента и без MCP**
+
+1. Разработчик пишет фичу.
+2. Разработчик или QA пишет `*.spec.ts`: actions + assertions (`expect`).
+3. `npx playwright test`: runner открывает браузер, выполняет шаги, сверяет `expect`.
+4. Результат: ✅ pass / ❌ fail, при падении — trace, скриншот, видео.
+5. Тест остаётся в репозитории и гоняется в CI на каждый коммит.
+
+**Флоу 2 · агент + Playwright MCP**
+
+**Агент сам проверяет в браузере**
+
+1. Агент пишет фичу (или проверяет уже написанную).
+2. Читает задачу: что должно работать.
+3. Сам открывает браузер Playwright: `browser_navigate` на стенд.
+4. Цикл: snapshot → action (по ref или селектору) → новый snapshot → следующий action.
+5. Перед выводом — `browser_wait_for`; затем snapshot, консоль, сеть, при необходимости verify и скриншот.
+6. Пишет отчёт. Если что-то сломано, чинит код и повторяет шаги 4–5.
+7. Опционально сохраняет сессию как тест — и дальше это флоу 1.
+
+</Cols>
+
+#### На чём основано тестирование во флоу 2
+
+| Что | Откуда берётся |
+| --- | --- |
+| **Что проверять** | Задача: тикет, критерии приёмки, промпт |
+| **Что агент видит** | Snapshot accessibility tree; недостающее — через `browser_evaluate` |
+| **Как действует** | Инструменты MCP по ref, по селектору или через `browser_run_code` |
+| **Как проверяет** | Сам читает snapshot, консоль и сеть; по желанию verify-инструменты |
+| **Где** | В собственном браузере Playwright, который запускает MCP-сервер |
+
+**Когда что брать.** Флоу 2 хорош для быстрой проверки только что написанного кода: не нужно заранее писать тест, агент сам проходит сценарий. Флоу 1 нужен для регрессии и CI, где важно, чтобы каждый прогон был одинаковым и не тратил токены.
+
+### Как из сессии агента получить тест
+
+Писать тест с нуля не нужно. За сессию накапливаются строки из блоков «Ran Playwright code» и verify — готовые actions с реальными locators и assertions:
+
+```ts role="c"
+await page.goto('http://localhost:3000/todos');
+await page.getByRole('button', { name: 'Add' }).click();
+await page.getByRole('textbox', { name: 'Title' }).fill('Buy milk');
+await page.getByRole('button', { name: 'Save' }).click();
+await expect(page.getByRole('row', { name: 'Buy milk' })).toBeVisible();
+```
+
+По просьбе «сохрани как тест» агент их дооформляет:
+
+- оборачивает в `test('…', async ({ page }) => { … })`;
+- выбрасывает лишние шаги: вызовы snapshot, неудачные попытки, блуждания;
+- заменяет `localhost` на `baseURL`, а ручной логин — на `storageState`;
+- при желании меняет locators на `getByTestId` там, где есть `data-qa`.
+
+<Note kind="warn" title="Сгенерированный тест ревьюят как код">Если дважды попросить агента написать тест по одной задаче, получатся два разных теста. Недетерминированность остаётся на этапе написания, поэтому стоит проверить, что тест покрывает критерии задачи и **может упасть**, а не проверяет только «страница открылась». Когда тест закоммичен, каждый его прогон детерминирован.</Note>
+
+Для этого сценария у Playwright есть готовые инструкции для агентов — planner (спланировать сценарии), generator (написать тест), healer (починить упавший). Это промпты, которые кладутся в репозиторий; выполняет их сам агент, используя MCP.
+
+## Итог
+
+<Summary title="Итог">
+
+- Actions и assertions пишет человек в test file; браузер запускает и кликает Playwright; вердикт выносит `expect`.
+- Действия ждут сами, `expect` повторяется до таймаута, каждый тест изолирован.
+- Хорошие locators опираются на accessibility tree, а оно — на семантику HTML и ARIA. Где семантики нет, выручает test id (`data-qa`).
+- Playwright MCP — сервер-обёртка над Playwright. Он запускает свой браузер и даёт агенту инструменты.
+- Агент видит страницу как snapshot accessibility tree с временными ref'ами.
+- На каждый tool call агент получает выполненный код с реальным locator, состояние страницы и новый snapshot.
+- Проверяет сам агент; `expect` доступен через verify-инструменты, если нужен механический вердикт.
+- Чего нет в snapshot (например, `data-qa`), агент дочитывает через селекторы и `browser_evaluate`.
+
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="«Playwright MCP — это и есть E2E-тесты»">
+
+На самом деле: MCP — сервер с инструментами. С ним агент сам проходит сценарий и проверяет результат. Тесты как файлы появляются, только если сохранить сессию как `.spec.ts`.
+
+</Toggle>
+<Toggle title="«Playwright MCP — это модель или агент»">
+
+На самом деле: это сервер, который отдаёт snapshot с ref'ами и выполняет команды через Playwright. Решения принимает модель, которая им пользуется.
+
+</Toggle>
+<Toggle title="«MCP запускает какой-то особый браузер с деревом доступности»">
+
+На самом деле: браузер обычный (Chromium, Firefox или WebKit). Accessibility tree — стандартная вещь в браузерах для скринридеров. MCP лишь переводит его в текст и добавляет ref'ы.
+
+</Toggle>
+<Toggle title="«Агент может тестировать только в моём Chrome или во встроенном браузере клиента»">
+
+На самом деле: Playwright MCP запускает свой браузер, и агент открывает его и работает в нём сам.
+
+</Toggle>
+<Toggle title="«Тесты пишутся через ref'ы»">
+
+На самом деле: ref'ы живут только внутри сессии. В тест попадают реальные locators, которые MCP возвращает после каждого действия.
+
+</Toggle>
+<Toggle title="«В MCP к элементам можно обращаться только по ref»">
+
+На самом деле: `target` принимает и селектор Playwright, например `[data-qa="add-btn"]`. А через `browser_run_code` можно выполнить произвольный код Playwright.
+
+</Toggle>
+<Toggle title="«MCP возвращает отчёт о проверке»">
+
+На самом деле: на каждый tool call MCP возвращает выполненный код с locator, состояние страницы и новый snapshot. Отчёт пишет агент.
+
+</Toggle>
+<Toggle title="«Агенту нужен expect, иначе это не проверка»">
+
+На самом деле: в REPL-режиме проверяет сам агент, читая snapshot, консоль и сеть. `expect` нужен файлу, потому что в нём некому «посмотреть». Verify-инструменты — опция для механического вердикта.
+
+</Toggle>
+<Toggle title="«Через MCP агент не может читать DOM»">
+
+На самом деле: по умолчанию он видит только snapshot, но через `browser_evaluate` может точечно запросить любой DOM: атрибуты, `data-qa`, `outerHTML` блока.
+
+</Toggle>
+<Toggle title="«testIdAttribute: 'data-qa' влияет на ref'ы в snapshot»">
+
+На самом деле: ref'ы строятся из accessibility tree, а `data-qa` туда не попадает. Настройка влияет только на locators: на `getByTestId` и на выбор генератора.
+
+</Toggle>
+<Toggle title="«Генератор locator всегда сначала берёт роль и имя»">
+
+На самом деле: test id стоит выше роли. Если на элементе есть `data-qa` и он настроен как test id, генератор, скорее всего, выберет `getByTestId`.
+
+</Toggle>
+<Toggle title="«E2E отличается от юнит-тестов тем, что expect выполняет Playwright»">
+
+На самом деле: `expect` механический в обоих случаях. Особенность Playwright в том, что его `expect` повторяет проверку до таймаута (web-first assertion), потому что браузер асинхронный.
+
+</Toggle>
+<Toggle title="«Planner, generator и healer — это агенты, которых запускает Playwright»">
+
+На самом деле: это инструкции-промпты. Агентом остаётся сама модель (например, Claude), а инструкции подсказывают ей, как пользоваться MCP.
+
+</Toggle>
+</Toggles>
+
+## Источники и версии
+
+Описание сверено с документацией playwright.dev и playwright.dev/mcp. Примеры проверены на `@playwright/test` 1.66.0 и текущем Playwright MCP. Форматы ответов MCP и набор инструментов зависят от версии: полный список verify-инструментов и опций описан на страницах Testing & Assertions и Configuration.
+
+## Глоссарий
+
+<Glossary>
+<Term name="E2E test">A check of the whole application through its UI in a real browser.</Term>
+<Term name="Playwright (library)">An adapter between the API in test code and the browser protocol: it launches browsers, finds elements, waits and sends low-level commands.</Term>
+<Term name="CDP">Chrome DevTools Protocol: the protocol through which Chromium accepts commands from outside.</Term>
+<Term name="Test runner"><code>@playwright/test</code>: finds tests, runs them, provides fixtures and <code>expect</code>, and builds the report.</Term>
+<Term name="Fixture (<code>page</code>)">An object that the runner creates and passes into a test: <code>async (&#123; page &#125;) =&gt; …</code>.</Term>
+<Term name="Browser context">An isolated browser "profile" for one test, with its own cookies and storage.</Term>
+<Term name="Locator">A description of how to find an element (<code>getByRole</code>, <code>getByTestId</code> and so on). The search runs at the moment of the action.</Term>
+<Term name="Auto-wait">An action waits by itself until the element is visible, enabled and not covered.</Term>
+<Term name="Action">An operation on an element: <code>click</code>, <code>fill</code>, <code>selectOption</code>.</Term>
+<Term name="Assertion / <code>expect</code>">A check that produces pass or fail.</Term>
+<Term name="Web-first assertion">An <code>expect</code> that repeats the check until it passes or the timeout ends.</Term>
+<Term name="DOM">The real tree of page elements: tags, classes and attributes.</Term>
+<Term name="Accessibility tree">A semantic projection of the DOM for screen readers: role, name and state.</Term>
+<Term name="Accessible name">The name of an element in the accessibility tree: text, label, <code>aria-label</code> or <code>alt</code>. Not the same as the HTML attribute <code>name</code>.</Term>
+<Term name="ARIA">Attributes (<code>role</code>, <code>aria-*</code>) that add to the accessibility tree.</Term>
+<Term name="Test id">An explicit attribute that serves as a contract for tests; configured with <code>testIdAttribute</code>, for example <code>data-qa</code>.</Term>
+<Term name="MCP">Model Context Protocol: the standard through which an AI client connects tools.</Term>
+<Term name="MCP server">A program that declares tools for an agent. Playwright MCP declares browser tools.</Term>
+<Term name="Snapshot">A text dump of the accessibility tree that MCP gives to the agent.</Term>
+<Term name="Ref">A temporary label of a node in a snapshot (<code>e5</code>; inside an iframe it carries a frame prefix, for example <code>f1e12</code>).</Term>
+<Term name="Tool call / tool result">A call of a tool by the agent and the answer of the tool.</Term>
+<Term name="REPL">The mode "tool call, tool result, next tool call". This is how an agent works with MCP.</Term>
+<Term name="Verify tools">Checks inside MCP (<code>--caps=testing</code>): they run through the <code>expect</code> mechanism and end up in the generated code.</Term>
+<Term name="storageState">Saved cookies and localStorage, so that a test starts already logged in.</Term>
+<Term name="Trace">A recording of a run (steps, DOM, network) that is opened in Trace Viewer.</Term>
+</Glossary>

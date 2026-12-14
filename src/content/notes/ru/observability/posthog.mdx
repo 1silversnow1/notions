@@ -1,0 +1,1495 @@
+---
+title: PostHog
+icon: 🦔
+order: 30
+status: draft
+description: "PostHog: продуктовая аналитика, feature flags, A/B-тесты, session replay, surveys, error tracking и путь события."
+legend:
+  - role: a
+    label: Продакт, команда и конфигурация
+  - role: b
+    label: Сеть
+  - role: c
+    label: Бэкенд PostHog и данные событий
+  - role: d
+    label: Приложение и SDK
+  - role: e
+    label: Проблемное место на схеме
+  - role: f
+    label: Выделение на схеме
+---
+
+## Что такое продуктовая аналитика
+
+Команда выпустила новый онбординг. Sentry молчит: ошибок нет, всё быстро. Но вопрос остаётся: **стало ли людям лучше?** Больше ли новых пользователей доходят до первого полезного действия? Возвращаются ли они через неделю? Платят ли? Ни один из этих ответов нельзя получить из ошибок и latency.
+
+**Продуктовая аналитика** — сбор и анализ того, **что пользователи делают в продукте**, чтобы принимать решения о самом продукте: что строить, что улучшать, что убрать. Сырьё — **события**: «зарегистрировался», «создал проект», «пригласил коллегу», «оплатил». Каждое событие привязано к человеку и моменту времени, поэтому из них можно собрать путь пользователя и посчитать, сколько людей прошли его до конца.
+
+<Note title="Аналогия с магазином">
+
+Sentry — это охрана и техник магазина: следят, не сломались ли кассы и двери. Продуктовая аналитика — это управляющий: смотрит, сколько людей зашло, сколько дошло до примерочной, сколько купило и сколько вернулось через месяц. Магазин может работать идеально технически и при этом терять покупателей у неудобной полки.
+
+</Note>
+
+### Какие вопросы она решает
+
+- **Конверсия:** какая доля посетителей регистрируется, а какая из зарегистрированных платит? На каком шаге теряем больше всего?
+- **Удержание (retention):** возвращаются ли люди через день, неделю, месяц? Лучше ли удерживаются те, кто пришёл после нового онбординга?
+- **Adoption:** какая доля активных пользователей вообще нашла новую фичу?
+- **Причинность:** рост конверсии — заслуга фичи или сезонность? На это отвечают A/B-тесты.
+- **«Почему»:** цифры говорят, где отваливаются, а session replay и опросы — почему.
+
+### Цикл работы
+
+1. **Гипотеза.** «Если убрать обязательный выбор тарифа при регистрации, до первого проекта дойдёт больше людей».
+2. **Instrumentation.** Убедиться, что нужные события отправляются: `user_signed_up`, `project_created`.
+3. **Baseline.** Посмотреть текущую воронку: сейчас доходят 38%.
+4. **Изменение за флагом или экспериментом.** Половине новых пользователей показываем новый вариант.
+5. **Анализ.** Сравнить конверсию по вариантам, проверить статистическую значимость, посмотреть replays отвалившихся.
+6. **Решение.** Раскатить на всех, откатить или сформулировать новую гипотезу. Этот цикл и есть причина, по которой flags, эксперименты и аналитика живут в одном инструменте.
+
+## Продуктовая и техническая аналитика
+
+Различие кратко описано на странице <PageLink to="observability/sentry" />. От него зависят почти все решения дальше: что отправлять, можно ли сэмплировать, кто владелец данных.
+
+| | Техническая (Sentry, Grafana) | Продуктовая (PostHog, Amplitude) |
+| --- | --- | --- |
+| Вопрос | Здорова ли система? Что сломалось, что тормозит? | Что делают пользователи? Работает ли фича на бизнес? |
+| Данные | Telemetry: ошибки, spans, metrics, logs. Код генерирует их сам | Бизнес-события и свойства людей. Важные события отправляют явно |
+| Главная сущность | Issue, endpoint, сервис, release | Person, когорта, компания, сессия |
+| Время жизни вопроса | Минуты и часы: alert, разбор, фикс | Недели и месяцы: тренды, retention, эксперименты |
+| Полнота | Sampling нормален: 5% traces хватает для p95 | Нужны все события, иначе воронка и тест врут |
+| Идентичность | Пользователь — один из атрибутов события | Пользователь — центр модели: склейка устройств и анонимов |
+| Кто смотрит | Разработчики, SRE, on-call | Продакт, аналитик, growth, маркетинг, основатели |
+| Цена ошибки в данных | Пропустили alert | Приняли неверное продуктовое решение и не узнали об этом |
+
+<Cols>
+
+<Note title="Grafana / Prometheus">
+
+- Metrics без пользователей: RPS, 5xx, CPU, длина очереди.
+- Можно посчитать `signups_total`, но не «кто из них вернулся».
+- Labels с `user_id` убивают TSDB: high cardinality.
+
+</Note>
+
+<Note title="PostHog">
+
+- Каждое событие несёт `distinct_id` и любые свойства.
+- ClickHouse переваривает миллиарды строк с высокой кардинальностью.
+- Можно спросить: «из пришедших в октябре с Google Ads, сколько на 4-й неделе создают проекты».
+
+</Note>
+
+</Cols>
+
+<Note kind="warn" title="Где границы размываются">
+
+PostHog добавил error tracking, logs и даже tracing, а Sentry — session replay. Но центр тяжести у каждого свой. PostHog строит всё вокруг person, поэтому ошибку в нём удобно связать с тем, кто её видел и ушёл ли он из продукта. Sentry строит всё вокруг Issue и release, поэтому лучше отвечает «какой commit сломал и где в trace’е». Подробно — в разделе «Error tracking и logs: пересечение с Sentry».
+
+</Note>
+
+## Метрики, которые считают продакты
+
+Инструменты анализа из следующих разделов — это способы посчитать именно эти метрики, поэтому словарь нужен заранее.
+
+#### Активные пользователи: DAU, WAU, MAU
+
+Сколько уникальных людей сделали хоть одно значимое действие за день, неделю, месяц. Важно слово «значимое»: открыть страницу — не всегда активность. Для Notion активность — отредактировать документ, для банка — сделать операцию. Отношение **DAU/MAU** (stickiness) показывает, насколько продукт стал привычкой: 50% значит, что средний месячный пользователь заходит каждый второй день.
+
+#### Конверсия и воронка
+
+Доля людей, прошедших последовательность шагов: посетил → зарегистрировался → создал проект → оплатил. Считается от предыдущего шага и от первого. Воронку смотрят, чтобы найти шаг с самой большой потерей.
+
+#### Activation и «aha moment»
+
+Activation — момент, когда новый пользователь впервые получил ценность продукта: отправил первое сообщение, загрузил первый файл. Хорошее определение activation сильно коррелирует с retention. Найти его — одна из главных задач аналитики на ранней стадии.
+
+#### Retention
+
+Какая доля людей, начавших в одну неделю (когорту), вернулась на 1-й, 2-й, N-й неделе. Кривая, которая выходит на плато, означает, что продукт кому-то нужен. Кривая, падающая к нулю, — что нет, сколько бы людей ни приводил маркетинг.
+
+#### North star metric
+
+Одна метрика, которая лучше всего отражает ценность для пользователя и бизнес: «еженедельно активные команды», «забронированные ночи». Вокруг неё строят дашборды и цели. Остальные метрики — входные (input), они её двигают.
+
+#### Lifecycle: new, returning, resurrecting, dormant
+
+Разбивка активных за период: новые, вернувшиеся с прошлого периода, «воскресшие» после паузы и ушедшие в спячку. Показывает, растёт ли продукт за счёт притока или за счёт удержания.
+
+## Из чего состоит PostHog
+
+PostHog начинался как open-source замена Mixpanel и Amplitude, а к 2026 году стал набором продуктов на одном хранилище событий. Важно понимать ядро и не теряться в остальном: всё строится на одних и тех же events и persons.
+
+<Figure caption="Всё, что ниже ядра, читает одни и те же события. Поэтому из графика можно перейти в replay, из ошибки — в person, из эксперимента — в когорту.">
+<svg aria-label="Слои PostHog: SDK, ядро данных, продукты анализа, продукты действия" role="img" viewBox="0 0 820 300">
+<rect fill="var(--role-d-bg)" height="48" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="800" x="10" y="12" />
+<text fill="currentColor" font-size="13" font-weight="600" x="26" y="34">SDK и источники</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="51">posthog-js, React, React Native, iOS, Android, Node, Python, Go, Ruby, PHP… · Sources: Stripe, Postgres, HubSpot</text>
+<rect fill="var(--role-c-bg)" height="62" rx="8" stroke="var(--role-c)" stroke-width="2" width="800" x="10" y="72" />
+<text fill="currentColor" font-size="13" font-weight="600" x="26" y="96">Ядро данных: events + persons + groups + sessions</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="114">ingestion (capture → Kafka → worker), ClickHouse, Postgres для persons, object storage для replays</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="128">язык запросов SQL (диалект HogQL) поверх всего</text>
+<rect fill="var(--role-a-bg)" height="140" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="392" x="10" y="146" />
+<text fill="currentColor" font-size="13" font-weight="600" x="26" y="170">Понять, что происходит</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="192">Product analytics: trends, funnels, retention,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="208">paths, lifecycle, stickiness, cohorts</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="226">Web analytics · Session replay · Heatmaps</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="244">Error tracking · Logs · AI observability</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="262">Surveys · Dashboards · SQL · PostHog AI</text>
+<rect fill="var(--role-f-bg)" height="140" rx="8" stroke="var(--role-f)" stroke-width="1.25" width="392" x="418" y="146" />
+<text fill="currentColor" font-size="13" font-weight="600" x="434" y="170">Изменить продукт и действовать</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="434" y="192">Feature flags · Experiments (A/B) · Early access</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="434" y="208">Workflows: письма и автоматизации по событиям</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="434" y="226">Destinations: Slack, HubSpot, webhooks в реальном времени</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="434" y="244">Batch exports: S3, BigQuery, Snowflake, Redshift</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="434" y="262">MCP-сервер для AI-agent’ов</text>
+</svg>
+</Figure>
+
+| Продукт | Что делает | Раздел |
+| --- | --- | --- |
+| Product analytics | Графики и отчёты по событиям: trends, funnels, retention, paths | «Trends: сколько и как меняется» |
+| Web analytics | Готовый дашборд «как GA»: посетители, источники, страницы, Web Vitals. Входит в product analytics бесплатно | «Сравнение с Amplitude, Mixpanel, GA4 и Sentry» |
+| Feature flags, Experiments | Раскатка фич и A/B-тесты, тарифицируются вместе | «Feature flags: как вычисляется флаг» |
+| Session replay, Surveys | Записи сессий и опросы внутри продукта | «Session replay, heatmaps, surveys» |
+| Error tracking, Logs | Исключения со stack’ом и logs через OpenTelemetry | «Error tracking и logs: пересечение с Sentry» |
+| Data warehouse: Sources | Подтянуть Stripe, Postgres, HubSpot и запрашивать вместе с событиями через SQL | «SQL, дашборды, alerts, PostHog AI» |
+| Destinations, Batch exports | Отправить события наружу: в реальном времени или пачками в хранилище | «Ingestion: от capture до ClickHouse», «Где PostHog на схеме системы» |
+| AI observability | Генерации, стоимость и latency LLM-вызовов как события PostHog | — |
+| PostHog AI, MCP | Ассистент внутри PostHog и MCP-сервер для Claude Code, Cursor и других agent’ов | «SQL, дашборды, alerts, PostHog AI» |
+
+## Event и properties
+
+**Event** — запись о том, что что-то произошло: у него есть имя, время, `distinct_id` того, кто это сделал, и произвольный набор **properties** — пар «ключ — значение». Event неизменяем: однажды записанный, он не редактируется (только удаляется целиком при запросе на удаление данных).
+
+```text role="c"
+// так событие выглядит после ingestion (упрощённо)
+{
+  "uuid": "0193f7c2-…",
+  "event": "project_created",              // имя: что произошло
+  "distinct_id": "usr_42",                  // кто сделал (идентификатор от SDK)
+  "timestamp": "2026-11-12T14:03:12.481Z",
+  "properties": {
+    "template": "kanban",                   // твои свойства
+    "is_first_project": true,
+    "$current_url": "https://app.acme.io/new",  // $ — свойства, которые добавил SDK
+    "$browser": "Chrome", "$os": "Mac OS X",
+    "$session_id": "0193f7b0-…",
+    "$geoip_country_code": "DE",           // добавил ingestion по IP
+    "$groups": { "company": "acme" }
+  },
+  "person_id": "0192aa01-…",                   // к какому человеку привязано
+  "person_properties": { "plan": "free", "email": "…" }  // снимок на момент события
+}
+```
+
+### Три вида properties
+
+- **Event properties** — описывают конкретное действие: какой шаблон выбран, сумма заказа, источник клика. Живут только на этом событии.
+- **Person properties** — описывают человека: email, тариф, дата регистрации. Хранятся на person и **копируются в каждое новое событие** как снимок.
+- **Group properties** — описывают компанию или workspace: размер, тариф аккаунта (см. раздел «Groups: аналитика по компаниям»).
+
+Префикс `$` означает, что свойство или событие системное: его создал SDK или PostHog. Например, `$pageview`, `$autocapture`, `$identify`, `$feature_flag_called`, `$exception`. Свои события и свойства называют без доллара.
+
+### Actions — именованные определения поверх events
+
+**Action** — правило, которое объединяет одно или несколько событий под понятным именем. Например, action «Нажал Купить» = `$autocapture` по кнопке с текстом «Купить» на `/pricing` **или** кастомное `checkout_started`. Actions применяются ретроактивно ко всей истории, поэтому через них можно начать анализировать клик, для которого никто не писал кода.
+
+## Person и distinct_id
+
+**Person** — запись о человеке в PostHog: внутренний `person_id`, person properties и список всех `distinct_id`, которые к нему привязаны. **distinct_id** — идентификатор, который присылает SDK с каждым событием. Один человек может иметь много `distinct_id`: анонимный id ноутбука, анонимный id телефона и id в базе приложения.
+
+<Figure caption="Воронка и retention считают людей по person_id, а не по distinct_id. Поэтому склейка id критична.">
+<svg aria-label="Один person с несколькими distinct_id и событиями" role="img" viewBox="0 0 760 250">
+<defs><marker id="m-ar1" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="210" x="16" y="20" />
+<text fill="currentColor" font-size="13" font-weight="600" x="30" y="44">Ноутбук, до регистрации</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="30" y="62">0193f7…a1 (анонимный)</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="210" x="16" y="96" />
+<text fill="currentColor" font-size="13" font-weight="600" x="30" y="120">После identify</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="30" y="138">usr_42 (из твоей базы)</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="210" x="16" y="172" />
+<text fill="currentColor" font-size="13" font-weight="600" x="30" y="196">Телефон, войдя</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="30" y="214">0193f9…c7 → usr_42</text>
+<path d="M226 48H300V124H318" fill="none" marker-end="url(#m-ar1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M226 124H318" fill="none" marker-end="url(#m-ar1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M226 200H300V124H318" fill="none" marker-end="url(#m-ar1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="236" y="38">distinct_id</text>
+<rect fill="var(--role-c-bg)" height="108" rx="8" stroke="var(--role-c)" stroke-width="2" width="190" x="320" y="70" />
+<text fill="currentColor" font-size="13" font-weight="600" x="336" y="96">Person</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="336" y="116">person_id: 0192aa01…</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="336" y="136">email: user@example.com</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="336" y="152">plan: free</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="336" y="168">initial_utm_source: google</text>
+<path d="M510 124H560" fill="none" marker-end="url(#m-ar1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<rect fill="var(--role-a-bg)" height="168" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="182" x="562" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="578" y="64">Все события человека</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="578" y="88">$pageview /pricing</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="578" y="106">$autocapture «Попробовать»</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="578" y="124">user_signed_up</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="578" y="142">project_created</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="578" y="160">$pageview (мобильный)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="578" y="186">→ одна строка в воронке</text>
+</svg>
+</Figure>
+
+### Анонимные и идентифицированные события
+
+По умолчанию в posthog-js стоит `person_profiles: 'identified_only'`: пока посетитель анонимен, события пишутся **без person profile**. Они дешевле и годятся для веб-аналитики (просмотры, источники, уникальные посетители по `distinct_id`). Как только вызван `identify`, создаётся person, и дальнейшие события становятся **identified**: по ним работают когорты, person properties и склейка устройств.
+
+<Note kind="warn" title="Почему это важно для денег">
+
+В прайсе identified events — отдельная надбавка поверх обычных событий. Поэтому писать person profile для каждого анонимного посетителя лендинга дорого и почти бесполезно. На бэкенде для системных событий («cron пересчитал отчёт») передают `$process_person_profile: false`.
+
+</Note>
+
+### Person properties: $set и $set_once
+
+Свойства человека меняют не отдельным API, а инструкциями внутри событий: `$set` перезаписывает значение, `$set_once` записывает только если ключа ещё нет (удобно для «первого источника»), `$unset` удаляет. `identify(id, props)` — по сути `$set` при склейке.
+
+<Note kind="warn" title="Порядок — по времени приёма, не по timestamp">
+
+Свойства применяются в том порядке, в котором PostHog обработал события. Если мобильное приложение было офлайн и прислало старое событие позже, его `$set` перезапишет более свежее значение. Для критичных полей (тариф) `$set` лучше отправлять с сервера, из источника правды.
+
+</Note>
+
+## identify, alias, reset: как анонимный становится известным
+
+Самый важный и самый частый источник кривых данных. 
+
+<Figure caption="Номера совпадают с шагами ниже.">
+<svg aria-label="Склейка анонимного distinct_id с id пользователя при identify" role="img" viewBox="0 0 820 236">
+<defs><marker id="m-ar2" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--role-d-bg)" height="96" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="180" x="10" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="24" y="54">Первый заход</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="24" y="74">SDK создал anon id</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="24" y="92">0193f7…a1</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="24" y="110">в cookie ph_…_posthog</text>
+<rect fill="var(--role-d-bg)" height="96" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="180" x="214" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="228" y="54">Анонимные события</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="228" y="74">$pageview /, /pricing</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="228" y="92">$autocapture</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="228" y="110">distinct_id = 0193f7…a1</text>
+<rect fill="var(--role-d-bg)" height="96" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="180" x="418" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="432" y="54">Регистрация</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="432" y="74">identify('usr_42')</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="432" y="92">шлёт $identify с</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="432" y="110">$anon_distinct_id</text>
+<rect fill="var(--role-c-bg)" height="96" rx="8" stroke="var(--role-c)" stroke-width="2" width="188" x="622" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="636" y="54">Ingestion</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="636" y="74">anon id и usr_42</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="636" y="92">→ один person</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="636" y="110">в Postgres</text>
+<path d="M190 78H212" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M394 78H416" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M598 78H620" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<circle cx="10" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="10" y="34">1</text>
+<circle cx="214" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="214" y="34">2</text>
+<circle cx="418" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="418" y="34">3</text>
+<circle cx="622" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="622" y="34">4</text>
+<rect fill="var(--role-d-bg)" height="70" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="180" x="418" y="150" />
+<text fill="currentColor" font-size="13" font-weight="600" x="432" y="174">Выход</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="432" y="194">reset()</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="432" y="210">новый anon id</text>
+<circle cx="418" cy="150" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="418" y="154">5</text>
+<path d="M508 126V148" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="622" y="170">следующий человек за тем же</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="622" y="186">компьютером не склеится</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="622" y="202">с usr_42</text>
+</svg>
+</Figure>
+
+1. **SDK создаёт анонимный id.** При первом `posthog.init` генерируется UUID, сохраняется в first-party cookie и localStorage. Пока человек не вошёл, это его `distinct_id`.
+2. **Анонимные события.** Просмотры и клики идут с этим id. При `identified_only` person ещё не создан.
+3. **identify.** После регистрации или входа вызывается `posthog.identify('usr_42', { email, plan })`. SDK отправляет событие `$identify`, где `distinct_id = usr_42`, а `$anon_distinct_id` = анонимный id. Дальше все события идут с `usr_42`.
+4. **Склейка в ingestion.** Worker смотрит в Postgres. Ни один id не известен — создаёт person и привязывает оба. Известен один — добавляет второй к тому же person. Известны оба (человек уже был идентифицирован на другом устройстве) — сливает два person в один, при конфликте свойств побеждает идентифицированный. Прошлые анонимные события тоже становятся частью этого человека, поэтому воронка «лендинг → регистрация» работает.
+5. **reset при выходе.** `posthog.reset()` стирает id и создаёт новый анонимный. Без него следующий человек за тем же компьютером будет записан как `usr_42`.
+
+### Правила, которые спасают данные
+
+- **distinct_id — стабильный внутренний id** из базы приложения (`usr_42` или UUID), а не email: email меняется. Email кладут в person properties.
+- **Вызывать identify после каждого входа**, на каждом устройстве, и как можно раньше. Повторный вызов с тем же id безопасен.
+- **Использовать одинаковый id на фронте и бэке**, иначе серверные события станут отдельным «человеком».
+- **Не использовать общий id** вроде `"anonymous"`, `"system"` или `"backend"`: всё сольётся в одного гигантского person, а capture начнёт отправлять такой поток в overflow-очередь (порог около 5000 событий в минуту на один id).
+- **alias** нужен редко: чтобы вручную связать два известных id, например старый id из прошлой системы с новым. В современных SDK почти всё покрывает `identify`.
+
+<Note kind="bad" title="Ошибка, которую делают все">
+
+Вызвать `identify` до того, как флаги вычислены для нужного человека, или наоборот проверять флаг до `identify`. Флаг считается по `distinct_id`, поэтому аноним и вошедший пользователь могут получить разные варианты эксперимента. Подробно — в разделе «Feature flags: как вычисляется флаг».
+
+</Note>
+
+## Groups: аналитика по компаниям
+
+В B2B платит не человек, а компания. Вопросы звучат так: «сколько **компаний** активны еженедельно», «в какой доле **workspace’ов** хотя бы один человек включил интеграцию». Для этого есть **groups**: событие привязывается не только к person, но и к сущности группы.
+
+```ts role="d"
+// после входа: человек работает в компании acme
+posthog.group('company', 'acme_17', { name: 'Acme', plan: 'team', seats: 24 })
+
+// дальше все события из браузера автоматически несут $groups: { company: 'acme_17' }
+posthog.capture('report_exported', { format: 'csv' })
+
+// на бэкенде группу передают явно
+client.capture({ distinctId: 'usr_42', event: 'invoice_paid', groups: { company: 'acme_17' } })
+```
+
+- **Group type** — вид группы: `company`, `workspace`, `project`. В проекте их может быть до пяти.
+- **Group key** — id конкретной группы, **group properties** — её свойства.
+- В любом отчёте можно переключить «считать по» с уникальных людей на уникальные компании. Retention компаний часто важнее retention людей.
+- Это отдельный add-on в тарифе: события с группами тарифицируются дополнительно.
+
+## Сессии
+
+**Сессия** — непрерывный отрезок активности одного человека. posthog-js сам ведёт `$session_id` и добавляет его к каждому событию. Новая сессия начинается после 30 минут бездействия (и, на всякий случай, не позже чем через 24 часа). Каждая вкладка дополнительно имеет `$window_id`.
+
+- **Session replay** привязан к `$session_id`: из любого события можно открыть запись именно этой сессии.
+- **Session properties** — вычисляемые свойства сессии: длительность, точка входа, первый UTM, был ли bounce. Их используют в web analytics и в фильтрах.
+- **Воронки можно ограничить** «в пределах одной сессии» или «в течение N дней» — это разные вопросы: «купил за один заход» и «купил за неделю».
+- **Backend-события** к сессии автоматически не привязаны. Чтобы видеть серверное событие внутри replay, нужно передать `$session_id` с фронта (например, заголовком) и поставить его в properties.
+
+## Autocapture и кастомные события
+
+Есть два способа получить события, и в нормальном проекте используют оба.
+
+<Cols>
+
+<Note title="Autocapture">
+
+- `$pageview` и `$pageleave`, включая переходы в SPA через History API.
+- `$autocapture`: клики по ссылкам и кнопкам, отправка форм, изменения в input’ах (без значений).
+- `$rageclick` (несколько быстрых кликов в одно место), `$dead_click` (клик без реакции).
+- Web Vitals, исключения (если включено), heatmap-данные.
+- **Плюс:** данные с первого дня и ретроактивно, без кода. **Минус:** событие описывает DOM, а не смысл.
+
+</Note>
+
+<Note title="Кастомные события">
+
+- Вызов `posthog.capture` с именем события и свойствами, например `project_created` и `template: 'kanban'`.
+- Смысловое имя и нужные свойства: сумма, тариф, тип.
+- Можно отправить с сервера — там, где живёт правда (оплата, создание записи в БД).
+- **Плюс:** стабильно при редизайне, понятно всем. **Минус:** нужен код и дисциплина нейминга.
+
+</Note>
+
+</Cols>
+
+### Как устроен $autocapture
+
+При клике SDK поднимается от элемента вверх по DOM и записывает цепочку `elements_chain`: теги, классы, id, атрибуты, текст элемента. Позже в UI создаётся action «клик по кнопке с текстом “Купить”» или по селектору, и PostHog находит все такие события в истории.
+
+<Note kind="warn" title="Почему одного autocapture мало">
+
+Поменяли текст кнопки с «Купить» на «Оформить» или CSS-класс после редизайна — action перестал совпадать, график упал «в ноль». Для ключевых событий воронки (регистрация, активация, оплата) всегда нужны кастомные события. Autocapture остаётся для исследований и для «а кто-нибудь вообще жмёт эту кнопку?».
+
+</Note>
+
+### Стабильные селекторы для autocapture
+
+Чтобы опираться на autocapture, важные элементы помечают атрибутом `data-ph-capture-attribute-*`: его значение попадёт в свойства события. Например, `<button data-ph-capture-attribute-cta="hero-signup">` даст свойство `cta: hero-signup`, которое переживёт редизайн. Чувствительные блоки исключают классом `ph-no-capture`.
+
+## Подключение SDK: React, Next.js, бэкенд
+
+### Next.js (App Router)
+
+В свежих версиях Next.js самый простой путь — файл `instrumentation-client.ts`: он выполняется в браузере до гидратации, отдельный provider не нужен.
+
+```ts title="instrumentation-client.ts" role="d"
+import posthog from 'posthog-js'
+
+posthog.init(process.env.NEXT_PUBLIC_POSTHOG_TOKEN!, {
+  api_host: '/ingest',                    // свой домен через reverse proxy (см. раздел «Блокировщики и reverse proxy»)
+  ui_host: 'https://eu.posthog.com',     // чтобы ссылки из toolbar вели в EU Cloud
+  defaults: '2026-08-30',                 // снимок рекомендованных настроек; бери дату из docs
+  person_profiles: 'identified_only',
+  capture_exceptions: true,               // error tracking
+})
+```
+
+### React (Vite, CRA и т.п.)
+
+```ts role="d"
+import posthog from 'posthog-js'
+import { PostHogProvider } from 'posthog-js/react'
+
+posthog.init(import.meta.env.VITE_POSTHOG_TOKEN, { api_host: 'https://eu.i.posthog.com', defaults: '2026-08-30' })
+
+createRoot(root).render(<PostHogProvider client={posthog}><App /></PostHogProvider>)
+
+// в компонентах
+const posthog = usePostHog()
+const variant = useFeatureFlagVariantKey('new-onboarding')  // 'control' | 'test' | undefined
+
+async function onSignup(user) {
+  posthog.capture('user_signed_up', { method: 'google' })
+  posthog.identify(user.id, { email: user.email, plan: 'free' })
+  posthog.group('company', user.companyId)
+}
+function onLogout() { posthog.reset() }
+```
+
+### Что SDK делает внутри браузера
+
+1. **init** читает или создаёт `distinct_id` и `$session_id` в persistence (по умолчанию `localStorage+cookie`, cookie first-party).
+2. **Запрос на `/flags`** с конфигом проекта: включён ли replay, какие surveys показать, значения feature flags.
+3. **Обогащение.** К каждому событию добавляются `$current_url`, браузер, ОС, размер экрана, referrer, UTM, `$session_id`, super properties (свойства, зарегистрированные через `posthog.register` один раз для всех событий).
+4. **before_send.** Функция приложения может изменить событие или выбросить его — место для вычистки PII.
+5. **Очередь и batch.** События копятся и уходят сжатым POST’ом пачками. На закрытии страницы — через `sendBeacon`, чтобы не потерять `$pageleave`.
+6. **Retry.** При ошибке сети SDK повторяет отправку. Если запрос заблокирован расширением, событие потеряно навсегда.
+
+### Бэкенд (Node.js)
+
+```ts role="d"
+import { PostHog } from 'posthog-node'
+
+const ph = new PostHog(process.env.POSTHOG_TOKEN, { host: 'https://eu.i.posthog.com' })
+
+// webhook Stripe: оплата подтверждена — источник правды здесь, а не в браузере
+ph.capture({
+  distinctId: user.id,                          // тот же id, что в identify на фронте
+  event: 'subscription_started',
+  properties: { plan: 'pro', mrr: 49, $set: { plan: 'pro' } },
+  groups: { company: user.companyId },
+})
+
+// системное событие без person profile — дешевле и не плодит «людей»
+ph.capture({ distinctId: 'cron_weekly_digest', event: 'digest_sent',
+  properties: { count: 1830, $process_person_profile: false } })
+
+// serverless / скрипт: дождаться отправки буфера перед выходом
+await ph.shutdown()
+```
+
+Серверный SDK не знает ни браузера, ни сессии, ни URL: всё, что нужно для анализа, передаётся свойствами. Зато серверные события не режут блокировщики, и их нельзя подделать из DevTools.
+
+<Note title="Токен проекта не секрет">
+
+Project token (раньше «project API key», начинается с `phc_`) лежит в bundle’е браузера и позволяет только писать события, как DSN в Sentry. Секретны **personal API key** (чтение данных, API) и **feature flags secure API key** (локальное вычисление флагов). Их держат только на сервере.
+
+</Note>
+
+## Ingestion: от capture до ClickHouse
+
+Ingestion — цепочка сервисов, через которую каждое событие проходит между HTTP-запросом SDK и строкой в таблице. Идея та же, что у Relay и Kafka в Sentry: быстро принять и ответить, а тяжёлую работу сделать асинхронно.
+
+<Figure caption="Номера совпадают с шагами ниже. Схема по официальному описанию ingestion pipeline PostHog.">
+<svg aria-label="Путь события: SDK, capture, Kafka, ingestion worker с Postgres, Kafka, ClickHouse, destinations" role="img" viewBox="-12 0 844 300">
+<defs><marker id="m-ar3" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--role-d-bg)" height="76" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="120" x="0" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="12" y="64">SDK</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="12" y="84">batch, gzip,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="12" y="100">POST, beacon</text>
+<rect fill="var(--role-b-bg)" height="76" rx="8" stroke="var(--role-b)" stroke-width="1.25" width="124" x="146" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="158" y="64">Capture (Rust)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="158" y="84">токен, распаковка,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="158" y="100">сразу 200</text>
+<rect fill="var(--role-c-bg)" height="76" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="96" x="296" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="308" y="64">Kafka</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="308" y="84">ingestion</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="308" y="100">/ overflow</text>
+<rect fill="var(--role-c-bg)" height="164" rx="8" stroke="var(--role-c)" stroke-width="2" width="194" x="418" y="20" />
+<text fill="currentColor" font-size="13" font-weight="600" x="430" y="44">Ingestion worker (Node)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="430" y="68">а · transformations: GeoIP,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="430" y="84">    фильтры, свои функции</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="430" y="104">б · person processing:</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="430" y="120">    identify, merge, $set</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="430" y="140">в · event processing:</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="430" y="156">    groups, анонимизация IP</text>
+<rect fill="var(--surface)" height="56" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="170" x="430" y="210" />
+<text fill="currentColor" font-size="13" font-weight="600" x="442" y="234">Postgres</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="442" y="252">persons, distinct_ids</text>
+<path d="M515 184V208" fill="none" marker-end="url(#m-ar3)" marker-start="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<rect fill="var(--role-c-bg)" height="76" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="80" x="638" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="650" y="64">Kafka</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="650" y="84">events</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="650" y="100">json</text>
+<rect fill="var(--role-c-bg)" height="76" rx="8" stroke="var(--role-c)" stroke-width="2" width="94" x="738" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="748" y="64">ClickHouse</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="748" y="84">таблица</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="748" y="100">events</text>
+<rect fill="var(--role-a-bg)" height="76" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="194" x="638" y="160" />
+<text fill="currentColor" font-size="13" font-weight="600" x="650" y="184">Destinations</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="650" y="204">webhooks, Slack, HubSpot,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="650" y="220">Customer.io</text>
+<path d="M120 78H144" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M270 78H294" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M392 78H416" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M612 78H636" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M718 78H736" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M612 160H624V198H636" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.7" stroke-width="1.25" />
+<circle cx="0" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="0" y="44">1</text>
+<circle cx="146" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="146" y="44">2</text>
+<circle cx="296" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="296" y="44">3</text>
+<circle cx="418" cy="20" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="418" y="24">4</text>
+<circle cx="738" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="738" y="44">5</text>
+<circle cx="638" cy="160" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="638" y="164">6</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="0" y="148">Replays идут отдельным</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="0" y="164">потоком в object storage,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="0" y="180">флаги — через /flags</text>
+</svg>
+</Figure>
+
+1. **SDK отправляет batch.** Пачка событий, сжатая, на хост из `api_host`: `eu.i.posthog.com`, `us.i.posthog.com` или собственный reverse proxy.
+2. **Capture-сервис на Rust** проверяет токен проекта, распаковывает и нормализует события и кладёт их в Kafka. Ответ `200` уходит сразу, до какой-либо обработки. Задача этого шага — быть максимально простым, чтобы не терять события. Если один `distinct_id` стабильно шлёт больше ~5000 событий в минуту, поток уходит в overflow-топик: порядок не гарантируется, person processing пропускается, а в UI появляется ingestion warning. Ничего не теряется.
+3. **Kafka** хранит события, пока worker’ы их не обработают. Если обработка тормозит или падает, события ждут в очереди, а не пропадают.
+4. **Ingestion worker** (Node.js) проводит событие через три стадии. **Transformations**: GeoIP, фильтры, собственные функции на Hog — это единственный момент, когда событие можно изменить или выбросить. **Person processing**: по `distinct_id` найти или создать person в Postgres, обработать `$identify` и merge, применить `$set`. Для событий с `$process_person_profile: false` этот шаг пропускается. **Event processing**: добавить свойства групп, анонимизировать IP по настройкам проекта.
+5. **Запись в ClickHouse.** Событие вместе со снимком person properties кладётся в другой Kafka-топик, и ClickHouse сам забирает его оттуда в таблицу `events`. Через несколько секунд событие видно в Activity и отчётах.
+6. **Destinations.** После записи событие уходит в включённые назначения: webhook, Slack, HubSpot. Здесь оно уже неизменно: менять или отбрасывать — только на шаге 4.
+
+<Note title="Что из этого следует на практике">
+
+Событие появляется в отчётах с задержкой в секунды–минуты, а не мгновенно. Изменить уже записанное событие нельзя. Правила transformations не применяются к истории. Ошибки склейки (общий id, поздний identify) тоже не исправляются задним числом — их надо предотвращать.
+
+</Note>
+
+## Как данные лежат в ClickHouse
+
+**ClickHouse** — колоночная аналитическая СУБД. Колоночная значит, что значения одной колонки хранятся подряд: чтобы посчитать «сколько раз было `project_created` по дням», база читает только колонки `event` и `timestamp`, а не все строки целиком. Поэтому запросы по миллиардам событий отвечают за секунды, а дорогие транзакции и обновления строк ей противопоказаны — отсюда неизменяемость событий.
+
+| Где | Что хранится | Почему там |
+| --- | --- | --- |
+| ClickHouse `events` | Все события: имя, время, `distinct_id`, `person_id`, properties как JSON, снимок person properties | Огромный объём, только добавление, агрегатные запросы |
+| ClickHouse `persons`, `groups` | Копии persons и групп для джойнов в запросах | Чтобы фильтровать по текущим свойствам человека |
+| Postgres | Persons и маппинг `distinct_id → person_id`, настройки, флаги, дашборды | Нужны транзакции и точечные обновления при склейке |
+| Object storage | Session replay snapshots | Большие blobs, читаются по одной записи |
+
+### Свойство «на момент события» или «сейчас»
+
+Так как в событии лежит снимок person properties, фильтр «plan = pro» по умолчанию значит «был pro **в момент события**». Это правильно для вопроса «как вели себя люди на тарифе pro», но неожиданно, если нужны «люди, которые **сейчас** на pro». В настройках проекта есть режим, который определяет, какие свойства используют отчёты (на момент события или текущие), а в SQL текущие свойства всегда можно взять из таблицы `persons`.
+
+## Trends: сколько и как меняется
+
+Trends — график количества событий или уникальных людей во времени. Самый частый insight и основа дашбордов.
+
+- **Series** — что считаем: событие или action. Можно несколько линий на одном графике.
+- **Агрегация:** total count, unique users, unique groups (компании), WAU/MAU, а также сумма, среднее или перцентиль по числовому свойству (например, средний чек по `amount`).
+- **Breakdown** — разбить по свойству: по стране, браузеру, тарифу, варианту флага, когорте.
+- **Formula** — арифметика над series: `B / A` даёт долю, например, «экспортировавших среди активных».
+- **Сравнение с прошлым периодом** и аннотации: отметка «релиз нового онбординга 3 ноября» прямо на графике.
+
+Рядом живут ещё два простых insight’а: **stickiness** (сколько дней из периода человек был активен — показывает привычку) и **lifecycle** (новые, вернувшиеся, воскресшие, ушедшие; см. раздел «Retention и lifecycle: возвращаются ли люди»).
+
+## Funnels: где теряем людей
+
+Воронка — последовательность шагов, для каждого из которых PostHog считает, сколько людей дошли до него **после** предыдущего, в пределах окна конверсии.
+
+<Figure caption="Пример. Номера — шаги воронки; слабое место подсвечено.">
+<svg aria-label="Воронка из четырёх шагов с конверсией" role="img" viewBox="0 0 760 250">
+<rect fill="var(--role-c-bg)" height="38" rx="6" stroke="var(--role-c)" stroke-width="1.25" width="700" x="20" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="34" y="54">Посетил /pricing</text><text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="610" y="54">10 000 · 100%</text>
+<rect fill="var(--role-c-bg)" height="38" rx="6" stroke="var(--role-c)" stroke-width="1.25" width="364" x="20" y="82" />
+<text fill="currentColor" font-size="13" font-weight="600" x="34" y="106">user_signed_up</text><text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="400" y="106">5 200 · 52%</text>
+<rect fill="var(--role-e-bg)" height="38" rx="6" stroke="var(--role-e)" stroke-width="1.25" width="140" x="20" y="134" />
+<text fill="currentColor" font-size="13" font-weight="600" x="34" y="158">project_created</text><text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="176" y="158">2 000 · 20% (38% от шага 2)</text>
+<rect fill="var(--role-c-bg)" height="38" rx="6" stroke="var(--role-c)" stroke-width="1.25" width="91" x="20" y="186" />
+<text fill="currentColor" font-size="13" font-weight="600" x="34" y="210">paid</text><text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="128" y="210">1 300 · 13% (65% от шага 3)</text>
+<circle cx="20" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="20" y="34">1</text>
+<circle cx="20" cy="82" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="20" y="86">2</text>
+<circle cx="20" cy="134" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="20" y="138">3</text>
+<circle cx="20" cy="186" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="20" y="190">4</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="470" y="158">← самая большая потеря: 62%</text>
+</svg>
+</Figure>
+
+1. **Вход в воронку.** Считаются люди, у которых был первый шаг в выбранном периоде.
+2. **Регистрация.** Работает только если `identify` склеил аноним с пользователем, иначе посетитель и зарегистрированный — разные люди, и конверсия будет близка к нулю.
+3. **Активация.** Здесь теряется больше всего. Следующий шаг: открыть **drop-off** — список людей, не дошедших до шага, и их replays.
+4. **Оплата** часто приходит с сервера — снова важен одинаковый `distinct_id` на фронте и бэке.
+
+### Настройки, которые меняют ответ
+
+| Настройка | Что значит |
+| --- | --- |
+| Conversion window | За какое время от первого шага нужно пройти воронку: 1 час, 14 дней. Короткое окно — «за один заход», длинное — «вообще» |
+| Step order | **Sequential** — шаги по порядку, другие события между ними допустимы. **Strict** — без чужих событий между шагами. **Any order** — в любом порядке |
+| Aggregation | По людям или по компаниям (groups) |
+| Breakdown | Сравнить воронки по каналу привлечения, устройству, варианту эксперимента |
+| Exclusion steps | Исключить людей, сделавших что-то между шагами, например «открыл страницу отмены» |
+| Time to convert | Распределение времени между шагами: медиана, хвост |
+| Correlation | Какие события и свойства чаще встречаются у прошедших или у отвалившихся. Это подсказка для гипотез, а не доказательство причины |
+
+## Retention и lifecycle: возвращаются ли люди
+
+Retention-insight делит людей на **когорты** по дате первого события (например, неделя регистрации) и показывает, какая доля каждой когорты сделала **возвратное событие** в следующие периоды.
+
+| Когорта (неделя регистрации) | Людей | Неделя 0 | 1 | 2 | 3 | 4 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 13 окт | 1 240 | 100% | 41% | 29% | 24% | 23% |
+| 20 окт | 1 310 | 100% | 40% | 28% | 24% | |
+| 3 ноя (новый онбординг) | 1 280 | 100% | 52% | | | |
+
+Читают таблицу двумя способами. **По строке**: как когорта затухает. Плато на 23–24% — хороший знак, значит, у продукта есть ядро постоянных пользователей. **По столбцу**: сравнивать когорты между собой. Неделя 1 выросла с 40% до 52% после нового онбординга — но без A/B-теста это лишь корреляция.
+
+- **Стартовое и возвратное событие** выбирают осмысленно: «зарегистрировался» → «создал или отредактировал документ», а не «$pageview» → «$pageview».
+- **Режим:** first time (когорта по первому разу) или recurring (по каждому разу).
+- **Lifecycle** раскладывает активных по типам: new, returning, resurrecting, dormant. Если рост держится только на new — продукт как дырявое ведро.
+
+## Paths и cohorts
+
+### Paths: что люди делают на самом деле
+
+Paths строит граф переходов между страницами или событиями: откуда приходят на страницу и куда уходят после. Можно задать стартовую или конечную точку: «что делали люди за 5 шагов до отмены подписки». Полезно, когда неизвестно, какую воронку строить. Из воронки можно открыть paths между двумя шагами: «что делали те, кто не создал проект после регистрации».
+
+### Cohorts: сохранённые группы людей
+
+**Cohort** — именованный список людей по условию. Используется как фильтр и breakdown во всех insight’ах, как условие таргетинга флага или опроса.
+
+<Cols>
+
+<Note title="Динамическая">
+
+- По свойствам: `plan = pro`, страна DE.
+- По поведению: «делал `report_exported` 3+ раза за 30 дней», «не заходил 14 дней».
+- Пример: «power users», «на грани оттока».
+
+</Note>
+
+<Note title="Статическая">
+
+- Загружается CSV или замораживается из динамической.
+- Пример: «участники бета-теста», «клиенты из интервью».
+- Не меняется сама.
+
+</Note>
+
+</Cols>
+
+## SQL, дашборды, alerts, PostHog AI
+
+### SQL (диалект HogQL)
+
+Когда конструктора не хватает, пишут SQL. Это диалект ClickHouse SQL с удобствами PostHog: обращение к свойствам через точку, доступ к person и groups без явных джойнов, защита от запросов к чужим проектам. Его же используют внутри insight’ов как выражения для фильтров и breakdown’ов.
+
+```text role="c"
+-- активация по каналу: какая доля зарегистрировавшихся создала проект за 7 дней
+SELECT
+  s.source,
+  count() AS signed_up,
+  countIf(p.created_at BETWEEN s.signed_at AND s.signed_at + INTERVAL 7 DAY) AS activated,
+  round(activated / signed_up * 100, 1) AS pct
+FROM (
+  SELECT person_id,
+    any(person.properties.$initial_utm_source) AS source,   -- свойство человека через точку
+    min(timestamp) AS signed_at
+  FROM events
+  WHERE event = 'user_signed_up' AND timestamp > now() - INTERVAL 37 DAY
+  GROUP BY person_id
+) AS s
+LEFT JOIN (
+  SELECT person_id, min(timestamp) AS created_at
+  FROM events WHERE event = 'project_created'
+  GROUP BY person_id
+) AS p ON s.person_id = p.person_id
+WHERE s.signed_at < now() - INTERVAL 7 DAY          -- у всех было 7 полных дней
+GROUP BY s.source
+ORDER BY signed_up DESC
+```
+
+Через **Sources** в те же запросы попадают внешние таблицы: Stripe (подписки и платежи), собственный Postgres, HubSpot. Тогда «retention по MRR» или «активность клиентов, которые продлились» считается одним SQL без отдельного warehouse.
+
+### Дашборды и alerts
+
+- **Dashboard** — набор insight’ов с общими фильтрами по дате и свойствам. Типичные: «North star и входные метрики», «Онбординг», «Здоровье конкретной фичи».
+- **Subscriptions** присылают дашборд или insight по email или в Slack по расписанию.
+- **Insight alerts** срабатывают, когда значение выходит за порог: «регистраций за день меньше 100». Это не замена alerts в Sentry: проверка периодическая, а не по каждому событию.
+- **Notebooks** собирают insight’ы, replays и текст в документ-исследование.
+
+### PostHog AI и MCP
+
+**PostHog AI** — ассистент внутри приложения: строит insight’ы и SQL по описанию на естественном языке, создаёт эксперименты и суммирует их результаты, ищет в replays, разбирает logs. Тарифицируется в кредитах с небольшим бесплатным лимитом. **PostHog MCP** даёт то же агентам снаружи: из Claude Code или Cursor можно спросить про метрику, создать флаг, когорту или workflow, не открывая UI.
+
+<Note kind="warn" title="AI не исправит плохой трекинг">
+
+Ассистент пишет корректный SQL к тому, что есть. Если события называются `click_btn_2`, а identify вызывается не везде, ответ будет быстрым и неверным. Хороший tracking plan нужен AI так же, как человеку.
+
+</Note>
+
+## Feature flags: как вычисляется флаг
+
+**Feature flag** — условие, которое решает, видит ли конкретный пользователь фичу (boolean) или какой вариант видит (multivariate: `control`, `test`, `test-2`). Код спрашивает у SDK значение и ветвится. Флаг меняется в UI без deploy’я.
+
+### Зачем они продукту
+
+- **Постепенная раскатка:** 5% → 25% → 100%, с откатом за секунду, если метрики или ошибки пошли не туда.
+- **Таргетинг:** только сотрудникам, только тарифу enterprise, только Германии, только когорте beta.
+- **Kill switch** для рискованной интеграции.
+- **Основа экспериментов** (раздел «Эксперименты (A/B): как флаг становится доказательством»), **surveys** и **early access** — у всех под капотом тот же механизм.
+
+<Figure caption="Номера совпадают с шагами ниже.">
+<svg aria-label="Вычисление флага: условия, хеш distinct_id и ключа, бакет, вариант" role="img" viewBox="0 0 820 250">
+<defs><marker id="m-ar5" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--role-d-bg)" height="90" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="170" x="10" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="24" y="54">Вход</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="24" y="74">distinct_id: usr_42</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="24" y="92">properties: country DE,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="24" y="108">plan free, groups</text>
+<rect fill="var(--role-c-bg)" height="90" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="180" x="210" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="224" y="54">Release conditions</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="224" y="74">группа условий подходит?</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="224" y="92">«country = DE»</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="224" y="108">rollout 50%</text>
+<rect fill="var(--role-c-bg)" height="90" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="180" x="420" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="434" y="54">Хеш</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="434" y="74">hash(key + id)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="434" y="92">→ число 0…1</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="434" y="108">= 0.37</text>
+<rect fill="var(--role-f-bg)" height="90" rx="8" stroke="var(--role-f)" stroke-width="1.25" width="180" x="630" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="644" y="54">Результат</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="644" y="74">0.37 &lt; 0.50 → в rollout</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="644" y="92">второй хеш → вариант</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="644" y="108">'test'</text>
+<path d="M180 75H208" fill="none" marker-end="url(#m-ar5)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M390 75H418" fill="none" marker-end="url(#m-ar5)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M600 75H628" fill="none" marker-end="url(#m-ar5)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<circle cx="10" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="10" y="34">1</text>
+<circle cx="210" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="210" y="34">2</text>
+<circle cx="420" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="420" y="34">3</text>
+<circle cx="630" cy="30" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="630" y="34">4</text>
+<rect fill="var(--surface)" height="30" rx="4" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="390" x="420" y="150" />
+<rect fill="var(--role-f-bg)" height="30" rx="4" stroke="var(--role-f)" stroke-width="1.25" width="195" x="420" y="150" />
+<line stroke="currentColor" stroke-width="2" x1="564" x2="564" y1="144" y2="186" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="426" y="170">в rollout (0–0.5)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="622" y="170">вне rollout → false</text>
+<text fill="currentColor" font-family="var(--font-mono)" font-size="11.5" x="548" y="202">0.37</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="420" y="228">Тот же id и ключ дают тот же результат везде</text>
+</svg>
+</Figure>
+
+1. **Вход:** `distinct_id`, person properties, groups. Чего нет во входе, того флаг не знает.
+2. **Release conditions.** Флаг — список групп условий, проверяются по порядку. Подошла группа — дальше её процент rollout’а.
+3. **Детерминированный хеш** от ключа флага и `distinct_id` превращается в число от 0 до 1. Никакой случайности при каждом запросе: один и тот же человек всегда попадает в один и тот же «бакет».
+4. **Результат.** Если число меньше процента — флаг включён. Для multivariate отдельный хеш распределяет по вариантам. Увеличение rollout’а с 20% до 50% не перемешивает тех, кто уже был внутри.
+
+### Где вычислять: три режима
+
+| Режим | Как работает | Когда |
+| --- | --- | --- |
+| Remote, в браузере | posthog-js при init делает запрос на `/flags`, получает значения всех флагов и кеширует. До ответа `getFeatureFlag()` возвращает `undefined` — это «ещё не вычислено», а не «выключено» | Простые UI-флаги, где мигание не страшно |
+| Local evaluation, на сервере | Серверный SDK раз в 30 секунд скачивает определения флагов и считает их у себя в процессе, без сетевого запроса на проверку. Нужен feature flags secure API key. Тарифицируются скачивания определений, а не проверки, поэтому дешевле | Рекомендуемый вариант по умолчанию для бэкенда и SSR |
+| Bootstrap | Сервер вычисляет флаги и передаёт их в `posthog.init({ bootstrap: { distinctID, featureFlags } })`. Значения есть до первого рендера | Флаги, влияющие на первый экран: эксперименты с лендингом, онбординг |
+
+<Note kind="warn" title="Флаг — это зависимость, в отличие от аналитики">
+
+Если события не дошли, данные потеряны. Если флаг не вычислился, пользователь увидел не тот интерфейс. Поэтому для флага всегда задают значение по умолчанию на случай `undefined`, вычисляют его на сервере локально (тогда недоступность PostHog не влияет на уже скачанные определения), не оставляют блокировщики на пути флагов (для них есть отдельный `flags_api_host`) и удаляют код флага после полной раскатки: иначе код обрастает мёртвыми ветками.
+
+</Note>
+
+## Эксперименты (A/B): как флаг становится доказательством
+
+Воронка показывает, что после релиза конверсия выросла. Но в ту же неделю могли быть праздники, новая рекламная кампания или упал конкурент. **A/B-тест** убирает эти объяснения: в одно и то же время случайная половина людей видит старое, половина — новое. Если разница есть и она больше случайного шума, причина — изменение.
+
+### Из чего состоит эксперимент в PostHog
+
+- **Hypothesis и feature flag** с вариантами `control` и `test`. PostHog создаёт флаг сам.
+- **Exposure** — момент, когда человек реально увидел вариант. По умолчанию это событие `$feature_flag_called`, которое SDK шлёт при первой проверке флага. В анализ попадают только exposed: тот, кто не дошёл до экрана с онбордингом, не может на него реагировать.
+- **Метрики:** primary (ради неё тест), secondary и guardrail (не должны ухудшиться: выручка, отмены, ошибки). Типы: funnel (конверсия), mean (среднее, например, выручка на человека), ratio.
+- **Статистика:** по умолчанию **Bayesian** — показывает вероятность, что вариант лучше, и credible interval. Можно переключить на **frequentist** — p-value и confidence interval. Есть CUPED (снижение дисперсии за счёт данных до эксперимента — быстрее достигается значимость) и holdouts (группа, которая долго не видит изменений).
+
+### Связь с аналитикой
+
+Каждое событие после вычисления флага несёт свойство `$feature/new-onboarding: 'test'`. Поэтому любой insight можно разбить по варианту, открыть replays людей из `test`, построить retention по вариантам. Эксперимент — не отдельная система, а флаг плюс аналитика на тех же событиях.
+
+### Где эксперименты ломаются
+
+| Проблема | Что происходит | Как избежать |
+| --- | --- | --- |
+| Peeking | Результат смотрят каждый день и останавливают тест при первой «значимости», поэтому шанс ложного победителя растёт | Заранее определить размер выборки и длительность, минимум неделя ради дней недели |
+| SRM (sample ratio mismatch) | Ожидали 50/50, получили 54/46 — что-то сломано в назначении или exposure | PostHog предупреждает. Нужно искать причину, а результат не интерпретировать |
+| Смена id посреди теста | Аноним получил `control`, после `identify` — `test`; человек видел оба | Проверять флаг после identify или использовать persist across authentication |
+| Много метрик | Из 20 метрик одна «значима» случайно | Одна primary, остальные — для контроля |
+| Мигание | Первый кадр показывает `control`, потом прыгает на `test` | Bootstrap или серверное вычисление |
+
+Для простых визуальных изменений (текст, цвет, картинка) есть **no-code web experiments** через toolbar, без deploy’я. Для всего, что затрагивает логику, — флаг в коде.
+
+## Session replay, heatmaps, surveys
+
+#### Session replay — что человек видел и делал
+
+Это не видео. SDK (на основе библиотеки rrweb) делает снимок DOM при загрузке, а потом записывает только изменения: мутации DOM, движения мыши, скролл, ввод. Плеер восстанавливает страницу из этих данных. Дополнительно пишутся console logs и сетевые запросы. Для мобильных приложений — отдельная реализация через снимки экрана или view hierarchy.
+
+По умолчанию значения во всех input’ах маскируются. Текст страницы можно маскировать целиком или частично через классы и селекторы.
+
+**Как использовать:** не смотреть записи подряд, а прыгать из insight’а: «покажи replays тех, кто отвалился на шаге 3», «replays с rage clicks на /checkout». **Стоимость:** на большом трафике включают сэмплирование и условия (только с ошибкой, только при определённом флаге, минимальная длительность). **Replay vision** — AI просматривает записи по заданному описанию и находит нужные моменты.
+
+#### Heatmaps и toolbar
+
+Toolbar открывается поверх сайта и показывает, куда кликают, до какого места скроллят, какие элементы получают rage clicks. Там же создаются actions по клику на элемент и запускаются no-code эксперименты.
+
+#### Surveys — спросить прямо
+
+Опросы внутри продукта: NPS, CSAT, выбор из вариантов, свободный текст. Показываются по условиям таргетинга, которые работают через тот же механизм флагов: «после 3-го экспорта отчёта», «тем, кто был в `test`», «ушедшим с тарифа». Ответ — это событие `survey sent` с привязкой к person, так что NPS можно разбить по тарифу или связать с retention.
+
+**Типичная связка:** воронка показала падение → replays показали, что люди долго стоят на форме → опрос «что вам помешало?» на этом шаге.
+
+## Error tracking и logs: пересечение с Sentry
+
+В 2025–2026 PostHog развил error tracking до полноценного продукта: исключения отправляются как события `$exception`, группируются в issues, stack’и деобфусцируются через source maps (загружаются `posthog-cli`), есть alerts в Slack и webhook, назначение и статусы. Рядом — **Logs** (приём через OpenTelemetry) и distributed tracing.
+
+| | Sentry | PostHog error tracking |
+| --- | --- | --- |
+| Центр модели | Issue, release, commit, trace | Person: кто видел ошибку и что он делал до и после |
+| Сильная сторона | Grouping, regressions по release, tracing через сервисы, профилирование, глубина SDK и Seer | Связь с replay, воронками и флагами: «эта ошибка у тех, кто в варианте `test`, и они отваливаются из воронки» |
+| Бесплатно в месяц | 5K ошибок | 100K исключений |
+| Зрелость | Основной продукт больше 10 лет | Молодой продукт. Независимое сравнение Better Stack (октябрь 2026): Sentry лучше в grouping, tracing и выявлении regressions, PostHog — по бесплатному объёму и контексту сессии |
+
+<Note title="Как выбирать">
+
+Маленькая команда и продукт, где важнее «как ошибки влияют на пользователей», — одного PostHog может хватить. Если есть backend из нескольких сервисов, on-call и требования к MTTR — Sentry остаётся для технической стороны, а PostHog для продуктовой. Можно связать их: передавать один и тот же user id в оба, а в Sentry добавить ссылку на PostHog person или replay.
+
+</Note>
+
+## Tracking plan
+
+**Tracking plan** — документ (таблица), где для каждого события записано: имя, что оно значит, когда отправляется, откуда (клиент или сервер), какие свойства и их типы, кто владелец. Это контракт между продактом, который задаёт вопросы, и разработчиком, который отправляет события.
+
+### Как его составить: от вопросов к событиям
+
+1. **Цели и метрики.** Начинать нужно не с событий, а с вопросов: north star, activation, retention, монетизация. «Какая доля новых команд пригласила коллегу в первую неделю?»
+2. **Ключевой путь.** Описать шаги пользователя к ценности: регистрация → создание workspace → первый проект → приглашение → оплата.
+3. **События на шагах.** Для каждого шага одно событие с понятным именем. Не больше. Обычно хватает 15–30 кастомных событий на весь продукт.
+4. **Свойства.** Что понадобится для breakdown’а: метод регистрации, шаблон, тариф, число мест. Типы и допустимые значения.
+5. **Identity и группы.** Где вызывается identify, какой id, какие group types.
+6. **Источник.** Клиент или сервер для каждого события (раздел «Что трекать, что нет, клиент или сервер»).
+7. **Проверка и владелец.** Как QA проверяет событие (Activity в PostHog, debug-режим), кто отвечает, если сломалось.
+
+| Событие | Когда | Откуда | Свойства |
+| --- | --- | --- | --- |
+| `user_signed_up` | Аккаунт создан в БД | сервер | `method`: email \| google \| sso; `invited`: bool |
+| `workspace_created` | Создан workspace | сервер | `workspace_id`, `source`: onboarding \| settings |
+| `project_created` | Создан проект | сервер | `template`, `is_first_project` |
+| `teammate_invited` | Отправлено приглашение | сервер | `role`, `invite_count` |
+| `onboarding_step_viewed` | Показан шаг онбординга | клиент | `step`: 1–5, `step_name` |
+| `subscription_started` | Webhook оплаты подтверждён | сервер | `plan`, `interval`, `mrr`; `$set: { plan }` |
+
+Где держать: в репозитории (YAML рядом с кодом, из которого генерируются типы для TypeScript), в Notion или прямо в PostHog — у событий и свойств есть описания, теги и статус «verified» в разделе **Data management**. Главное — один источник правды, который обновляется в том же PR, где меняется событие.
+
+## Нейминг событий и свойств
+
+Правило, которое рекомендует сам PostHog и большинство аналитиков: **объект + действие в прошедшем времени**, snake_case, всё строчными. Событие описывает то, что уже произошло.
+
+<Cols>
+
+<Note title="Хорошо">
+
+- `project_created`, `invite_sent`, `report_exported`
+- `checkout_started`, `subscription_cancelled`
+- Свойства: `plan`, `is_first_project`, `item_count`, `signed_up_at`
+- Булевы с `is_` / `has_`, даты с `_at`, количества с `_count`
+
+</Note>
+
+<Note title="Плохо">
+
+- `Click Button`, `btn_2_click` — что за кнопка?
+- `Signup`, `sign_up`, `user signed up` — три события про одно
+- `clicked_export_pdf`, `clicked_export_csv` — формат должен быть свойством
+- Динамика в имени: `viewed_project_8812` — миллион «разных» событий
+
+</Note>
+
+</Cols>
+
+- **Имя — про намерение, а не про UI.** `report_exported`, а не `export_button_clicked`: кнопку переместят в меню, а смысл останется.
+- **Варианты — в свойства.** Одно событие `report_exported` с `format: 'pdf'` лучше пяти событий: breakdown по формату сделает один клик.
+- **Одинаковые свойства — одинаковые имена** во всех событиях: везде `plan`, а не `plan`, `tier` и `subscription_type`.
+- **Типы стабильны.** Если `amount` однажды пришёл строкой `"49.00"`, суммы и средние начнут ломаться.
+- **Не переименовывать события в коде.** Новое имя — это новое событие, история обрывается. Если нужно, старое и новое объединяют через action.
+
+## Что трекать, что нет, клиент или сервер
+
+<Cols>
+
+<Note title="Трекать">
+
+- Ключевой путь: регистрация, активация, оплата, отмена.
+- Использование основных фич: создание, экспорт, приглашение.
+- Моменты решения: открыл тарифы, начал checkout, нажал «отменить».
+- Ошибки, которые видит пользователь: «оплата отклонена».
+- Контекст для breakdown’ов: тариф, источник, роль.
+
+</Note>
+
+<Note title="Не трекать">
+
+- Каждое движение мыши и hover — это делает replay.
+- Технические события: «запрос к API выполнен» — это Sentry и traces.
+- PII в свойствах событий: пароли, номера карт, содержимое документов, медицинские данные.
+- События «на всякий случай» без вопроса, на который они отвечают.
+- Высокочастотные: каждый keystroke в редакторе, тики плеера.
+
+</Note>
+
+</Cols>
+
+### Клиент или сервер
+
+| | Клиент (posthog-js) | Сервер (posthog-node и др.) |
+| --- | --- | --- |
+| Надёжность | Режут блокировщики, теряются при закрытии вкладки | Доходят почти всегда |
+| Правда | Пользователь может подделать или вызвать повторно | Источник правды: запись в БД, webhook оплаты |
+| Контекст | URL, браузер, UTM, сессия, replay — бесплатно | Всё надо передать явно |
+| Что отправлять | Просмотры, взаимодействия с UI, шаги онбординга, всё без бэкенда | Регистрация, оплата, создание сущностей, изменения тарифа, $set важных свойств |
+
+Частая и правильная связка: клиент шлёт `checkout_started` (намерение, с UTM и сессией), сервер шлёт `subscription_started` (факт). Разница между ними — реальная воронка оплаты.
+
+<Note kind="warn" title="Двойной счёт">
+
+Одно и то же событие не стоит отправлять и с клиента, и с сервера. Если оба знают о факте, нужно решить, кто владелец. Для дедупликации можно передавать свой `uuid` события: события с одинаковыми uuid, timestamp, distinct_id и именем PostHog со временем схлопнет в одно. Но надёжнее просто не отправлять дубль.
+
+</Note>
+
+## Где PostHog на схеме системы
+
+Как и Sentry, PostHog — внешний приёмник данных сбоку от основного пути запроса. Отличие одно, но важное: feature flags — это **входящая** зависимость, их значения влияют на поведение кода.
+
+<Figure caption="Пунктир — побочный канал. Цветные стрелки — события в PostHog, серые — остальные потоки данных. Номера совпадают с пунктами ниже.">
+<svg aria-label="PostHog на схеме системы: браузер, reverse proxy, бэкенд, PostHog, warehouse" role="img" viewBox="0 0 820 380">
+<defs>
+<marker id="m-ar6" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker>
+<marker id="m-ar6a" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="var(--role-c)" /></marker>
+</defs>
+<rect fill="none" height="356" rx="10" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.35" width="440" x="10" y="10" />
+<text fill="currentColor" font-size="13" font-weight="600" x="26" y="34">Твоя система</text>
+<rect fill="var(--role-d-bg)" height="70" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="200" x="26" y="50" />
+<text fill="currentColor" font-size="13" font-weight="600" x="40" y="74">Браузер / мобилка</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="92">posthog-js: events,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="108">replay, flags, surveys</text>
+<rect fill="var(--role-b-bg)" height="70" rx="8" stroke="var(--role-b)" stroke-width="1.25" width="184" x="250" y="50" />
+<text fill="currentColor" font-size="13" font-weight="600" x="264" y="74">Reverse proxy</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="264" y="92">app.acme.io/ingest</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="264" y="108">CDN, Next.js rewrites</text>
+<rect fill="var(--role-d-bg)" height="80" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="200" x="26" y="170" />
+<text fill="currentColor" font-size="13" font-weight="600" x="40" y="194">Backend / SSR</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="212">posthog-node: серверные</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="228">события, local evaluation,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="244">bootstrap для фронта</text>
+<rect fill="var(--surface)" height="80" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="184" x="250" y="170" />
+<text fill="currentColor" font-size="13" font-weight="600" x="264" y="194">Postgres / Stripe</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="264" y="212">источник правды</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="264" y="228">→ Sources в PostHog</text>
+<rect fill="var(--surface)" height="60" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="408" x="26" y="290" />
+<text fill="currentColor" font-size="13" font-weight="600" x="40" y="314">Warehouse (BigQuery, Snowflake, S3)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="332">batch exports событий для BI и ML</text>
+<path d="M126 120V168" fill="none" marker-end="url(#m-ar6)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="134" y="140">HTTP продукта</text>
+<path d="M226 210H248" fill="none" marker-end="url(#m-ar6)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M226 72H248" fill="none" marker-end="url(#m-ar6a)" stroke="var(--role-c)" stroke-dasharray="4 4" stroke-opacity="1" stroke-width="1.25" />
+<rect fill="var(--role-c-bg)" height="190" rx="8" stroke="var(--role-c)" stroke-width="2" width="290" x="520" y="60" />
+<text fill="currentColor" font-size="13" font-weight="600" x="536" y="86">PostHog Cloud (EU / US)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="108">capture → Kafka → ingestion → ClickHouse</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="126">/flags и определения флагов</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="144">replays, surveys, error tracking</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="162">insights, dashboards, experiments</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="180">Sources (Stripe, Postgres)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="198">Destinations, batch exports</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="216">PostHog AI, MCP</text>
+<rect fill="var(--role-a-bg)" height="60" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="290" x="520" y="290" />
+<text fill="currentColor" font-size="13" font-weight="600" x="536" y="314">Slack, HubSpot, Customer.io</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="536" y="332">уведомления, CRM, письма</text>
+<path d="M434 85H518" fill="none" marker-end="url(#m-ar6a)" stroke="var(--role-c)" stroke-dasharray="4 4" stroke-opacity="1" stroke-width="1.25" />
+<path d="M210 170V150H480V112H518" fill="none" marker-end="url(#m-ar6a)" stroke="var(--role-c)" stroke-dasharray="4 4" stroke-opacity="1" stroke-width="1.25" />
+<path d="M434 210H518" fill="none" marker-end="url(#m-ar6)" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M518 236H496V320H436" fill="none" marker-end="url(#m-ar6)" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M665 250V288" fill="none" marker-end="url(#m-ar6)" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.7" stroke-width="1.25" />
+<circle cx="250" cy="50" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="250" y="54">1</text>
+<circle cx="26" cy="170" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="26" y="174">2</text>
+<circle cx="520" cy="60" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="520" y="64">3</text>
+<circle cx="250" cy="170" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="250" y="174">4</text>
+<circle cx="26" cy="290" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="26" y="294">5</text>
+<circle cx="520" cy="290" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="520" y="294">6</text>
+</svg>
+</Figure>
+
+1. **Клиентские события через свой домен.** Reverse proxy убирает потери от блокировщиков (раздел «Блокировщики и reverse proxy»). Отправка асинхронная, пачками.
+2. **Бэкенд** шлёт серверные события и вычисляет флаги локально по скачанным определениям. Для SSR передаёт значения флагов и `distinct_id` на фронт через bootstrap.
+3. **PostHog** принимает, хранит и считает. Регион выбирается при создании проекта и потом не меняется без миграции.
+4. **Источники правды** (Postgres, Stripe) подключаются как Sources, чтобы в SQL видеть деньги рядом с поведением.
+5. **Warehouse.** Если у компании уже есть BigQuery или Snowflake, события выгружаются туда batch export’ом, и PostHog становится одним из источников для BI.
+6. **Destinations** отправляют события в реальном времени: «новый платящий клиент» в Slack sales, свойства в CRM, триггер письма.
+
+### Architecture characteristics
+
+| Characteristic | Как PostHog на неё влияет и что делать |
+| --- | --- |
+| Availability | Недоступность PostHog не должна ронять продукт: SDK асинхронный. Для флагов — значения по умолчанию и local evaluation |
+| Performance | posthog-js — заметный по размеру скрипт; replay добавляет нагрузку. Загружать асинхронно, включать replay с условиями, lazy-load расширений |
+| Privacy, security | Персональные данные покидают контур компании. EU Cloud, маскирование, cookieless, before_send, DPA (раздел «Приватность: GDPR, cookies, EU Cloud») |
+| Data integrity | Блокировщики, офлайн, ошибки identify дают искажения. Серверные события для критичного, proxy, tracking plan |
+| Cost | Растёт с трафиком по каждому продукту отдельно. Billing limits, personless events, local evaluation, сэмплирование replay (раздел «Стоимость, self-hosted или cloud») |
+| Vendor lock-in | События остаются у компании: batch exports и open-source код снижают риск. Но insights, флаги и когорты придётся переносить вручную |
+
+## Приватность: GDPR, cookies, EU Cloud
+
+Продуктовая аналитика по определению собирает данные о людях, поэтому почти всегда попадает под GDPR. `distinct_id` в cookie, IP, email в person properties — всё это персональные данные. Это не юридическая консультация, но технические рычаги такие.
+
+### Где хранятся данные
+
+**PostHog Cloud EU** размещён во Франкфурте (AWS eu-central-1): данные не покидают ЕС. Хост приёма `eu.i.posthog.com`, приложение `eu.posthog.com`. Регион выбирается при регистрации, переезд — отдельная миграция. Для компаний из ЕС это обычно разумный выбор по умолчанию. PostHog подписывает DPA и поддерживает удаление данных человека по запросу.
+
+### Cookies и согласие
+
+По умолчанию posthog-js хранит id в first-party cookie и localStorage (`persistence: 'localStorage+cookie'`). Сторонних cookies нет. Но для аналитических cookies в ЕС обычно нужен баннер согласия (consent). Варианты:
+
+| Подход | Как настроить | Что теряется |
+| --- | --- | --- |
+| Opt-in до согласия | `opt_out_capturing_by_default: true`, после «Принять» — `posthog.opt_in_capturing()` | Всех, кто не нажал «Принять»: часто это заметная доля трафика |
+| Cookieless при отказе | `cookieless_mode: 'on_reject'` + включить cookieless server hash mode в настройках проекта | Отказавшиеся считаются анонимно, без идентификации и склейки |
+| Всегда без cookies | `cookieless_mode: 'always'`, баннер не показывают, `identify` не вызывают (`person_profiles: 'never'`) | Почти всю продуктовую аналитику: люди, когорты, retention |
+
+В cookieless-режиме id не хранится в браузере, а вычисляется на сервере PostHog как хеш от проекта, ежедневной соли, IP, user agent и hostname. Соль меняется каждый день и удаляется, поэтому хеш не считается персональными данными. Цена: один человек в разные дни — разные «посетители» (уникальные за неделю и месяц завышены), возможны коллизии, не работает GeoIP и обнаружение ботов, нельзя связать устройства. Это режим для веб-аналитики, а не для продуктовой.
+
+### Что ещё сделать
+
+- **Не отправлять лишнего:** никакого содержимого документов, паролей, платёжных данных в properties. Email — только в person properties и только если нужен.
+- **Маскировать replay:** input’ы маскируются по умолчанию, на страницах с личными данными добавляют маскирование текста и исключают целые разделы (`ph-no-capture`).
+- **before_send** и transformations для вычистки — до того, как данные лягут в ClickHouse.
+- **Отключить IP** (discard client IP) и GeoIP, если они не нужны.
+- **Retention данных:** на бесплатном плане события хранятся 1 год, на платном дольше. Для replays сроки короче.
+- **Запрос на удаление:** person в PostHog можно удалить вместе с его событиями и записями.
+
+## Блокировщики и reverse proxy
+
+uBlock Origin, Brave, Safari с защитой от трекинга и DNS-фильтры блокируют запросы к известным доменам аналитики, включая `*.posthog.com`. Для продукта с технической аудиторией потери бывают значительными, причём неравномерными: разработчики и пользователи Firefox недосчитываются сильнее, и любые разбивки по аудитории искажаются.
+
+**Reverse proxy** — путь на собственном домене, который пересылает запросы в PostHog. Для браузера это first-party запрос на `app.acme.io/ingest`, и правила по домену его не ловят.
+
+```ts title="next.config.ts" role="d"
+// next.config.ts — проксируем через свой домен (EU Cloud)
+export default {
+  async rewrites() {
+    return [
+      { source: '/ingest/static/:path*', destination: 'https://eu-assets.i.posthog.com/static/:path*' },
+      { source: '/ingest/:path*',        destination: 'https://eu.i.posthog.com/:path*' },
+    ]
+  },
+  skipTrailingSlashRedirect: true,   // API PostHog использует пути со слешем на конце
+}
+// а в init: api_host: '/ingest', ui_host: 'https://eu.posthog.com'
+```
+
+- Альтернативы: правило на CDN (Cloudflare, Vercel), nginx или managed reverse proxy от PostHog на собственном поддомене.
+- Путь лучше называть нейтрально: не `/posthog` и не `/analytics` — такие списки фильтров тоже знают.
+- Proxy должен передавать заголовки клиента (IP через `X-Forwarded-For`), иначе все события получат гео самого сервера.
+- Proxy — вопрос полноты данных, а не согласия. Если пользователь отказался от аналитики в баннере, proxy не даёт права его трекать.
+
+## Стоимость, self-hosted или cloud
+
+Цены PostHog публичные и считаются **по каждому продукту отдельно**: есть месячный бесплатный лимит, дальше цена за единицу падает с объёмом. Платы за места нет. Для каждого продукта можно поставить billing limit — при достижении PostHog перестанет принимать данные этого продукта, а не выставит неожиданный счёт.
+
+| Продукт | Бесплатно в месяц | Дальше, от |
+| --- | --- | --- |
+| Product analytics (события) | 1M событий | $0.00005 за событие, до $0.000009 на объёме |
+| Identified events (надбавка) | 1M | $0.000198 за событие, до $0.000001 |
+| Group analytics (надбавка) | 1M | $0.000071 за событие |
+| Session replay | 5K записей (мобильные 2,5K) | $0.005 за запись |
+| Feature flags + Experiments | 1M запросов | $0.0001 за запрос |
+| Surveys | 1 500 ответов | $0.10 за ответ |
+| Error tracking | 100K исключений | $0.00037 за исключение |
+| Logs | 10 GB | $0.25 за GB |
+| Sources (warehouse) | 1M строк | $0.000015 за строку |
+| AI observability | 100K событий | $0.00035 за событие |
+
+Бесплатный план: 1 проект, 1 год хранения, поддержка через сообщество. Pay-as-you-go: базовая цена $0, 6 проектов, дольше хранение, поддержка по email. Пакеты платформы (SSO enforcement, SAML, RBAC, HIPAA BAA) — Boost $250, Scale $750, Enterprise $2000 в месяц. Стартапам до 2 лет и до $5M инвестиций дают $50K кредитов на год.
+
+### Пример счёта
+
+SaaS со 120 тысячами посетителей в месяц: 3M событий, все идентифицированные, 20K replays, 3M запросов флагов с клиента.
+
+| Строка | Расчёт | Сумма |
+| --- | --- | --- |
+| События | 1M бесплатно + 1M × $0.00005 + 1M × $0.0000343 | ≈ $84 |
+| Identified | 1M бесплатно + 1M × $0.000198 + 1M × $0.0000697 | ≈ $268 |
+| Replay | 5K бесплатно + 10K × $0.005 + 5K × $0.0035 | ≈ $68 |
+| Flags | 1M бесплатно + 1M × $0.0001 + 1M × $0.000045 | ≈ $145 |
+| **Итого** | | **≈ $565 в месяц** |
+
+Как сократить: анонимные события на лендинге не делать identified (−часть $268), флаги перенести на сервер с local evaluation (флаги почти в ноль), replay включить только для залогиненных или с ошибками. Самая большая статья часто не та, которую ожидают, поэтому billing по продуктам стоит смотреть с первого месяца.
+
+### Self-hosted или cloud
+
+<Cols>
+
+<Note title="Cloud (US или EU)">
+
+- Все продукты, обновления каждый день, масштабирование.
+- Бесплатный лимит покрывает многие маленькие продукты целиком.
+- EU Cloud решает большинство вопросов резидентности данных.
+
+</Note>
+
+<Note title="Self-hosted open source">
+
+- Docker Compose на одной машине, лицензия MIT, без гарантий.
+- Сам PostHog ориентирует его примерно на 100K событий в месяц и от 4 GB памяти.
+- Нет коммерческой поддержки; ClickHouse, Kafka, Postgres, Redis, бэкапы и обновления обслуживает сама команда.
+
+</Note>
+
+</Cols>
+
+<Note kind="warn" title="Если данные обязаны остаться в собственном контуре">
+
+Open-source PostHog на больших объёмах — это эксплуатация распределённого ClickHouse и Kafka, то есть отдельная команда. Обычно разумнее EU Cloud с маскированием и cookieless, либо self-hosted инструмент попроще под конкретную задачу, либо события только в свой warehouse.
+
+</Note>
+
+## Сравнение с Amplitude, Mixpanel, GA4 и Sentry
+
+| | PostHog | Amplitude | Mixpanel | GA4 | Sentry |
+| --- | --- | --- | --- | --- | --- |
+| Фокус | Всё для продуктовых инженеров в одном месте | Продуктовая аналитика для больших команд, governance | Быстрая self-serve продуктовая аналитика | Маркетинг: трафик, кампании, атрибуция | Ошибки и производительность кода |
+| Бесплатно | 1M событий + лимиты всех продуктов | 2M событий (с 2026 по событиям, а не MTU) | 1M событий | Бесплатно; 360 — платный | 5K ошибок |
+| Модель цены | За единицу каждого продукта | По событиям, Growth и Enterprise по договору | Growth: $0.28 за 1K событий сверх 1M | — | План + объём |
+| Flags и A/B | Да, встроены | Да, Amplitude Experiment | Есть эксперименты | Нет (Optimize закрыт) | Нет |
+| Replay | Да | Да | Да | Нет | Да, для отладки ошибок |
+| SQL к сырым данным | Да, в продукте | Ограниченно, экспорт | Ограниченно, экспорт | Через экспорт в BigQuery | Нет (свои запросы по telemetry) |
+| Open source, self-host | MIT, hobby-деплой | Нет | Нет | Нет | Source-available, self-host есть |
+| Сильнее всего | Широта, цена на старте, связь аналитики с flags, replay, ошибками | Глубина поведенческого анализа, управление схемой данных, enterprise | Скорость и удобство отчётов для нетехнических людей | Источники трафика, Google Ads, SEO | Отладка: stack, release, trace |
+| Слабее | Много продуктов разной зрелости, UI сложнее для нетехнических | Цена на росте, сложность | Меньше инструментов вокруг аналитики | Модель сессий, пороги и сэмплирование, не про продукт | Не продуктовая аналитика |
+
+- **PostHog и GA4 часто стоят вместе:** GA4 у маркетинга для рекламных кампаний и Google Ads, PostHog у продукта. Цифры у них не совпадут: разные определения сессий и пользователей, разный consent, разные блокировщики.
+- **PostHog и Sentry — тоже вместе** в командах, где важна надёжность бэкенда. Где хватает простого error tracking’а, PostHog закрывает оба вопроса.
+- **Отдельные инструменты для флагов** (LaunchDarkly, Statsig, Unleash) сильнее в управлении флагами в больших организациях, но аналитику к ним приходится подключать отдельно.
+
+## Весь путь по шагам
+
+<Flow
+  lanes={[
+    {
+      "id": "a",
+      "label": "Приложение",
+      "where": "В приложении",
+      "role": "d"
+    },
+    {
+      "id": "n",
+      "label": "Сеть",
+      "where": "По сети",
+      "role": "b"
+    },
+    {
+      "id": "s",
+      "label": "PostHog",
+      "where": "В PostHog",
+      "role": "c"
+    },
+    {
+      "id": "t",
+      "label": "Продакт",
+      "where": "У продакта и команды",
+      "role": "a"
+    }
+  ]}
+  scenarios={[
+    {
+      "id": "signup",
+      "label": "Регистрация и воронка",
+      "steps": [
+        {
+          "lane": "a",
+          "t": "Заход",
+          "h": "Аноним открывает лендинг",
+          "p": "<code>posthog.init</code> создаёт анонимный <code>distinct_id</code> и <code>$session_id</code>, сохраняет их в first-party cookie и <code>localStorage</code> и отправляет <code>$pageview</code> с URL, referrer и UTM."
+        },
+        {
+          "lane": "a",
+          "t": "Клик",
+          "h": "Autocapture ловит клик по «Попробовать»",
+          "p": "SDK записывает <code>$autocapture</code> с цепочкой элементов и текстом кнопки. Кода для этого никто не писал."
+        },
+        {
+          "lane": "a",
+          "t": "identify",
+          "h": "Регистрация и identify('usr_42')",
+          "p": "Код отправляет <code>user_signed_up</code> и вызывает identify с id из базы и email. SDK шлёт <code>$identify</code>, где рядом с <code>usr_42</code> лежит прежний анонимный id."
+        },
+        {
+          "lane": "n",
+          "t": "Batch",
+          "h": "Пачка событий уходит на /ingest",
+          "p": "Сжатый POST идёт на свой домен через reverse proxy и дальше в <code>eu.i.posthog.com</code>, поэтому блокировщик его не режет."
+        },
+        {
+          "lane": "s",
+          "t": "Capture",
+          "h": "Rust-сервис принимает и сразу отвечает 200",
+          "p": "Проверяет токен проекта, нормализует события и кладёт их в Kafka. Тяжёлая обработка будет позже."
+        },
+        {
+          "lane": "s",
+          "t": "Persons",
+          "h": "Аноним и usr_42 становятся одним person",
+          "p": "Ingestion worker видит <code>$identify</code>, находит анонимный id в Postgres и привязывает <code>usr_42</code> к тому же person. Свойства email и plan записываются через <code>$set</code>."
+        },
+        {
+          "lane": "s",
+          "t": "GeoIP",
+          "h": "GeoIP, группы, анонимизация IP",
+          "p": "Transformations добавляют страну и город, event processing — свойства компании, IP обрабатывается по настройкам проекта."
+        },
+        {
+          "lane": "s",
+          "t": "Запись",
+          "h": "Событие со снимком person пишется в events",
+          "p": "Через отдельный Kafka-топик событие попадает в ClickHouse. Через несколько секунд оно видно в Activity."
+        },
+        {
+          "lane": "t",
+          "t": "Воронка",
+          "h": "Продакт строит funnel",
+          "p": "<code>/pricing</code> → <code>user_signed_up</code> → <code>project_created</code>. Анонимные шаги до регистрации уже принадлежат тому же человеку, поэтому воронка цельная."
+        },
+        {
+          "lane": "t",
+          "t": "Гипотеза",
+          "h": "62% теряются до первого проекта",
+          "p": "Продакт открывает replays отвалившихся, видит, что они застревают на выборе тарифа, и формулирует гипотезу для эксперимента."
+        }
+      ]
+    },
+    {
+      "id": "flag",
+      "label": "Feature flag и A/B-тест",
+      "steps": [
+        {
+          "lane": "t",
+          "t": "Тест",
+          "h": "Создан эксперимент new-onboarding",
+          "p": "Варианты control и test по 50%, primary-метрика — конверсия в <code>project_created</code>. PostHog сам создаёт multivariate-флаг."
+        },
+        {
+          "lane": "a",
+          "t": "/flags",
+          "h": "SDK запрашивает значения флагов",
+          "p": "При загрузке posthog-js отправляет <code>distinct_id</code> и известные свойства на <code>/flags</code>. Для первого экрана лучше bootstrap с сервера."
+        },
+        {
+          "lane": "s",
+          "t": "Хеш",
+          "h": "Флаг вычисляется детерминированно",
+          "p": "Условия подходят, хеш от ключа флага и <code>distinct_id</code> даёт число, второй хеш — вариант test. Тот же человек всегда получит test."
+        },
+        {
+          "lane": "n",
+          "t": "Ответ",
+          "h": "{ new-onboarding: 'test' }",
+          "p": "SDK кеширует значения. До ответа <code>getFeatureFlag</code> вернул бы undefined, и код показал бы вариант по умолчанию."
+        },
+        {
+          "lane": "a",
+          "t": "Exposure",
+          "h": "Компонент проверяет флаг",
+          "p": "<code>useFeatureFlagVariantKey</code> возвращает test, SDK отправляет <code>$feature_flag_called</code> — это exposure, с него человек входит в анализ."
+        },
+        {
+          "lane": "a",
+          "t": "Метрика",
+          "h": "Человек создаёт проект",
+          "p": "Событие <code>project_created</code> несёт свойство <code>$feature</code>/new-onboarding: test. Так любое событие можно разбить по варианту."
+        },
+        {
+          "lane": "s",
+          "t": "Статистика",
+          "h": "PostHog считает результат по exposed",
+          "p": "Конверсия по вариантам, вероятность выигрыша (Bayesian) или p-value (frequentist), проверка SRM и guardrail-метрик."
+        },
+        {
+          "lane": "t",
+          "t": "Результат",
+          "h": "test лучше на 6 п. п.",
+          "p": "Тест шёл две недели до заданного размера выборки. Вероятность, что test лучше, 97%; выручка и отмены не ухудшились."
+        },
+        {
+          "lane": "t",
+          "t": "Ship",
+          "h": "Раскатка и уборка кода",
+          "p": "Ship variant переводит флаг на 100% test. Через неделю разработчик удаляет ветку control и сам флаг из кода."
+        }
+      ]
+    },
+    {
+      "id": "server",
+      "label": "Оплата с бэкенда",
+      "steps": [
+        {
+          "lane": "a",
+          "t": "Webhook",
+          "h": "Stripe подтверждает оплату на бэкенде",
+          "p": "Источник правды об оплате — сервер, а не браузер: страница успеха может не загрузиться, а событие с клиента — потеряться."
+        },
+        {
+          "lane": "a",
+          "t": "capture",
+          "h": "posthog-node отправляет subscription_started",
+          "p": "<code>distinctId</code> — тот же <code>usr_42</code>, что в identify на фронте. В properties plan и mrr, <code>$set</code> обновляет plan у человека, groups привязывает компанию."
+        },
+        {
+          "lane": "a",
+          "t": "Flush",
+          "h": "SDK отправляет буфер пачкой",
+          "p": "Серверный SDK копит события и отправляет по размеру или таймеру. В serverless-функции нужно дождаться shutdown перед выходом."
+        },
+        {
+          "lane": "n",
+          "t": "HTTPS",
+          "h": "Запрос с сервера в capture",
+          "p": "Блокировщиков на этом пути нет, подделать событие из DevTools нельзя."
+        },
+        {
+          "lane": "s",
+          "t": "Persons",
+          "h": "plan: pro у человека и компании",
+          "p": "Worker находит person по <code>usr_42</code> и применяет <code>$set</code>. Отчёты по тарифу теперь учитывают нового платящего."
+        },
+        {
+          "lane": "s",
+          "t": "Destinations",
+          "h": "Событие уходит в Slack и HubSpot",
+          "p": "После записи в ClickHouse срабатывают destinations: сообщение в #sales и обновление сделки в CRM."
+        },
+        {
+          "lane": "t",
+          "t": "Retention",
+          "h": "Retention и выручка по компаниям",
+          "p": "Когорта платящих, retention по компаниям, а через Sources Stripe — MRR рядом с поведением в продукте на одном дашборде."
+        }
+      ]
+    }
+  ]}
+/>
+
+## Версии и источники
+
+Актуально на 12 ноября 2026. Цены и лимиты PostHog меняются, актуальные значения указаны на странице цен.
+
+Источники: [цены PostHog](https://posthog.com/pricing), [ingestion pipeline](https://posthog.com/docs/how-posthog-works/ingestion-pipeline), [local evaluation](https://posthog.com/docs/feature-flags/local-evaluation), [bootstrapping](https://posthog.com/docs/feature-flags/bootstrapping-and-local-evaluation), [cookieless tracking](https://posthog.com/docs/privacy/cookieless-tracking), [self-hosted disclaimer](https://posthog.com/docs/self-host/open-source/disclaimer), [changelog](https://posthog.com/changelog), [Sentry vs PostHog, Better Stack (октябрь 2026)](https://betterstack.com/community/comparisons/sentry-vs-posthog/), [цены Mixpanel](https://mixpanel.com/pricing), [цены Amplitude](https://amplitude.com/pricing).
+
+## Итог
+
+<Summary title="Главное">
+
+- **Что это.** Open-source платформа продуктовой аналитики и всего, что вокруг неё: feature flags, A/B-тесты, session replay, surveys, error tracking, warehouse. Отвечает на вопрос **«что делают пользователи и помогает ли им фича»**.
+- **Чем отличается от Sentry.** Sentry смотрит на здоровье кода: ошибки, latency, release. PostHog смотрит на поведение людей: воронки, retention, конверсию. Здесь важна полнота: события не сэмплируют, иначе конверсии врут.
+- **Ключевая абстракция.** **Event** (что произошло, со свойствами) и **person** (кто это сделал). Их связывает `distinct_id`. Вызов `identify` склеивает анонимного посетителя с зарегистрированным пользователем.
+- **Как попадают данные.** SDK в браузере сам ловит pageviews и клики (autocapture), а важные бизнес-события отправляют явно, с клиента или с сервера. Дальше: capture-сервис → Kafka → ingestion worker (persons в Postgres) → ClickHouse.
+- **Зачем flags и тесты рядом.** Флаг решает, кто видит фичу, а аналитика на тех же `distinct_id` показывает, что изменилось. Эксперимент — это флаг с вариантами плюс статистика по метрикам.
+- **Место в системе.** Побочный канал, как и Sentry: продукт не ждёт аналитику. Исключение — feature flags: они влияют на поведение кода, поэтому для них нужен fallback и лучше локальное вычисление на сервере.
+- **Цена и данные.** Каждый продукт тарифицируется отдельно, у каждого есть бесплатный месячный лимит: 1M событий, 5K записей, 1M запросов флагов. EU Cloud во Франкфурте, cookieless-режим, self-hosted — только как hobby-вариант.
+
+</Summary>
+
+## Частые заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Autocapture собирает всё, tracking plan не нужен">
+
+Autocapture записывает DOM, а не смысл. Ключевые события ломаются при первом редизайне, а оплату из браузера вообще не узнать. Autocapture — для исследования, ключевой путь — кастомными событиями по плану.
+
+</Toggle>
+<Toggle title="События можно сэмплировать, как traces в Sentry">
+
+Воронки, retention и эксперименты считают людей. Если выкинуть 90% событий, у человека пропадут шаги, и конверсии станут ложными. Сэмплируют replays, а не события; экономят на personless-событиях и на флагах.
+
+</Toggle>
+<Toggle title="distinct_id = email — удобно и понятно">
+
+Email меняется и является персональными данными. Нужен стабильный внутренний id, а email кладут в person properties.
+
+</Toggle>
+<Toggle title="Уникальных пользователей в PostHog больше, чем в базе, значит, он врёт">
+
+В PostHog есть анонимные посетители, которые не зарегистрировались, и устройства, где человек ещё не вошёл. Если зарегистрированные дублируются — нужно искать пропущенный `identify`, отсутствие `reset` или разные id на фронте и бэке.
+
+</Toggle>
+<Toggle title="Цифры PostHog и GA4 должны совпадать">
+
+У них разные определения пользователя и сессии, разные режимы согласия, разные блокировщики и фильтры ботов. Сравнивать нужно тренды, а не абсолютные числа.
+
+</Toggle>
+<Toggle title="getFeatureFlag вернул undefined — значит, флаг выключен">
+
+Это «ещё не загружен». Нужно задать поведение по умолчанию, дождаться `onFeatureFlags` или использовать bootstrap.
+
+</Toggle>
+<Toggle title="Метрика выросла после релиза — фича работает">
+
+Это корреляция. Сезонность, кампании и изменения в трекинге дают такие же скачки. Причинность доказывает эксперимент с контрольной группой.
+
+</Toggle>
+<Toggle title="PostHog open source, поставлю у себя — будет бесплатно и без ограничений">
+
+Self-hosted — hobby-деплой примерно на 100K событий в месяц без поддержки. На проде это эксплуатация ClickHouse и Kafka. Cloud с бесплатным лимитом обычно дешевле.
+
+</Toggle>
+<Toggle title="Cookieless-режим — та же аналитика, только без баннера">
+
+Без идентификации нет person, когорт, retention и склейки устройств; уникальные за неделю завышены из-за ежедневной соли. Это веб-аналитика, не продуктовая.
+
+</Toggle>
+<Toggle title="Reverse proxy позволяет трекать тех, кто отказался от cookies">
+
+Proxy решает техническую проблему блокировщиков. Юридическое согласие от этого не меняется.
+
+</Toggle>
+<Toggle title="С PostHog Sentry не нужен» и наоборот">
+
+Они пересекаются в replay и error tracking, но центр у каждого свой: person и поведение против Issue, release и trace. Маленькой команде может хватить одного, но вопросы они решают разные.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Product analytics">Analysis of what users do in a product, in order to make product decisions.</Term>
+<Term name="Event">A record of an action: name, time, distinct_id, properties. Immutable.</Term>
+<Term name="Properties">Key-value attributes of an event, a person or a group.</Term>
+<Term name="$-properties and events">System ones, created by the SDK or by PostHog: $pageview, $current_url.</Term>
+<Term name="Action">A named definition over one or more events. Applies retroactively.</Term>
+<Term name="Person">A human in PostHog: person_id, properties and all of their distinct_id values.</Term>
+<Term name="distinct_id">The identifier the SDK sends with an event. One person can have several.</Term>
+<Term name="identify">Links the current anonymous id with a user id. Creates or merges a person.</Term>
+<Term name="alias">Manually links two known distinct_id values.</Term>
+<Term name="reset">Clears the id on logout so that the next person is not merged with the previous one.</Term>
+<Term name="$set, $set_once">Instructions inside an event that change person properties.</Term>
+<Term name="Identified / personless event">An event with or without a person profile. The second is cheaper.</Term>
+<Term name="Group">An entity such as a company or a workspace that events are attached to.</Term>
+<Term name="Session, $session_id">A stretch of activity that ends after 30 minutes of inactivity.</Term>
+<Term name="Autocapture">Automatic collection of pageviews, clicks and form submissions by the SDK.</Term>
+<Term name="Super properties">Properties that the SDK adds to every event after register.</Term>
+<Term name="Capture">The Rust ingest service: validation, normalization, Kafka.</Term>
+<Term name="Ingestion worker">A Node.js service: transformations, persons, writing to ClickHouse, destinations.</Term>
+<Term name="ClickHouse">A columnar analytical database where events are stored.</Term>
+<Term name="Transformation">A function that changes or drops an event before it is written.</Term>
+<Term name="Destination">Sending an event to an external service in real time after it is written.</Term>
+<Term name="Batch export">A periodic export of events to S3, BigQuery or Snowflake.</Term>
+<Term name="Insight">A saved report: trends, funnel, retention, paths and so on.</Term>
+<Term name="Trends">The count of events or people over time.</Term>
+<Term name="Funnel">Conversion through a sequence of steps.</Term>
+<Term name="Conversion window">The time within which a funnel has to be completed.</Term>
+<Term name="Retention">The share of a cohort that came back in later periods. Not the same as data retention.</Term>
+<Term name="Lifecycle">A breakdown of active people into new, returning, resurrecting and dormant.</Term>
+<Term name="Stickiness">How many days of a period a person was active. DAU/MAU.</Term>
+<Term name="Cohort">A saved group of people defined by properties or behavior.</Term>
+<Term name="Activation">The first moment when a new user gets real value from the product.</Term>
+<Term name="North star metric">The main metric of the value a product delivers.</Term>
+<Term name="SQL / HogQL">The ClickHouse SQL dialect used in PostHog.</Term>
+<Term name="Sources">External data (Stripe, Postgres) available in SQL next to events.</Term>
+<Term name="Feature flag">A condition that enables a feature or a variant for a specific user.</Term>
+<Term name="Rollout">The share of users inside a condition that receive the flag.</Term>
+<Term name="Local evaluation">Evaluating flags on the server from downloaded definitions, without a request per check.</Term>
+<Term name="Bootstrap">Passing flag values and the id to the SDK at init so that nothing flickers.</Term>
+<Term name="Experiment">An A/B test: a flag with variants, exposure and metrics with statistics.</Term>
+<Term name="Exposure">The moment a person saw a variant. By default $feature_flag_called.</Term>
+<Term name="SRM">Sample ratio mismatch: the actual split between variants differs from the configured one.</Term>
+<Term name="CUPED">Reducing metric variance with data from before the experiment.</Term>
+<Term name="Holdout">A group excluded from experiments to measure the long-term effect.</Term>
+<Term name="Session replay">Rebuilding a session from DOM snapshots and mutations (rrweb). Not a video.</Term>
+<Term name="Survey">An in-product questionnaire with targeting.</Term>
+<Term name="Cookieless mode">A mode where no id is stored in the browser. The id is a server-side hash with a daily salt.</Term>
+<Term name="Reverse proxy">A path on your own domain that forwards events to PostHog and bypasses blockers.</Term>
+<Term name="Project token">The public key of a project for writing events (phc_…).</Term>
+<Term name="Personal API key">A secret key for reading data and using the API.</Term>
+</Glossary>

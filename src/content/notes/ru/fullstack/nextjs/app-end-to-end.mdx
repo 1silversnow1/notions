@@ -1,0 +1,1172 @@
+---
+title: Приложение целиком
+icon: 🧩
+order: 50
+status: draft
+description: "Одно Next.js-приложение из семи файлов, одна сборка и три запроса: открыть главную, перейти по ссылке, обновить страницу. Исходники, результаты build, SSR и RSC и настоящий запуск."
+legend:
+  - role: a
+    label: "Сервер: Server Components и серверный код"
+  - role: b
+    label: "Конфиг приложения"
+  - role: c
+    label: "Браузер: Client Components и клиентский код"
+  - role: d
+    label: "Сеть: ответы сервера"
+  - role: e
+    label: "Файлы на диске после next build"
+  - role: f
+    label: "Общее: консоль, манифесты, схемы"
+---
+
+Приложение состоит из семи файлов с кодом, плюс подключение к базе и конфиг. Для каждого файла на странице есть исходник, то, во что он превращается после сборки, и то, что сервер отвечает на запрос. Дальше идут три запроса: открыть главную, перейти по ссылке и обновить страницу. На каждом шаге видно, что выполняется, что уходит по сети и что в этот момент на экране.
+
+Что такое RSC payload, Server Component, hydration и Suspense, объяснено на других страницах раздела: <PageLink to="fullstack/nextjs/rsc-payload" /> разбирает формат Flight и три renderer, <PageLink to="fullstack/nextjs/rendering-strategies" /> собирает SSR, SSG и стриминг вручную на Express, а <PageLink to="fullstack/nextjs/rendering-basics" /> описывает режимы rendering, кеши и PPR. Здесь они не переписываются: страница показывает, как всё это выглядит на одном приложении от начала до конца.
+
+## Приложение: все файлы
+
+В приложении есть всё сразу: статическая страница, динамическая страница, Client Component со state, `Suspense` со стримингом и промис, переданный через границу server и client.
+
+Дерево файлов. Рядом с твоими файлами лежит папка `node_modules` с упрощённым кодом того, что приложение импортирует и что на самом деле делает работу: `Link`, `cookies()` и `use()`.
+
+```text title="Дерево файлов" role="f"
+app/
+  layout.tsx                 Server: общая обёртка всех страниц
+  page.tsx                   Server: главная, статическая
+  notes/[id]/page.tsx        Server: страница заметки, динамическая
+components/
+  Header.tsx                 Server: шапка с Link
+  Expandable.tsx             Client: кнопка и state
+  Comments.tsx               Client: читает промис
+lib/
+  db.ts                      Server: запросы в базу
+  postgres.ts                Server: подключение к базе
+next.config.ts               конфиг
+tsconfig.json                конфиг
+node_modules/                то, что импортирует приложение (упрощённо)
+  next/link.tsx              Client
+  next/headers.ts            Server
+  react/use.ts               Client
+```
+
+### Страницы и layout
+
+`app/layout.tsx` это общая обёртка всех страниц. Он выполняется только на сервере, поэтому в браузер не уходит.
+
+```tsx title="app/layout.tsx" role="a"
+import Header from '@/components/Header';
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="ru">
+      <body>
+        <Header />
+        {children}
+      </body>
+    </html>
+  );
+}
+```
+
+`app/page.tsx` это главная. Она ничего не берёт из запроса (ни `cookies`, ни `headers`), поэтому на сборке рендерится целиком и становится статической.
+
+```tsx title="app/page.tsx" role="a"
+import Link from 'next/link';
+import { db } from '@/lib/db';
+
+export default async function Home() {
+  const notes = await db.notes.list();          // запрос в базу выполнится один раз, на сборке
+  return (
+    <ul>
+      {notes.map(n => (
+        <li key={n.id}><Link href={`/notes/${n.id}`}>{n.title}</Link></li>
+      ))}
+    </ul>
+  );
+}
+```
+
+`app/notes/[id]/page.tsx` это страница заметки. `cookies()` читает данные запроса, поэтому на сборке отрендерить её нельзя: она динамическая и выполняется на каждый запрос.
+
+```tsx title="app/notes/[id]/page.tsx" role="a"
+import { Suspense } from 'react';
+import { cookies } from 'next/headers';
+import { db } from '@/lib/db';
+import Expandable from '@/components/Expandable';
+import Comments from '@/components/Comments';
+
+export default async function NotePage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const user = (await cookies()).get('user')?.value ?? 'гость';  // данные запроса → страница динамическая
+  const note = await db.notes.get(id);                           // 30 мс — ждём
+  const commentsPromise = db.comments.list(id);                  // 500 мс — не ждём, передаём дальше
+
+  return (
+    <article>
+      <h1>{note.title}</h1>
+      <p>Вы вошли как {user}</p>
+      <Expandable>
+        <p>{note.body}</p>
+      </Expandable>
+      <Suspense fallback={<p>Загрузка комментариев…</p>}>
+        <Comments commentsPromise={commentsPromise} />
+      </Suspense>
+    </article>
+  );
+}
+```
+
+### Компоненты
+
+`components/Header.tsx` это шапка. Сам компонент серверный, но `Link` внутри него клиентский (см. `node_modules/next/link.tsx` ниже).
+
+```tsx title="components/Header.tsx" role="a"
+import Link from 'next/link';                 // Link — клиентский компонент из пакета next
+
+export default function Header() {
+  return <header><Link href="/">Заметки</Link></header>;
+}
+```
+
+`components/Expandable.tsx` это Client Component со state. Он получает текст заметки как `children`: сам текст отрендерил сервер, а компонент решает, показывать его или нет.
+
+```tsx title="components/Expandable.tsx" role="c"
+'use client';
+import { useState } from 'react';
+
+export default function Expandable({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div>
+      <button onClick={() => setOpen(!open)}>{open ? 'Свернуть' : 'Показать текст'}</button>
+      {open && children}
+    </div>
+  );
+}
+```
+
+`components/Comments.tsx` это Client Component, который читает промис, пришедший с сервера. Пока промис не разрешён, ближайший `Suspense` показывает fallback.
+
+```tsx title="components/Comments.tsx" role="c"
+'use client';
+import { use } from 'react';
+
+export default function Comments({ commentsPromise }: { commentsPromise: Promise<string[]> }) {
+  const comments = use(commentsPromise);         // приостанавливает рендер, пока промис не разрешится
+  return <ul>{comments.map(c => <li key={c}>{c}</li>)}</ul>;
+}
+```
+
+### Данные
+
+`lib/db.ts` это запросы в базу. `import 'server-only'` делает ошибкой сборки любой импорт этого файла из Client Component.
+
+```ts title="lib/db.ts" role="a"
+import 'server-only';
+import { sql } from './postgres';
+
+export const db = {
+  notes: {
+    list: () => sql`select id, title from notes`,
+    get:  (id: string) => sql`select * from notes where id = ${id}`.then(r => r[0]),
+  },
+  comments: {
+    list: (id: string) => sql`select text from comments where note_id = ${id}`.then(r => r.map(c => c.text)),
+  },
+};
+```
+
+`lib/postgres.ts` это подключение к базе. Он лежит рядом с `db.ts` и тоже живёт только на сервере.
+
+```ts title="lib/postgres.ts" role="a"
+import 'server-only';
+import postgres from 'postgres';
+
+// одно подключение на процесс Node.js; строка подключения берётся из окружения
+export const sql = postgres(process.env.DATABASE_URL!);
+```
+
+### Конфиг
+
+`next.config.ts` здесь пустой: всё работает по умолчанию. Опция `cacheComponents` появится в разделе про PPR.
+
+```ts title="next.config.ts" role="b"
+import type { NextConfig } from 'next';
+
+const config: NextConfig = {};
+export default config;
+```
+
+В `tsconfig.json` нужна одна строка: алиас `@/`, из-за которого работают импорты вида `'@/lib/db'`.
+
+```json title="tsconfig.json" role="b"
+{
+  "compilerOptions": {
+    "jsx": "preserve",
+    "moduleResolution": "bundler",
+    "paths": { "@/*": ["./*"] }
+  }
+}
+```
+
+### Что приложение импортирует
+
+Эти три файла упрощены. Настоящий код лежит в пакетах `next` и `react`, смысл тот же.
+
+`node_modules/next/link.tsx`: настоящий `next/link` тоже Client Component (`'use client'`) с тем же смыслом. Ссылка в HTML остаётся обычным `<a>`, а клик и предзагрузку берёт на себя роутер.
+
+```tsx title="node_modules/next/link.tsx" role="c"
+'use client';
+import { useContext, useEffect, useRef } from 'react';
+import { AppRouterContext } from './app-router-context';
+
+export default function Link({ href, children }: { href: string; children: React.ReactNode }) {
+  const router = useContext(AppRouterContext);   // клиентский роутер, который создал main-app.js
+  const ref = useRef<HTMLAnchorElement>(null);
+
+  useEffect(() => {                              // ссылка попала в зону видимости → заранее просим данные
+    const io = new IntersectionObserver(([e]) => { if (e.isIntersecting) router.prefetch(href); });
+    io.observe(ref.current!);
+    return () => io.disconnect();
+  }, [href]);
+
+  return (
+    <a ref={ref} href={href} onClick={e => {
+      if (e.metaKey || e.ctrlKey || e.button !== 0) return;   // новая вкладка работает как обычно
+      e.preventDefault();                                     // страницу не перезагружаем
+      router.push(href);                                      // запрос payload + history.pushState
+    }}>{children}</a>
+  );
+}
+```
+
+`node_modules/next/headers.ts` показывает, почему `cookies()` делает страницу динамической: на сборке запроса нет, и рендер прерывается.
+
+```ts title="node_modules/next/headers.ts" role="a"
+import { workAsyncStorage } from './work-async-storage';
+import { requestStore } from './request-store';
+
+export async function cookies() {
+  const work = workAsyncStorage.getStore();       // контекст текущего рендера
+  if (work.isPrerendering) {
+    // на next build запроса нет, значит и cookie взять негде
+    throw new DynamicServerError('cookies() нужен запрос');   // сборка ловит ошибку → маршрут помечен ƒ
+  }
+  return requestStore.getStore().cookies;          // на живом запросе — cookie из заголовка Cookie
+}
+```
+
+`node_modules/react/use.ts` показывает, как `use()` превращает «промис не готов» в приостановку рендера. Настоящая реализация лежит в `react-dom`.
+
+```ts title="node_modules/react/use.ts" role="c"
+export function use<T>(promise: Promise<T> & { status?: string; value?: T; reason?: unknown }): T {
+  if (promise.status === 'fulfilled') return promise.value!;     // уже готов → вернуть значение
+  if (promise.status === 'rejected') throw promise.reason;       // ошибка → её поймает error boundary
+  if (!promise.status) {
+    promise.status = 'pending';
+    promise.then(v => { promise.status = 'fulfilled'; promise.value = v; },
+                 e => { promise.status = 'rejected';  promise.reason = e; });
+  }
+  throw promise;   // «не готов»: React ловит бросок, показывает fallback ближайшего Suspense
+}                  // и перерисовывает компонент, когда промис завершится
+```
+
+### Что будет происходить
+
+| Действие | Сервер делает | Уходит по сети |
+| --- | --- | --- |
+| Открыть `/` (первый заход) | Отдаёт готовый файл, компоненты не вызываются | HTML и payload одним куском |
+| Клик по ссылке (запрос с заголовком `RSC: 1`) | Выполняет `NotePage`, без layout и без HTML | Только payload, двумя порциями |
+| F5 на `/notes/1` (загрузка документа) | Рендерит payload и HTML прямо сейчас | HTML и payload двумя кусками |
+
+## Сборка: next build
+
+Весь серверный код и весь JS для браузера появляются здесь, один раз, до первого запроса. Сервер потом ничего не компилирует, а только запускает готовое. В `next dev` то же самое делается лениво: маршрут компилируется при первом обращении к нему.
+
+### Build и prerender
+
+`next build` это вся команда целиком. Prerender это один из её этапов, и затрагивает он не все страницы. Путаница возникает из-за того, что оба слова описывают «то, что случилось до первого запроса».
+
+| Этап | Что происходит | Выход |
+| --- | --- | --- |
+| 1. Compile | Бандлер читает исходники, делит их на серверный и клиентский граф и пишет JS в `.next`. Ни один компонент пока не вызван. | `server/*.js`, `static/chunks/*.js` |
+| 2. Collect page data | Next загружает собранные модули страниц и читает их настройки: `generateStaticParams`, `dynamic`, `revalidate`. Рендера всё ещё нет. | Список маршрутов |
+| 3. Prerender | Next вызывает компоненты страницы, как будто пришёл запрос, и записывает результат в файлы: HTML и payload. Если страница просит данные запроса (`cookies()`, `headers()`), рендер прерывается, и файлов не будет. | `index.html`, `index.rsc` |
+| 4. Finalize | Манифесты, таблица маршрутов и итоговый вывод с пометками ○ и ƒ. | `manifest.json`, вывод в консоль |
+
+Так это выглядит в консоли (упрощённо):
+
+```text title="Вывод next build" role="f"
+▲ Next.js 15
+Creating an optimized production build ...
+ ✓ Compiled successfully                 ← 1. Compile
+ ✓ Collecting page data                  ← 2. Collect page data
+ ✓ Generating static pages               ← 3. Prerender: здесь вызываются компоненты
+ ✓ Finalizing page optimization          ← 4. Finalize
+```
+
+| Маршрут | Compile | Prerender | Что осталось на диске | На каждый запрос |
+| --- | --- | --- | --- | --- |
+| `/` | да | успешно | `index.html`, `index.rsc` и JS | Сервер читает готовый файл, компоненты не вызываются |
+| `/notes/[id]` | да | прервался на `cookies()` | Только JS: `server/…/page.js` и чанк для браузера | Сервер рендерит страницу заново: SSR |
+
+Четыре слова, которые часто путают:
+
+- **Build**: вся команда `next build`. Результат это папка `.next`.
+- **Prerender**: этап внутри build, рендер без запроса. Результат это файлы. Для страниц, которые он обслужил, говорят «статические» (SSG).
+- **SSR**: рендер на запрос, уже после build. Результат живёт только в ответе, файла нет.
+- **Hydration**: то, что браузер делает с готовым HTML. К серверу отношения не имеет.
+
+### Бандлер делит файлы на два графа
+
+<Cols>
+
+```text cap="Серверный граф" role="a"
+app/layout.tsx
+app/page.tsx
+app/notes/[id]/page.tsx
+components/Header.tsx
+lib/db.ts
+```
+
+```text cap="Клиентский граф" role="c"
+next/link
+components/Expandable.tsx
+components/Comments.tsx
+```
+
+</Cols>
+
+Серверный граф выполняется только на сервере. В браузер не попадает ни строчки. В клиентский граф входят файлы с `'use client'` и всё, что они импортируют. Они собираются дважды: в чанки для браузера и в SSR-копию для сервера.
+
+Серверный код, который импортирует Client Component, получает вместо него заглушку-ссылку. Её сервер не вызывает, а только записывает в payload. Вот что видит серверный граф на месте `import Expandable`:
+
+```js title="Заглушка вместо Expandable" role="f"
+export default registerClientReference(
+  () => { throw new Error('нельзя вызвать на сервере'); },
+  'components/Expandable.tsx', 'default',
+);
+// результат: { $$typeof: Symbol.for('react.client.reference'), $$id: 'components/Expandable.tsx#default' }
+```
+
+### Что лежит в .next после сборки
+
+| Файл | Что в нём | Кто и когда его использует |
+| --- | --- | --- |
+| `server/app/*.js` | Server Components и SSR-копии Client Components | Node.js запускает на каждый динамический запрос |
+| `server/app/index.html` и `index.rsc` | Готовый HTML и готовый payload главной | Отдаются на запрос без рендера |
+| `page_client-reference-manifest.js` | Справочник: Client Component → id модуля → какие чанки качать | Читает сервер, когда пишет payload |
+| `static/chunks/2817-a1b2.js` | Код `next/link`. Нужен и шапке, и главной, поэтому общий чанк | Браузер качает с CDN |
+| `static/chunks/app/notes/[id]/page-3f2a.js` | `Expandable` и `Comments`. Нужны только странице заметки | Браузер качает, только когда открывает заметку |
+| `webpack`, `framework`, `main-app` | Загрузчик чанков, `react` и `react-dom`, клиентский роутер Next | Нужны на любой странице |
+
+Манифест для `/notes/[id]` (упрощённо). Полное содержимое каждого файла из `.next` открывается ниже, в разделе про результаты.
+
+```json title="Манифест чанков" role="f"
+{
+  "components/Expandable.tsx#default":         { "id": "4812", "chunks": ["static/chunks/app/notes/[id]/page-3f2a.js"] },
+  "components/Comments.tsx#default":           { "id": "4813", "chunks": ["static/chunks/app/notes/[id]/page-3f2a.js"] },
+  "next/dist/client/app-dir/link.js#default":  { "id": "2817", "chunks": ["static/chunks/2817-a1b2.js"] }
+}
+```
+
+### Пререндер: какие страницы получились статическими
+
+Next не анализирует код, а пробует отрендерить каждую страницу прямо на сборке. Главная отрендерилась, её HTML и payload сохранены. Страница заметки вызвала `cookies()`: на сборке запроса нет, рендер прерван, страница помечена как динамическая. Вот конец вывода `next build`:
+
+```text title="Конец вывода next build" role="f"
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+└ ƒ /notes/[id]
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+```
+
+<Note title="Имена файлов примерные">Имена файлов и разбивка на чанки в этом разделе и в результатах ниже примерные: они зависят от версии Next и бандлера (Webpack или Turbopack). Устройство то же. Настоящий вывод с реальными именами приведён в разделе «Настоящий запуск».</Note>
+
+## Результаты: build, SSR и RSC рядом
+
+У одного приложения три вида результата, и они лежат в разных местах:
+
+- **Build result**: файлы на диске после `next build`.
+- **SSR result**: ответ сервера на F5.
+- **RSC result**: ответ сервера на клик.
+
+Сравни `index.html` из build result с `F5-notes-1.response.html` из SSR result: разметка похожа, но первый файл сервер сделал заранее, а второй собирает на каждый запрос.
+
+| Запрос | Кто и когда рендерит | Что получает браузер | Где это лежит |
+| --- | --- | --- | --- |
+| Открыть `/` | Prerender на сборке | Готовый HTML с payload внутри | Файл `.next/server/app/index.html` |
+| Клик на `/notes/1` | Сервер на запрос: только Server Components | Payload без HTML (RSC result) | Ответ в сети, файла нет |
+| F5 на `/notes/1` | Сервер на запрос: Server Components, payload, HTML | HTML двумя кусками, payload внутри (SSR result) | Ответ в сети, файла нет |
+
+```text title="Дерево результатов" role="f"
+.next/                                     build result: файлы на диске после next build
+  server/
+    app/
+      index.html
+      index.rsc
+      notes/[id]/
+        page.js
+        page_client-reference-manifest.js
+    chunks/ssr/
+      components_Expandable.js
+      components_Comments.js
+  static/chunks/
+    app/notes/[id]/page-3f2a.js
+    2817-a1b2.js
+    main-app-4b8a.js
+    webpack-9c1d.js
+    framework-7e2f.js
+ssr-result/                                SSR result: ответ сервера на F5
+  F5-notes-1.response.html
+  F5-notes-1.payload.rsc
+rsc-result/                                RSC result: ответ сервера на клик
+  click-notes-1.response.rsc
+```
+
+### Build result: файлы на диске после сборки
+
+`.next/server/app/index.html` это готовый документ, который сделал пререндер. На запрос сервер отдаёт его как есть, ни один компонент не вызывается.
+
+```html title=".next/server/app/index.html" role="e"
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <script src="/_next/static/chunks/webpack-9c1d.js" async></script>
+  <script src="/_next/static/chunks/framework-7e2f.js" async></script>
+  <script src="/_next/static/chunks/main-app-4b8a.js" async></script>
+  <script src="/_next/static/chunks/2817-a1b2.js" async></script>      <!-- next/link -->
+</head>
+<body>
+  <header><a href="/">Заметки</a></header>
+  <ul>
+    <li><a href="/notes/1">Как работает RSC</a></li>
+    <li><a href="/notes/2">Стриминг</a></li>
+  </ul>
+  <!-- payload целиком внутри HTML: стримить нечего, всё готово на сборке -->
+  <script>self.__next_f.push([1,"1:I[\"2817\",[\"static/chunks/2817-a1b2.js\"],\"default\"]\n0:[\"$\",\"html\",null,{\"lang\":\"ru\",\"children\":[\"$\",\"body\",null,{\"children\":[[\"$\",\"header\",null,{\"children\":[\"$\",\"$L1\",null,{\"href\":\"/\",\"children\":\"Заметки\"}]}],[\"$\",\"ul\",null,{\"children\":[  [\"$\",\"li\",null,{\"children\":[\"$\",\"$L1\",null,{\"href\":\"/notes/1\",\"children\":\"Как работает RSC\"}]}],  [\"$\",\"li\",null,{\"children\":[\"$\",\"$L1\",null,{\"href\":\"/notes/2\",\"children\":\"Стриминг\"}]}]]}]]}]}]\n"])</script>
+</body>
+</html>
+```
+
+`.next/server/app/index.rsc` это тот же payload, но отдельным файлом. Его запросит клиентский роутер, когда пользователь перейдёт на `/` по ссылке из другой страницы (заголовок `rsc: 1`). Здесь строка `0` разбита на отступы для чтения, в файле она одна.
+
+```text title=".next/server/app/index.rsc" role="e"
+1:I["2817",["static/chunks/2817-a1b2.js"],"default"]
+0:["$","html",null,{"lang":"ru","children":["$","body",null,{"children":[
+  ["$","header",null,{"children":["$","$L1",null,{"href":"/","children":"Заметки"}]}],
+  ["$","ul",null,{"children":[
+    ["$","li",null,{"children":["$","$L1",null,{"href":"/notes/1","children":"Как работает RSC"}]}],
+    ["$","li",null,{"children":["$","$L1",null,{"href":"/notes/2","children":"Стриминг"}]}]
+  ]}]
+]}]}]
+```
+
+`.next/server/app/notes/[id]/page.js` это build result для `/notes/[id]`: только код. HTML рядом нет, потому что пререндер на `cookies()` прервался. Реальный файл это минифицированный бандл, здесь он развёрнут: типы убраны, JSX превращён в `jsx()`, Client Components заменены ссылками.
+
+```js title=".next/server/app/notes/[id]/page.js" role="e"
+import { jsx, jsxs } from 'react/jsx-runtime';
+import { Suspense } from 'react';
+import { registerClientReference } from 'react-server-dom-webpack/server';
+import { cookies } from 'next/headers';
+import { db } from '../../../../lib/db';
+
+// вместо кода Expandable и Comments сервер получает пустышки со ссылкой на клиентский модуль
+const Expandable = registerClientReference(
+  () => { throw new Error('Expandable нельзя вызвать на сервере'); },
+  'components/Expandable.tsx', 'default');
+const Comments = registerClientReference(
+  () => { throw new Error('Comments нельзя вызвать на сервере'); },
+  'components/Comments.tsx', 'default');
+
+export default async function NotePage({ params }) {
+  const { id } = await params;
+  const user = (await cookies()).get('user')?.value ?? 'гость';
+  const note = await db.notes.get(id);
+  const commentsPromise = db.comments.list(id);
+
+  return jsxs('article', { children: [
+    jsx('h1', { children: note.title }),
+    jsxs('p', { children: ['Вы вошли как ', user] }),
+    jsx(Expandable, { children: jsx('p', { children: note.body }) }),      // тип — ссылка, а не функция
+    jsx(Suspense, {
+      fallback: jsx('p', { children: 'Загрузка комментариев…' }),
+      children: jsx(Comments, { commentsPromise }),
+    }),
+  ]});
+}
+```
+
+`.next/server/app/notes/[id]/page_client-reference-manifest.js` это справочник для сервера: «Client Component → id модуля → какие чанки качать» (для payload) и «→ SSR-копия» (для HTML).
+
+```js title=".next/server/app/notes/[id]/page_client-reference-manifest.js" role="e"
+globalThis.__RSC_MANIFEST = globalThis.__RSC_MANIFEST || {};
+globalThis.__RSC_MANIFEST['/notes/[id]/page'] = {
+  clientModules: {                                           // что писать в payload: строки 'I[...]'
+    'components/Expandable.tsx#default': { id: '4812', chunks: ['static/chunks/app/notes/[id]/page-3f2a.js'] },
+    'components/Comments.tsx#default':   { id: '4813', chunks: ['static/chunks/app/notes/[id]/page-3f2a.js'] },
+    'next/dist/client/app-dir/link.js#default': { id: '2817', chunks: ['static/chunks/2817-a1b2.js'] },
+  },
+  ssrModuleMapping: {                                        // что вызывать при рендере HTML на сервере
+    '4812': { default: { id: '7710', name: 'default' } },
+    '4813': { default: { id: '7711', name: 'default' } },
+    '2817': { default: { id: '7712', name: 'default' } },
+  },
+};
+```
+
+`.next/server/chunks/ssr/components_Expandable.js` это SSR-копия Client Component. Клиентский граф собирается дважды: эта копия работает на сервере и пишет HTML, а копия для браузера лежит в `static/chunks`.
+
+```js title=".next/server/chunks/ssr/components_Expandable.js" role="e"
+import { jsx, jsxs } from 'react/jsx-runtime';
+import { useState } from 'react';
+
+// тот же код, что в components/Expandable.tsx, но без 'use client' и без типов
+export default function Expandable({ children }) {
+  const [open, setOpen] = useState(false);      // на сервере всегда false: HTML рисуется для начального состояния
+  return jsxs('div', { children: [
+    jsx('button', { onClick: () => setOpen(!open), children: open ? 'Свернуть' : 'Показать текст' }),
+    open && children,                           // false → текста заметки в HTML нет
+  ]});
+}
+```
+
+`.next/server/chunks/ssr/components_Comments.js` это SSR-копия `Comments`. Промис ещё не готов, `use()` выбрасывает его, и `Suspense` пишет в HTML fallback.
+
+```js title=".next/server/chunks/ssr/components_Comments.js" role="e"
+import { jsx } from 'react/jsx-runtime';
+import { use } from 'react';
+
+export default function Comments({ commentsPromise }) {
+  const comments = use(commentsPromise);        // на сервере через 500 мс разрешится, а пока — бросок и fallback
+  return jsx('ul', { children: comments.map(c => jsx('li', { children: c }, c)) });
+}
+```
+
+`.next/static/chunks/app/notes/[id]/page-3f2a.js` это браузерный чанк страницы заметки. В нём обе клиентские копии, модули под номерами 4812 и 4813. Браузер качает его только на этой странице.
+
+```js title=".next/static/chunks/app/notes/[id]/page-3f2a.js" role="e"
+(self.webpackChunk_N_E = self.webpackChunk_N_E || []).push([[1426], {
+
+  4812: (module, exports, __webpack_require__) => {          // components/Expandable.tsx
+    const { jsx, jsxs } = __webpack_require__(2403);          // react/jsx-runtime
+    const { useState } = __webpack_require__(6540);           // react
+    exports.default = function Expandable({ children }) {
+      const [open, setOpen] = useState(false);
+      return jsxs('div', { children: [
+        jsx('button', { onClick: () => setOpen(!open), children: open ? 'Свернуть' : 'Показать текст' }),
+        open && children,
+      ]});
+    };
+  },
+
+  4813: (module, exports, __webpack_require__) => {          // components/Comments.tsx
+    const { jsx } = __webpack_require__(2403);
+    const { use } = __webpack_require__(6540);
+    exports.default = function Comments({ commentsPromise }) {
+      const comments = use(commentsPromise);
+      return jsx('ul', { children: comments.map(c => jsx('li', { children: c }, c)) });
+    };
+  },
+
+}]);
+```
+
+`.next/static/chunks/2817-a1b2.js` это код `next/link`. Он нужен и шапке, и главной, поэтому выделен в общий чанк. Содержимое это скомпилированный `node_modules/next/link.tsx`.
+
+```js title=".next/static/chunks/2817-a1b2.js" role="e"
+(self.webpackChunk_N_E = self.webpackChunk_N_E || []).push([[2817], {
+  2817: (module, exports, __webpack_require__) => {          // next/dist/client/app-dir/link.js
+    const { useContext, useEffect, useRef } = __webpack_require__(6540);
+    const { AppRouterContext } = __webpack_require__(9031);
+    exports.default = function Link({ href, children }) { /* код из node_modules/next/link.tsx */ };
+  },
+}]);
+```
+
+`.next/static/chunks/main-app-4b8a.js` это точка входа в браузере (упрощённо). Она читает payload из `self.__next_f`, строит дерево React elements и гидратирует документ. Дальше клики по ссылкам обрабатывает созданный здесь роутер.
+
+```js title=".next/static/chunks/main-app-4b8a.js" role="e"
+import { hydrateRoot } from 'react-dom/client';
+import { createFromReadableStream } from 'react-server-dom-webpack/client';
+import { AppRouter } from './app-router';
+
+// self.__next_f — массив, куда HTML-скрипты складывают строки payload; main-app превращает его в поток
+const stream = new ReadableStream({
+  start(controller) {
+    const feed = chunk => controller.enqueue(encode(chunk[1]));
+    self.__next_f.forEach(feed);                 // что успело прийти до загрузки скрипта
+    self.__next_f.push = feed;                   // и всё, что придёт позже (в том числе комментарии)
+  },
+});
+
+const tree = createFromReadableStream(stream);    // строки payload → React-элементы ("$L2" → функция Expandable)
+hydrateRoot(document, <AppRouter initialTree={tree} />);   // привязка к готовому DOM, без пересоздания
+```
+
+`.next/static/chunks/webpack-9c1d.js` это загрузчик чанков (упрощённо). Когда payload просит модуль 4812, а его чанка ещё нет, этот код сам качает нужный файл.
+
+```js title=".next/static/chunks/webpack-9c1d.js" role="e"
+var modules = {}, installed = {};
+function __webpack_require__(id) {                // отдать модуль: выполнить его код один раз и запомнить
+  if (installed[id]) return installed[id].exports;
+  var module = (installed[id] = { exports: {} });
+  modules[id](module, module.exports, __webpack_require__);
+  return module.exports;
+}
+__webpack_require__.e = function (chunkId) {      // скачать чанк через <script src="/_next/static/chunks/...">
+  return new Promise(resolve => loadScript(chunkUrl(chunkId), resolve));
+};
+self.webpackChunk_N_E = {
+  push([ids, moreModules]) { Object.assign(modules, moreModules); }   // так чанки регистрируют свои модули
+};
+```
+
+`.next/static/chunks/framework-7e2f.js` это `react` и `react-dom`, минифицированные. Это не код приложения, а библиотеки, одни и те же на любой странице.
+
+```js title=".next/static/chunks/framework-7e2f.js" role="e"
+/*! react 19.x + react-dom 19.x, ~140 КБ минифицировано */
+!function(){ /* createElement, useState, use, Suspense, hydrateRoot, ... */ }();
+// содержимое не показываем: сотни тысяч символов одной строкой
+```
+
+### SSR result: ответ сервера на F5
+
+`ssr-result/F5-notes-1.response.html` это то, что сервер ответил на F5 на `/notes/1`. Это один HTTP-ответ, который уходит двумя кусками, соединение между ними открыто. Файла на диске нет, ответ собирается в памяти на каждый запрос.
+
+```html title="ssr-result/F5-notes-1.response.html" role="d"
+<!-- ===== кусок 1, t = 30 мс ===== -->
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <script src="/_next/static/chunks/webpack-9c1d.js" async></script>
+  <script src="/_next/static/chunks/framework-7e2f.js" async></script>
+  <script src="/_next/static/chunks/main-app-4b8a.js" async></script>
+  <script src="/_next/static/chunks/2817-a1b2.js" async></script>
+  <script src="/_next/static/chunks/app/notes/[id]/page-3f2a.js" async></script>
+</head>
+<body>
+  <header><a href="/">Заметки</a></header>
+  <article>
+    <h1>Как работает RSC</h1>
+    <p>Вы вошли как vlad</p>
+    <div><button>Показать текст</button></div>      <!-- текста заметки здесь нет: Expandable отрисовался с open=false -->
+    <!--$?--><template id="B:0"></template><p>Загрузка комментариев…</p><!--/$-->
+  </article>
+  <script>self.__next_f.push([1,"5:I[\"2817\",[\"static/chunks/2817-a1b2.js\"],\"default\"]\n1:\"$Sreact.suspense\"\n2:I[\"4812\",[\"static/chunks/app/notes/[id]/page-3f2a.js\"],\"default\"]\n3:I[\"4813\",[\"static/chunks/app/notes/[id]/page-3f2a.js\"],\"default\"]\n0:[\"$\",\"html\",null,{\"lang\":\"ru\",\"children\":[\"$\",\"body\",null,{\"children\":[[\"$\",\"header\",null,{\"children\":[\"$\",\"$L5\",null,{\"href\":\"/\",\"children\":\"Заметки\"}]}],[\"$\",\"article\",null,{\"children\":[[\"$\",\"h1\",null,{\"children\":\"Как работает RSC\"}],[\"$\",\"p\",null,{\"children\":[\"Вы вошли как \",\"vlad\"]}],[\"$\",\"$L2\",null,{\"children\":[\"$\",\"p\",null,{\"children\":\"Server Components — это…\"}]}],[\"$\",\"$1\",null,{\"fallback\":[\"$\",\"p\",null,{\"children\":\"Загрузка комментариев…\"}],\"children\":[\"$\",\"$L3\",null,{\"commentsPromise\":\"$@4\"}]}]]}]]}]}]\n"])</script>
+
+<!-- ===== кусок 2, t = 500 мс, тот же ответ ===== -->
+  <div hidden id="S:0"><ul><li>Отличная статья</li><li>Спасибо!</li></ul></div>
+  <script>$RC("B:0","S:0")</script>
+  <script>self.__next_f.push([1,"4:[\"Отличная статья\",\"Спасибо!\"]\n"])</script>
+</body>
+</html>
+```
+
+`ssr-result/F5-notes-1.payload.rsc` это те же строки, которые вложены в HTML скриптами `self.__next_f.push`, но развёрнутые: в HTML они лежат внутри JS-строк с экранированием. Строка `4` приходит позже, во втором куске.
+
+```text title="ssr-result/F5-notes-1.payload.rsc" role="d"
+5:I["2817",["static/chunks/2817-a1b2.js"],"default"]
+1:"$Sreact.suspense"
+2:I["4812",["static/chunks/app/notes/[id]/page-3f2a.js"],"default"]
+3:I["4813",["static/chunks/app/notes/[id]/page-3f2a.js"],"default"]
+0:["$","html",null,{"lang":"ru","children":["$","body",null,{"children":[["$","header",null,{"children":["$","$L5",null,{"href":"/","children":"Заметки"}]}],["$","article",null,{"children":[["$","h1",null,{"children":"Как работает RSC"}],["$","p",null,{"children":["Вы вошли как ","vlad"]}],["$","$L2",null,{"children":["$","p",null,{"children":"Server Components — это…"}]}],["$","$1",null,{"fallback":["$","p",null,{"children":"Загрузка комментариев…"}],"children":["$","$L3",null,{"commentsPromise":"$@4"}]}]]}]]}]}]
+
+// ----- второй кусок, t = 500 мс -----
+4:["Отличная статья","Спасибо!"]
+```
+
+### RSC result: ответ сервера на клик
+
+`rsc-result/click-notes-1.response.rsc` это ответ на клик по ссылке. Заголовок `rsc: 1` означает, что сервер отдаёт только payload, без layout, без HTML и без SSR-копий Client Components.
+
+```text title="rsc-result/click-notes-1.response.rsc" role="d"
+HTTP/2 200
+content-type: text/x-component
+
+// ----- порция 1, t = 30 мс -----
+1:"$Sreact.suspense"
+2:I["4812",["static/chunks/app/notes/[id]/page-3f2a.js"],"default"]
+3:I["4813",["static/chunks/app/notes/[id]/page-3f2a.js"],"default"]
+0:["$","article",null,{"children":[
+  ["$","h1",null,{"children":"Как работает RSC"}],
+  ["$","p",null,{"children":["Вы вошли как ","vlad"]}],
+  ["$","$L2",null,{"children":["$","p",null,{"children":"Server Components — это…"}]}],
+  ["$","$1",null,{"fallback":["$","p",null,{"children":"Загрузка комментариев…"}],
+                  "children":["$","$L3",null,{"commentsPromise":"$@4"}]}]
+]}]
+
+// ----- порция 2, t = 500 мс -----
+4:["Отличная статья","Спасибо!"]
+```
+
+## Открыть главную: статическая страница
+
+Пользователь заходит на главную впервые. Сервер не рендерит ничего: он отдаёт файл, который сделала сборка.
+
+<Flow
+  lanes={[
+    { id: 's', label: 'Сервер', where: 'На сервере', role: 'a' },
+    { id: 'n', label: 'Сеть', where: 'По сети', role: 'd' },
+    { id: 'b', label: 'Браузер', where: 'В браузере', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'home',
+      label: 'Открыть /',
+      steps: [
+        { lane: 'b', t: 't = 0', h: 'Браузер запрашивает документ', p: `Обычный запрос <code>GET /</code> с заголовком <code>accept: text/html</code>.` },
+        { lane: 's', t: 't = 0', h: 'Сервер отдаёт index.html со сборки', p: `Ни один компонент не вызван, в базу никто не ходил. Это SSG: рендер случился на сборке.` },
+        { lane: 'n', t: 't = 5 мс', h: 'Ответ: весь файл одним куском', p: `Ссылка <code>Link</code> в HTML это обычный <code>&lt;a href&gt;</code>. В payload она записана как <code>"$L1"</code> со ссылкой на чанк <code>2817</code>. Payload лежит внутри HTML целиком: всё было готово на сборке, стримить нечего.` },
+        { lane: 'b', t: 't = 10 мс', h: 'HTML-парсер строит DOM, страница видна', p: `На экране заголовок «Заметки» и два пункта: «Как работает RSC» и «Стриминг». Ссылки уже работают, но как обычные <code>&lt;a&gt;</code>, с перезагрузкой страницы. React ещё не запущен.` },
+        { lane: 'n', t: 't = 10–110 мс', h: 'Четыре чанка параллельно, с CDN', p: `<code>webpack-9c1d.js</code>, <code>framework-7e2f.js</code>, <code>main-app-4b8a.js</code>, <code>2817-a1b2.js</code>. Чанк страницы заметки не качается: главной он не нужен.` },
+        { lane: 'b', t: 't = 120 мс', h: 'Hydration', p: `Payload: строки из <code>self.__next_f</code> превращаются в React elements, а <code>"$L1"</code> в функцию <code>Link</code> из чанка 2817. DOM не пересоздаётся: React привязывает свои Fiber-узлы к уже нарисованным элементам. <code>Link</code> теперь перехватывает клики и заранее запрашивает данные ссылок в зоне видимости.` },
+      ],
+    },
+  ]}
+/>
+
+Что именно уходит по сети. Запрос браузера:
+
+```http title="Запрос" role="d"
+GET / HTTP/2
+accept: text/html
+```
+
+Ответ сервера, весь файл одним куском через 5 мс. Это упрощённая запись: полный файл показан выше, в build result.
+
+```html title="Ответ" role="d"
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <script src="/_next/static/chunks/webpack-9c1d.js" async></script>
+  <script src="/_next/static/chunks/framework-7e2f.js" async></script>
+  <script src="/_next/static/chunks/main-app-4b8a.js" async></script>
+  <script src="/_next/static/chunks/2817-a1b2.js" async></script>      <!-- next/link -->
+</head>
+<body>
+  <header><a href="/">Заметки</a></header>
+  <ul>
+    <li><a href="/notes/1">Как работает RSC</a></li>
+    <li><a href="/notes/2">Стриминг</a></li>
+  </ul>
+  <script>self.__next_f.push([1,"1:I[\"2817\",[\"static/chunks/2817-a1b2.js\"],\"default\"]\n0:[\"$\",\"html\",null,{…}]\n"])</script>
+</body>
+</html>
+```
+
+<Note title="С этого момента это SPA">Следующий клик по ссылке не загружает документ.</Note>
+
+## Клик по ссылке: клиентская навигация
+
+Пользователь на главной кликает «Как работает RSC». Документ не перезагружается: роутер просит у сервера только данные новой страницы.
+
+<Flow
+  lanes={[
+    { id: 's', label: 'Сервер', where: 'На сервере', role: 'a' },
+    { id: 'n', label: 'Сеть', where: 'По сети', role: 'd' },
+    { id: 'b', label: 'Браузер', where: 'В браузере', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'click',
+      label: 'Клик по ссылке',
+      steps: [
+        { lane: 'b', t: 't = 0', h: 'Link перехватывает клик', p: `Вызывается <code>preventDefault()</code>, роутер ищет <code>/notes/1</code> в своём кеше, не находит и отправляет запрос.` },
+        { lane: 'n', t: 't = 0', h: 'Запрос за payload, не за HTML', p: `<code>rsc: 1</code> означает «нужен payload». <code>next-router-state-tree</code> говорит, какие части страницы у браузера уже есть: layout и шапка.` },
+        { lane: 's', t: 't = 0–30 мс', h: 'Сервер выполняет только NotePage', p: `<code>RootLayout</code> и <code>Header</code> не вызываются: они уже в браузере. <code>cookies()</code> возвращает <code>vlad</code>, <code>await db.notes.get(1)</code> занимает 30 мс. Запрос комментариев запущен, но сервер его не дожидается. Второго прохода в HTML нет: <code>Expandable</code> и <code>Comments</code> на сервере не вызываются.` },
+        { lane: 'n', t: 't = 30 мс', h: 'Порция 1 ответа: строки payload', p: `Одна запись <code>["$", тип, key, props]</code> это один React element, а <code>"$L2"</code> это Client Component из строки 2 (<code>Expandable</code>). Текст заметки едет внутри props <code>Expandable</code>, в <code>children</code>. <code>"$@4"</code> это промис: значение придёт строкой 4, соединение остаётся открытым.` },
+        { lane: 'b', t: 't = 35 мс', h: 'Разбор строк: нужен новый чанк', p: `Строки 2 и 3 ссылаются на <code>page-3f2a.js</code>, которого в браузере ещё нет.` },
+        { lane: 'n', t: 't = 35–85 мс', h: 'GET page-3f2a.js', p: `Браузер скачивает код <code>Expandable</code> и <code>Comments</code>.` },
+        { lane: 'b', t: 't = 90 мс', h: 'React рендерит новую страницу сам', p: `<code>&lt;header&gt;</code> не тронут: тот же layout, тот же Fiber, тот же DOM. <code>&lt;ul&gt;</code> главной удалён, а <code>&lt;article&gt;</code>, заголовок и кнопка созданы через <code>document.createElement</code>. <code>Comments</code> вызывает <code>use(промис "$@4")</code>, промис не готов, поэтому показан fallback. Затем вызывается <code>history.pushState('/notes/1')</code>. На экране: заголовок «Как работает RSC», строка «Вы вошли как vlad», кнопка «Показать текст» и надпись «Загрузка комментариев…».` },
+        { lane: 's', t: 't = 500 мс', h: 'База отдала комментарии', p: `Сервер дописывает в тот же поток строку 4. Это данные, а не разметка.` },
+        { lane: 'n', t: 't = 500 мс', h: 'Порция 2 и конец ответа', p: `Приходит строка <code>4:["Отличная статья","Спасибо!"]</code>.` },
+        { lane: 'b', t: 't = 505 мс', h: 'Промис разрешён, комментарии на экране', p: `<code>use()</code> возвращает массив, <code>Comments</code> рендерит список, fallback исчезает.` },
+      ],
+    },
+  ]}
+/>
+
+Запрос браузера. Заголовок `next-router-state-tree` в примере обрезан:
+
+```http title="Запрос" role="d"
+GET /notes/1?_rsc=3k9x HTTP/2
+rsc: 1
+next-router-state-tree: %5B%22%22%2C%7B%22children%22%3A%5B%22__PAGE__%22…
+cookie: user=vlad
+```
+
+Порция 1 ответа, через 30 мс. Это полный текст RSC result (его вторая порция показана ниже отдельным блоком):
+
+```text title="Ответ: порция 1" role="d"
+HTTP/2 200
+content-type: text/x-component
+
+1:"$Sreact.suspense"
+2:I["4812",["static/chunks/app/notes/[id]/page-3f2a.js"],"default"]
+3:I["4813",["static/chunks/app/notes/[id]/page-3f2a.js"],"default"]
+0:["$","article",null,{"children":[
+  ["$","h1",null,{"children":"Как работает RSC"}],
+  ["$","p",null,{"children":["Вы вошли как ","vlad"]}],
+  ["$","$L2",null,{"children":["$","p",null,{"children":"Server Components — это…"}]}],
+  ["$","$1",null,{"fallback":["$","p",null,{"children":"Загрузка комментариев…"}],
+                  "children":["$","$L3",null,{"commentsPromise":"$@4"}]}]
+]}]
+```
+
+Порция 2, через 500 мс, и конец ответа:
+
+```text title="Ответ: порция 2" role="d"
+4:["Отличная статья","Спасибо!"]
+```
+
+<Note title="Здесь нет ни HTML, ни hydration">DOM создаёт сам React, как после обычного `setState`. Всё, что лежит в layout, сохраняет своё состояние.</Note>
+
+## F5 на странице заметки: SSR со стримингом
+
+Та же страница, но браузер загружает её как документ: перезагрузка, ссылка из мессенджера, прямой заход. Готового файла нет, страница динамическая, сервер рендерит её сейчас, в два прохода.
+
+<Flow
+  lanes={[
+    { id: 's', label: 'Сервер', where: 'На сервере', role: 'a' },
+    { id: 'n', label: 'Сеть', where: 'По сети', role: 'd' },
+    { id: 'b', label: 'Браузер', where: 'В браузере', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'f5',
+      label: 'F5 на /notes/1',
+      steps: [
+        { lane: 'n', t: 't = 0', h: 'Обычный запрос документа', p: `<code>GET /notes/1</code> с заголовками <code>accept: text/html</code> и <code>cookie: user=vlad</code>.` },
+        { lane: 's', t: 't = 0–30 мс', h: 'Проход 1: Server Components, затем payload', p: `Вызываются <code>RootLayout</code>, <code>Header</code> и <code>NotePage</code>. Получаются те же строки payload, что при клике по ссылке, плюс layout и строка для <code>Link</code>.` },
+        { lane: 's', t: 't = 30 мс', h: 'Проход 2: payload превращается в HTML', p: `Сервер читает payload и вызывает SSR-копии Client Components. <code>Link</code> даёт <code>&lt;a href="/"&gt;</code>. <code>Expandable</code> вызывает <code>useState(false)</code> и рисует только кнопку: текст заметки в HTML <b>не попадает</b>, он есть только в payload. <code>Comments</code> вызывает <code>use(промис)</code>, промис не готов, и <code>Suspense</code> пишет fallback с меткой <code>B:0</code>. Всё вне <code>Suspense</code> готово, можно отправлять первый кусок.` },
+        { lane: 'n', t: 't = 30 мс', h: 'Кусок 1 ответа: соединение остаётся открытым', p: `<code>&lt;!--$?--&gt;…&lt;!--/$--&gt;</code> это граница <code>Suspense</code>, которая ждёт данных, а <code>B:0</code> это метка, куда потом вставить содержимое. Payload вложен в HTML скриптом, отдельного запроса за ним не будет.` },
+        { lane: 'b', t: 't = 35 мс', h: 'Страница видна, но не работает', p: `На экране заголовок «Как работает RSC», строка «Вы вошли как vlad», кнопка «Показать текст» (клик ничего не делает) и надпись «Загрузка комментариев…». Пять чанков качаются параллельно, <code>page-3f2a.js</code> сразу, потому что он уже указан в <code>&lt;head&gt;</code>.` },
+        { lane: 'b', t: 't = 150 мс', h: 'Hydration', p: `React строит Fiber-дерево поверх уже существующего DOM и не создаёт новых узлов. Кнопка «Показать текст» оживает. Граница <code>B:0</code> ждёт: промис <code>"$@4"</code> ещё не разрешён.` },
+        { lane: 's', t: 't = 500 мс', h: 'Комментарии готовы', p: `Строка 4: промис на сервере разрешён, SSR-копия <code>Comments</code> дорендерилась, и её HTML идёт отдельным сегментом.` },
+        { lane: 'n', t: 't = 500 мс', h: 'Кусок 2 того же ответа и конец', p: `Сегмент <code>S:0</code> с готовым списком, вызов <code>$RC("B:0","S:0")</code> и строка 4 payload.` },
+        { lane: 'b', t: 't = 505 мс', h: 'Комментарии на месте', p: `<code>$RC</code> это маленькая функция прямо в HTML: она переносит список на место fallback, React для этого не нужен. Строка 4 разрешает промис в браузере, <code>Comments</code> рендерит тот же список, граница <code>B:0</code> гидратируется.` },
+      ],
+    },
+  ]}
+/>
+
+Запрос браузера:
+
+```http title="Запрос" role="d"
+GET /notes/1 HTTP/2
+accept: text/html
+cookie: user=vlad
+```
+
+Кусок 1 ответа, через 30 мс. Это начало SSR result (полный текст выше, в разделе про результаты). Вместо строк payload здесь стоит многоточие:
+
+```html title="Ответ: кусок 1" role="d"
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <script src="/_next/static/chunks/webpack-9c1d.js" async></script>
+  <script src="/_next/static/chunks/framework-7e2f.js" async></script>
+  <script src="/_next/static/chunks/main-app-4b8a.js" async></script>
+  <script src="/_next/static/chunks/2817-a1b2.js" async></script>
+  <script src="/_next/static/chunks/app/notes/[id]/page-3f2a.js" async></script>
+</head>
+<body>
+  <header><a href="/">Заметки</a></header>
+  <article>
+    <h1>Как работает RSC</h1>
+    <p>Вы вошли как vlad</p>
+    <div><button>Показать текст</button></div>
+    <!--$?--><template id="B:0"></template><p>Загрузка комментариев…</p><!--/$-->
+  </article>
+  <script>self.__next_f.push([1,"…строки payload 5, 1, 2, 3, 0…"])</script>
+```
+
+Кусок 2 того же ответа, через 500 мс, и конец:
+
+```html title="Ответ: кусок 2" role="d"
+  <div hidden id="S:0"><ul><li>Отличная статья</li><li>Спасибо!</li></ul></div>
+  <script>$RC("B:0","S:0")</script>
+  <script>self.__next_f.push([1,"4:[\"Отличная статья\",\"Спасибо!\"]\n"])</script>
+</body>
+</html>
+```
+
+<Note title="Отличие от клика по ссылке">Сервер выполнил ещё layout и SSR-копии Client Components. В ответе HTML, а payload вложен в него. Браузер не создаёт DOM, а гидратирует готовый.</Note>
+
+## Клик по кнопке «Показать текст»
+
+Это сценарий, в котором работает только браузер, сеть не нужна.
+
+```js title="Что происходит в Expandable" role="c"
+setOpen(true)
+// React снова вызывает Expandable() → { open && children }
+// children — элемент <p>Server Components — это…</p>, пришедший в payload
+// → document.createElement('p') → в DOM
+```
+
+Текст заметки отрендерил Server Component ещё на сервере. В HTML его не было, но в памяти браузера он лежал всё время: как React element в props `Expandable`.
+
+## Что меняется с PPR
+
+Partial Prerendering соединяет оба мира в одной странице: всё, что не зависит от запроса, сохраняется на сборке как оболочка, а зависящее догружается в тот же ответ.
+
+```ts title="next.config.ts" role="b"
+export default { cacheComponents: true };
+```
+
+- **Сборка**: рендер останавливается только на ветке с `cookies()`, если она внутри `Suspense`. Шапка, skeleton и всё статичное сохраняются как оболочка.
+- **F5 на `/notes/1`**: оболочка уходит из кеша сразу, без ожидания базы. Сервер дорендеривает отложенные ветки и дописывает их кусками в тот же ответ.
+
+Для этого `cookies()` и запросы в базу должны лежать внутри `Suspense`. Тогда перезагрузка начинается так же быстро, как открытие статической главной. Подробнее про PPR и миграцию на Cache Components: <PageLink to="fullstack/nextjs/rendering-basics" />.
+
+## Настоящий запуск
+
+Все выводы выше взяты из исходного разбора: имена чанков, id модулей и тайминги там иллюстративные. Чтобы увидеть, чем они отличаются от настоящих, приложение из этих же файлов было собрано и запущено на Next.js 16.5.1 (Turbopack) и React 19 командами `next build` и `next start`. Запросы отправлены через `curl` и браузер.
+
+Одно отличие от приложения выше: `lib/db.ts` заменён заглушкой без Postgres. Она хранит две заметки в памяти и отвечает с теми же задержками: 30 мс на `notes.get`, 500 мс на `comments.list`. Остальные файлы не менялись. Исходные имена `webpack`, `framework`, `main-app` у Turbopack другие: вместо них хешированные чанки и `turbopack-….js`.
+
+Что совпало с разбором выше:
+
+- Маршруты `/` и `/_not-found` статические, `/notes/[id]` динамический.
+- Для `/notes/[id]` в `.next/server/app` нет ни `index.html`, ни `.rsc`: только `page.js` и манифест.
+- Главная отдаётся готовым файлом (заголовок `x-nextjs-cache: HIT`).
+- Ответ на F5 приходит двумя порциями: первая через 35 мс, вторая через 536 мс. Текст заметки «Server Components — это…» встречается в ответе только внутри payload, в HTML его нет.
+- Ответ на клик содержит только payload и без layout: строки `<header>` в нём нет.
+
+Что отличается:
+
+- В payload настоящего Next.js много служебных строк: дерево сегментов, метаданные и описание страницы 404. Из-за этого ответы длиннее: главная 5124 байта, F5 около 7,7 КБ, клик около 2,5 КБ.
+- Id модулей и имена чанков другие: `Link` это модуль `22016`, а не `2817`. Код `Expandable` и `Comments` лежит в одном чанке `16ex7mj9ele9h.js`.
+- Первая порция F5 содержит `<template id="B:0">` и `<!--$?-->`, как в разборе, но перед ней в `<head>` есть `charSet`, `viewport` и `preload`.
+- Вторая порция F5 вместе с `$RC` содержит ещё и функцию `$RV`, которая переносит содержимое.
+- Строка со списком комментариев в ответе на клик получила номер `16`, а не `4`.
+- Запрос за payload браузер подписывает хешем в `_rsc`, и сервер перенаправляет (307) запрос с неверным хешем на правильный.
+
+<Toggles>
+<Toggle title="Вывод next build" sub="Next.js 16.5.1, Turbopack">
+
+```text title="Вывод next build" role="f"
+▲ Next.js 16.5.1 (Turbopack)
+✓ Running next.config.ts took 729ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 861ms
+  Running TypeScript ...
+
+  We detected TypeScript in your project and reconfigured your tsconfig.json file for you.
+  The following suggested values were added to your tsconfig.json. These values can be changed to fit your project's needs:
+
+  	- allowJs was set to true
+  	- include was updated to add '.next/dev/types/**/*.ts'
+
+  The following mandatory changes were made to your tsconfig.json:
+
+  	- resolveJsonModule was set to true (to match webpack resolution)
+  	- jsx was set to react-jsx (next.js uses the React automatic runtime)
+
+  Finished TypeScript in 451ms ...
+  Collecting page data using 5 workers ...
+  Generating static pages using 5 workers (0/3) ...
+✓ Generating static pages using 5 workers (3/3) in 141ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+└ ƒ /notes/[id]
+
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+```
+
+</Toggle>
+<Toggle title="Что лежит в .next/server/app" sub="Файлы страниц на диске">
+
+```text title="Файлы в .next/server/app" role="e"
+index.html
+index.meta
+index.rsc
+index.segments/__PAGE__.segment.rsc
+index.segments/_tree.segment.rsc
+notes/[id]/page.js
+notes/[id]/page/app-paths-manifest.json
+notes/[id]/page/build-manifest.json
+notes/[id]/page/next-font-manifest.json
+notes/[id]/page/react-loadable-manifest.json
+notes/[id]/page/server-reference-manifest.json
+notes/[id]/page_client-reference-manifest.js
+page_client-reference-manifest.js
+```
+
+Файлы `.map`, служебные файлы страниц ошибок и манифесты главной страницы Next.js здесь опущены. Для `/notes/[id]` нет ни `.html`, ни `.rsc`, как и в разборе.
+
+</Toggle>
+<Toggle title="Главная: index.html" sub="Build result, 5124 байта">
+
+В файле нет переносов строк между тегами, они добавлены после каждого `</script>` для чтения.
+
+```html title=".next/server/app/index.html" role="e"
+<!DOCTYPE html><html lang="ru"><head><meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="preload" as="script" fetchPriority="low" href="/_next/static/chunks/3b2e2hlmp0878.js"/><script src="/_next/static/chunks/2mq-pu4_mzyzw.js" async=""></script>
+<script src="/_next/static/chunks/2kditb2q_1a8m.js" async=""></script>
+<script src="/_next/static/chunks/0rv3z29efv-iz.js" async=""></script>
+<script src="/_next/static/chunks/turbopack-2lihmh2pdnr2x.js" async=""></script>
+<script src="/_next/static/chunks/3m1ey3ae31zl2.js" async=""></script>
+<script src="/_next/static/chunks/0cz1d0mv5g_q7.js" noModule=""></script>
+</head><body><div hidden=""><!--$--><!--/$--></div><header><a href="/">Заметки</a></header><ul><li><a href="/notes/1">Как работает RSC</a></li><li><a href="/notes/2">Стриминг</a></li></ul><!--$--><!--/$--><script id="_R_">(globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push({"otherChunks":["static/chunks/3b2e2hlmp0878.js","static/chunks/2mq-pu4_mzyzw.js","static/chunks/2kditb2q_1a8m.js","static/chunks/0rv3z29efv-iz.js"],"runtimeModuleIds":[94553]});</script>
+<script src="/_next/static/chunks/3b2e2hlmp0878.js" async=""></script>
+<script>(self.__next_f=self.__next_f||[]).push([0])</script>
+<script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n2:\"/_next/static/chunks/3m1ey3ae31zl2.js\"\n3:I[22016,[\"$2\"],\"\"]\n4:I[39756,[\"$2\"],\"default\"]\n5:I[37457,[\"$2\"],\"default\"]\n8:I[97367,[\"$2\"],\"OutletBoundary\"]\n9:\"$Sreact.suspense\"\nb:\"ViewportBoundary\"\nc:I[97367,[\"$2\"],\"$b\"]\ne:\"MetadataBoundary\"\nf:I[97367,[\"$2\"],\"$e\"]\n11:I[68027,[\"$2\"],\"default\",1]\n6:[[\"children\",{\"s\":\"__PAGE__\",\"h\":512,\"d\":{\"r\":[\"$\",\"$1\",\"c\",{\"children\":[\"$L7\",null,[\"$\",\"$L8\",null,{\"children\":[\"$\",\"$9\",null,{\"name\":\"Next.MetadataOutlet\",\"children\":\"$@a\"}]}]]}],\"p\":false,\"v\":null}}]]\n"])</script>
+<script>self.__next_f.push([1,"0:{\"P\":null,\"c\":[\"\",\"\"],\"q\":\"\",\"i\":false,\"t\":{\"t\":{\"s\":\"\",\"h\":528,\"d\":{\"r\":[\"$\",\"$1\",\"c\",{\"children\":[[[\"$\",\"script\",\"script-0\",{\"src\":\"/_next/static/chunks/3m1ey3ae31zl2.js\",\"async\":true,\"nonce\":\"$undefined\"}]],[\"$\",\"html\",null,{\"lang\":\"ru\",\"children\":[\"$\",\"body\",null,{\"children\":[[\"$\",\"header\",null,{\"children\":[\"$\",\"$L3\",null,{\"href\":\"/\",\"children\":\"Заметки\"}]}],[\"$\",\"$L4\",null,{\"parallelRouterKey\":\"children\",\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L5\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":[[[\"$\",\"title\",null,{\"children\":\"404: This page could not be found.\"}],[\"$\",\"div\",null,{\"style\":{\"fontFamily\":\"system-ui,\\\"Segoe UI\\\",Roboto,Helvetica,Arial,sans-serif,\\\"Apple Color Emoji\\\",\\\"Segoe UI Emoji\\\"\",\"height\":\"100vh\",\"textAlign\":\"center\",\"display\":\"flex\",\"flexDirection\":\"column\",\"alignItems\":\"center\",\"justifyContent\":\"center\"},\"children\":[\"$\",\"div\",null,{\"children\":[[\"$\",\"style\",null,{\"dangerouslySetInnerHTML\":{\"__html\":\"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}\"}}],[\"$\",\"h1\",null,{\"className\":\"next-error-h1\",\"style\":{\"display\":\"inline-block\",\"margin\":\"0 20px 0 0\",\"padding\":\"0 23px 0 0\",\"fontSize\":24,\"fontWeight\":500,\"verticalAlign\":\"top\",\"lineHeight\":\"49px\"},\"children\":404}],[\"$\",\"div\",null,{\"style\":{\"display\":\"inline-block\"},\"children\":[\"$\",\"h2\",null,{\"style\":{\"fontSize\":14,\"fontWeight\":400,\"lineHeight\":\"49px\",\"margin\":0},\"children\":\"This page could not be found.\"}]}]]}]}]],[]],\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]]}]}]]}],\"p\":false,\"v\":null},\"c\":\"$Q6\"},\"h\":{\"r\":[\"$\",\"$1\",\"h\",{\"children\":[null,[\"$\",\"$Lc\",null,{\"children\":\"$Ld\"}],[\"$\",\"$Lf\",null,{\"children\":[[\"$\",\"div\",null,{\"hidden\":true,\"children\":[\"$\",\"$9\",null,{\"name\":\"Next.Metadata\",\"children\":\"$L10\"}]}],null]}],null]}],\"p\":false,\"v\":null}},\"m\":\"$undefined\",\"G\":[\"$11\",[]],\"S\":true,\"r\":\"$undefined\",\"s\":\"$undefined\",\"a\":\"$undefined\",\"p\":\"$undefined\",\"d\":\"$undefined\",\"b\":\"U-caCsLfrGrGMsvEFnjSL\"}\n"])</script>
+<script>self.__next_f.push([1,"d:[[\"$\",\"meta\",\"0\",{\"charSet\":\"utf-8\"}],[\"$\",\"meta\",\"1\",{\"name\":\"viewport\",\"content\":\"width=device-width, initial-scale=1\"}]]\n"])</script>
+<script>self.__next_f.push([1,"a:null\n10:[]\n"])</script>
+<script>self.__next_f.push([1,"7:[\"$\",\"ul\",null,{\"children\":[[\"$\",\"li\",\"1\",{\"children\":[\"$\",\"$L3\",null,{\"href\":\"/notes/1\",\"children\":\"Как работает RSC\"}]}],[\"$\",\"li\",\"2\",{\"children\":[\"$\",\"$L3\",null,{\"href\":\"/notes/2\",\"children\":\"Стриминг\"}]}]]}]\n"])</script>
+</body></html>
+```
+
+Заголовки ответа:
+
+```text title="Заголовки ответа на GET /" role="d"
+HTTP/1.1 200 OK
+Vary: rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch, Accept-Encoding
+x-nextjs-cache: HIT
+x-nextjs-prerender: 1
+x-nextjs-stale-time: 300
+Cache-Control: s-maxage=31536000
+ETag: "15d84hi1lhl3ww"
+Content-Type: text/html; charset=utf-8
+Content-Length: 5124
+```
+
+</Toggle>
+<Toggle title="Клик по ссылке: ответ на запрос payload" sub="RSC result, 2549 байт">
+
+Запрос браузера отличается хешем в `_rsc` и заголовком `next-url: /`. Cookie `user=vlad` добавлена вручную, чтобы текст совпал с разбором. Основная часть ответа пришла через 6 и 38 мс, а строка `16:` с комментариями через 540 мс.
+
+```text title="Запрос и заголовки ответа" role="d"
+GET /notes/1?_rsc=2Md0sTUZcnjCijMr HTTP/1.1
+rsc: 1
+next-router-state-tree: %5B%22%22%2C%7B%22children%22%3A%5B%22__PAGE__%22%2C%7B%7D%2Cnull%2Cnull%2C0%5D%7D%2Cnull%2Cnull%2C16%5D
+next-url: /
+cookie: user=vlad
+
+HTTP/1.1 200 OK
+Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate
+Content-Type: text/x-component
+Transfer-Encoding: chunked
+```
+
+```text title="Ответ на клик: payload" role="d"
+2:"$Sreact.fragment"
+3:"/_next/static/chunks/3m1ey3ae31zl2.js"
+4:I[39756,["$3"],"default"]
+5:I[37457,["$3"],"default"]
+a:I[97367,["$3"],"OutletBoundary"]
+b:"$Sreact.suspense"
+d:"ViewportBoundary"
+e:I[97367,["$3"],"$d"]
+10:"MetadataBoundary"
+11:I[97367,["$3"],"$10"]
+6:X
+8:[["children",{"s":"__PAGE__","d":{"r":["$","$2","c",{"children":["$L9",[["$","script","script-0",{"src":"/_next/static/chunks/16ex7mj9ele9h.js","async":true,"nonce":"$undefined"}]],["$","$La",null,{"children":["$","$b",null,{"name":"Next.MetadataOutlet","children":"$@c"}]}]]}],"p":false,"v":null}}]]
+7:[["children",{"s":{"n":"id","t":"d","k":"1","s":[]},"d":{"r":["$","$2","c",{"children":[null,["$","$L4",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L5",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$6"},"c":"$Q8"}]]
+1:[["children",{"s":"notes","d":{"r":["$","$2","c",{"children":[null,["$","$L4",null,{"parallelRouterKey":"children","error":"$undefined","errorStyles":"$undefined","errorScripts":"$undefined","template":["$","$L5",null,{}],"templateStyles":"$undefined","templateScripts":"$undefined","notFound":"$undefined","forbidden":"$undefined","unauthorized":"$undefined"}]]}],"p":false,"v":"$6"},"c":"$Q7"}]]
+0:{"q":"","i":false,"S":false,"r":"$undefined","b":"U-caCsLfrGrGMsvEFnjSL","t":{"t":{"s":"","h":16,"d":{"r":null,"p":true,"v":null},"c":"$Q1"},"h":{"r":["$","$2","h",{"children":[null,["$","$Le","5v7y2CvAhTBXU4tcxCuUFv",{"children":"$Lf"}],["$","$L11","5v7y2CvAhTBXU4tcxCuUFm",{"children":[["$","div",null,{"hidden":true,"children":["$","$b",null,{"name":"Next.Metadata","children":"$L12"}]}],null]}]]}],"p":false,"v":null}}}
+6:C
+f:[["$","meta","0",{"charSet":"utf-8"}],["$","meta","1",{"name":"viewport","content":"width=device-width, initial-scale=1"}]]
+c:null
+12:[]
+13:"/_next/static/chunks/16ex7mj9ele9h.js"
+14:I[36525,["$3","$13"],"default"]
+15:I[24170,["$3","$13"],"default"]
+9:["$","article",null,{"children":[["$","h1",null,{"children":"Как работает RSC"}],["$","p",null,{"children":["Вы вошли как ","vlad"]}],["$","$L14",null,{"children":["$","p",null,{"children":"Server Components — это…"}]}],["$","$b",null,{"fallback":["$","p",null,{"children":"Загрузка комментариев…"}],"children":["$","$L15",null,{"commentsPromise":"$@16"}]}]]}]
+16:["Отличная статья","Спасибо!"]
+```
+
+</Toggle>
+<Toggle title="F5 на странице заметки: ответ сервера" sub="SSR result, двумя порциями">
+
+Заголовки ответа:
+
+```text title="Заголовки ответа на GET /notes/1" role="d"
+HTTP/1.1 200 OK
+Vary: rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch, Accept-Encoding
+Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate
+Content-Type: text/html; charset=utf-8
+Transfer-Encoding: chunked
+```
+
+Первая порция пришла через 35 мс. Переносов строк между тегами в ответе нет, они добавлены после каждого `</script>` для чтения.
+
+```html title="Ответ на F5: порция 1" role="d"
+<!DOCTYPE html><html lang="ru"><head><meta charSet="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><link rel="preload" as="script" fetchPriority="low" href="/_next/static/chunks/3b2e2hlmp0878.js"/><script src="/_next/static/chunks/2mq-pu4_mzyzw.js" async=""></script>
+<script src="/_next/static/chunks/2kditb2q_1a8m.js" async=""></script>
+<script src="/_next/static/chunks/0rv3z29efv-iz.js" async=""></script>
+<script src="/_next/static/chunks/turbopack-2lihmh2pdnr2x.js" async=""></script>
+<script src="/_next/static/chunks/3m1ey3ae31zl2.js" async=""></script>
+<script src="/_next/static/chunks/16ex7mj9ele9h.js" async=""></script>
+<script src="/_next/static/chunks/0cz1d0mv5g_q7.js" noModule=""></script>
+</head><body><div hidden=""><!--$--><!--/$--></div><header><a href="/">Заметки</a></header><article><h1>Как работает RSC</h1><p>Вы вошли как <!-- -->vlad</p><div><button>Показать текст</button></div><!--$?--><template id="B:0"></template><p>Загрузка комментариев…</p><!--/$--></article><!--$--><!--/$--><script>requestAnimationFrame(function(){$RT=performance.now()});</script>
+<script id="_R_">(globalThis["TURBOPACK"] || (globalThis["TURBOPACK"] = [])).push({"otherChunks":["static/chunks/3b2e2hlmp0878.js","static/chunks/2mq-pu4_mzyzw.js","static/chunks/2kditb2q_1a8m.js","static/chunks/0rv3z29efv-iz.js"],"runtimeModuleIds":[94553]});</script>
+<script src="/_next/static/chunks/3b2e2hlmp0878.js" async=""></script>
+<script>(self.__next_f=self.__next_f||[]).push([0])</script>
+<script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n2:\"/_next/static/chunks/3m1ey3ae31zl2.js\"\n3:I[22016,[\"$2\"],\"\"]\n4:I[39756,[\"$2\"],\"default\"]\n5:I[37457,[\"$2\"],\"default\"]\nb:I[97367,[\"$2\"],\"OutletBoundary\"]\nc:\"$Sreact.suspense\"\ne:\"ViewportBoundary\"\nf:I[97367,[\"$2\"],\"$e\"]\n11:\"MetadataBoundary\"\n12:I[97367,[\"$2\"],\"$11\"]\n14:I[68027,[\"$2\"],\"default\",1]\n7:X\n9:[[\"children\",{\"s\":\"__PAGE__\",\"d\":{\"r\":[\"$\",\"$1\",\"c\",{\"children\":[\"$La\",[[\"$\",\"script\",\"script-0\",{\"src\":\"/_next/static/chunks/16ex7mj9ele9h.js\",\"async\":true,\"nonce\":\"$undefined\"}]],[\"$\",\"$Lb\",null,{\"children\":[\"$\",\"$c\",null,{\"name\":\"Next.MetadataOutlet\",\"children\":\"$@d\"}]}]]}],\"p\":false,\"v\":null}}]]\n8:[[\"children\",{\"s\":{\"n\":\"id\",\"t\":\"d\",\"k\":\"1\",\"s\":[]},\"d\":{\"r\":[\"$\",\"$1\",\"c\",{\"children\":[null,[\"$\",\"$L4\",null,{\"parallelRouterKey\":\"children\",\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L5\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":\"$undefined\",\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]]}],\"p\":false,\"v\":\"$7\"},\"c\":\"$Q9\"}]]\n6:[[\"children\",{\"s\":\"notes\",\"d\":{\"r\":[\"$\",\"$1\",\"c\",{\"children\":[null,[\"$\",\"$L4\",null,{\"parallelRouterKey\":\"children\",\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L5\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":\"$undefined\",\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]]}],\"p\":false,\"v\":\"$7\"},\"c\":\"$Q8\"}]]\n0:{\"P\":null,\"c\":[\"\",\"notes\",\"1\"],\"q\":\"\",\"i\":false,\"t\":{\"t\":{\"s\":\"\",\"h\":16,\"d\":{\"r\":[\"$\",\"$1\",\"c\",{\"children\":[[[\"$\",\"script\",\"script-0\",{\"src\":\"/_next/static/chunks/3m1ey3ae31zl2.js\",\"async\":true,\"nonce\":\"$undefined\"}]],[\"$\",\"html\",null,{\"lang\":\"ru\",\"children\":[\"$\",\"body\",null,{\"children\":[[\"$\",\"header\",null,{\"children\":[\"$\",\"$L3\",null,{\"href\":\"/\",\"children\":\"Заметки\"}]}],[\"$\",\"$L4\",null,{\"parallelRouterKey\":\"children\",\"error\":\"$undefined\",\"errorStyles\":\"$undefined\",\"errorScripts\":\"$undefined\",\"template\":[\"$\",\"$L5\",null,{}],\"templateStyles\":\"$undefined\",\"templateScripts\":\"$undefined\",\"notFound\":[[[\"$\",\"title\",null,{\"children\":\"404: This page could not be found.\"}],[\"$\",\"div\",null,{\"style\":{\"fontFamily\":\"system-ui,\\\"Segoe UI\\\",Roboto,Helvetica,Arial,sans-serif,\\\"Apple Color Emoji\\\",\\\"Segoe UI Emoji\\\"\",\"height\":\"100vh\",\"textAlign\":\"center\",\"display\":\"flex\",\"flexDirection\":\"column\",\"alignItems\":\"center\",\"justifyContent\":\"center\"},\"children\":[\"$\",\"div\",null,{\"children\":[[\"$\",\"style\",null,{\"dangerouslySetInnerHTML\":{\"__html\":\"body{color:#000;background:#fff;margin:0}.next-error-h1{border-right:1px solid rgba(0,0,0,.3)}@media (prefers-color-scheme:dark){body{color:#fff;background:#000}.next-error-h1{border-right:1px solid rgba(255,255,255,.3)}}\"}}],[\"$\",\"h1\",null,{\"className\":\"next-error-h1\",\"style\":{\"display\":\"inline-block\",\"margin\":\"0 20px 0 0\",\"padding\":\"0 23px 0 0\",\"fontSize\":24,\"fontWeight\":500,\"verticalAlign\":\"top\",\"lineHeight\":\"49px\"},\"children\":404}],[\"$\",\"div\",null,{\"style\":{\"display\":\"inline-block\"},\"children\":[\"$\",\"h2\",null,{\"style\":{\"fontSize\":14,\"fontWeight\":400,\"lineHeight\":\"49px\",\"margin\":0},\"children\":\"This page could not be found.\"}]}]]}]}]],[]],\"forbidden\":\"$undefined\",\"unauthorized\":\"$undefined\"}]]}]}]]}],\"p\":false,\"v\":null},\"c\":\"$Q6\"},\"h\":{\"r\":[\"$\",\"$1\",\"h\",{\"children\":[null,[\"$\",\"$Lf\",null,{\"children\":\"$L10\"}],[\"$\",\"$L12\",null,{\"children\":[[\"$\",\"div\",null,{\"hidden\":true,\"children\":[\"$\",\"$c\",null,{\"name\":\"Next.Metadata\",\"children\":\"$L13\"}]}],null]}],null]}],\"p\":false,\"v\":null}},\"m\":\"$undefined\",\"G\":[\"$14\",[]],\"S\":false,\"r\":\"$undefined\",\"s\":\"$undefined\",\"a\":\"$undefined\",\"p\":\"$undefined\",\"d\":\"$undefined\",\"b\":\"U-caCsLfrGrGMsvEFnjSL\"}\n7:C\n10:[[\"$\",\"meta\",\"0\",{\"charSet\":\"utf-8\"}],[\"$\",\"meta\",\"1\",{\"name\":\"viewport\",\"content\":\"width=device-width, initial-scale=1\"}]]\nd:null\n13:[]\n15:\"/_next/static/chunks/16ex7mj9ele9h.js\"\n16:I[36525,[\"$2\",\"$15\"],\"default\"]\n17:I[24170,[\"$2\",\"$15\"],\"default\"]\na:[\"$\",\"article\",null,{\"children\":[[\"$\",\"h1\",null,{\"children\":\"Как работает RSC\"}],[\"$\",\"p\",null,{\"children\":[\"Вы вошли как \",\"vlad\"]}],[\"$\",\"$L16\",null,{\"children\":[\"$\",\"p\",null,{\"children\":\"Server Components — это…\"}]}],[\"$\",\"$c\",null,{\"fallback\":[\"$\",\"p\",null,{\"children\":\"Загрузка комментариев…\"}],\"children\":[\"$\",\"$L17\",null,{\"commentsPromise\":\"$@18\"}]}]]}]\n"])</script>
+```
+
+Вторая порция пришла через 536 мс.
+
+```html title="Ответ на F5: порция 2" role="d"
+<script>self.__next_f.push([1,"18:[\"Отличная статья\",\"Спасибо!\"]\n"])</script>
+<div hidden id="S:0"><ul><li>Отличная статья</li><li>Спасибо!</li></ul></div><script>$RB=[];$RV=function(a){$RT=performance.now();for(var b=0;b<a.length;b+=2){var c=a[b],e=a[b+1];null!==e.parentNode&&e.parentNode.removeChild(e);var f=c.parentNode;if(f){var g=c.previousSibling,h=0;do{if(c&&8===c.nodeType){var d=c.data;if("/$"===d||"/&"===d)if(0===h)break;else h--;else"$"!==d&&"$?"!==d&&"$~"!==d&&"$!"!==d&&"&"!==d||h++}d=c.nextSibling;f.removeChild(c);c=d}while(c);for(;e.firstChild;)f.insertBefore(e.firstChild,c);g.data="$";g._reactRetry&&requestAnimationFrame(g._reactRetry)}}a.length=0};
+$RC=function(a,b){if(b=document.getElementById(b))(a=document.getElementById(a))?(a.previousSibling.data="$~",$RB.push(a,b),2===$RB.length&&("number"!==typeof $RT?requestAnimationFrame($RV.bind(null,$RB)):(a=performance.now(),setTimeout($RV.bind(null,$RB),2300>a&&2E3<a?2300-a:$RT+300-a)))):b.parentNode.removeChild(b)};$RC("B:0","S:0")</script>
+</body></html>
+```
+
+</Toggle>
+<Toggle title="Браузерный чанк страницы заметки" sub="16ex7mj9ele9h.js, 575 байт">
+
+Здесь лежат обе клиентские копии: модуль `24170` это `Comments`, модуль `36525` это `Expandable`.
+
+```js title=".next/static/chunks/16ex7mj9ele9h.js" role="e"
+(()=>{"use strict";(globalThis.TURBOPACK||(globalThis.TURBOPACK=[])).push(["object"==typeof document?document.currentScript:void 0,24170,a=>{var b=a.i(43476),c=a.i(71645);a.s(["default",0,function({commentsPromise:a}){let d=(0,c.use)(a);return(0,b.jsx)("ul",{children:d.map(a=>(0,b.jsx)("li",{children:a},a))})}])},36525,a=>{var b=a.i(43476),c=a.i(71645);a.s(["default",0,function({children:a}){let[d,e]=(0,c.useState)(!1);return(0,b.jsxs)("div",{children:[(0,b.jsx)("button",{onClick:()=>e(!d),children:d?"Свернуть":"Показать текст"}),d&&a]})}])}]);})()
+```
+
+</Toggle>
+</Toggles>
+
+## Итог по сценариям
+
+<Summary title="Открыть /">
+<span data-role="a">Сервер ничего не выполняет и отдаёт `index.html` со сборки.</span> <span data-role="d">По сети идёт HTML с payload внутри, одним куском, и чанки рантайма и `Link`.</span> <span data-role="c">Браузер показывает HTML и гидратирует его.</span>
+</Summary>
+
+<Summary title="Клик по ссылке">
+<span data-role="a">Сервер выполняет только `NotePage`, без layout, без Client Components и без HTML.</span> <span data-role="d">По сети идёт только payload, двумя порциями, и чанк страницы, если его ещё нет.</span> <span data-role="c">React сам создаёт DOM, layout не трогает, hydration нет.</span>
+</Summary>
+
+<Summary title="F5 на /notes/1">
+<span data-role="a">Сервер выполняет layout и `NotePage`, получает payload, затем SSR-копии Client Components и HTML.</span> <span data-role="d">По сети идёт HTML с payload внутри, двумя кусками одного ответа, и все чанки страницы.</span> <span data-role="c">Браузер показывает страницу, гидратирует её и дозагружает комментарии.</span>
+</Summary>
+
+Устройство соответствует Next.js 15–16 (App Router) и React 19. Имена чанков, id модулей и тайминги в разборе иллюстративные, настоящие значения приведены в разделе «Настоящий запуск».
+
+## Глоссарий
+
+<Glossary>
+<Term name="build">The whole <code>next build</code> command: compile, collect page data, prerender, finalize. Its result is the <code>.next</code> folder.</Term>
+<Term name="prerender">A step inside build that calls a page's components without a request and saves the result as HTML and RSC payload files. It stops for a page that reads request data.</Term>
+<Term name="SSG">Static site generation: a page whose HTML was produced at build time and is served as a ready file.</Term>
+<Term name="SSR">Server-side rendering: rendering a page on the server for each request, after build. The result lives only in the response.</Term>
+<Term name="RSC payload">A text stream of serialized React elements produced from Server Components, with client references in place of Client Components. Inside HTML it is carried by <code>self.__next_f.push</code> scripts.</Term>
+<Term name="client reference">A placeholder that a server module gets instead of the code of a Client Component. The server does not call it, it only writes it into the payload.</Term>
+<Term name="client reference manifest">A file that maps a Client Component to its module id and the chunks to download, and to its SSR copy.</Term>
+<Term name="chunk">A JS file produced by the bundler. The browser downloads only the chunks that the current page needs.</Term>
+<Term name="hydration">The first render in the browser over existing server HTML: React builds Fiber nodes, links them to existing DOM nodes and attaches event handlers.</Term>
+<Term name="Suspense boundary">A part of the tree that shows a fallback while a child waits for data. In streaming SSR it is a placeholder that is replaced when the content arrives.</Term>
+<Term name="soft navigation">A client-side transition where the router requests only the RSC payload of the new page and React updates the DOM without a document load.</Term>
+<Term name="PPR">Partial Prerendering: a static shell saved at build time, with dynamic branches streamed into the same response.</Term>
+</Glossary>

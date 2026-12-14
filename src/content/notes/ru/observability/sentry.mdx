@@ -1,0 +1,1536 @@
+---
+title: Sentry
+icon: 🛡️
+order: 10
+status: draft
+description: "Sentry: observability и telemetry, модель данных, путь события, SDK, releases в CI/CD, traces и replay."
+legend:
+  - role: a
+    label: Команда, CI и конфигурация
+  - role: b
+    label: Сеть
+  - role: c
+    label: Бэкенд Sentry и данные событий
+  - role: d
+    label: Приложение и SDK
+  - role: e
+    label: Проблемное место на схеме
+  - role: f
+    label: Выделение на схеме
+---
+
+## Observability и monitoring
+
+Код приложения работает не на машине разработчика. Он работает в браузерах тысяч людей и на серверах в облаке. В проде нельзя поставить breakpoint, нельзя открыть DevTools в браузере пользователя или спросить его, что он нажимал. Узнать, что там происходит, можно только одним способом: система должна сама рассказывать о себе.
+
+**Observability** — operational architecture characteristic, одна из «-ilities» в одном ряду с availability, reliability и scalability. Она описывает, насколько хорошо по данным, которые система о себе отдаёт, можно понять, что у неё внутри происходит. В том числе в ситуации, которую никто заранее не предусмотрел. Термин пришёл из теории управления. В разговоре так же называют практику и набор инструментов, но в контексте архитектуры это именно characteristic, которую система либо поддерживает, либо нет.
+
+<Cols>
+
+<Note title="Monitoring">
+
+- Заранее выбирают показатели: загрузка CPU, доля ошибок 5xx, время ответа.
+- Рисуют графики и ставят пороги: «если 5xx больше 1% — разбудить on-call».
+- Отвечает на вопрос: **всё ли в порядке?**
+
+</Note>
+
+<Note title="Observability">
+
+- Данные достаточно подробные, чтобы задать новый вопрос уже после проблемы.
+- Например: «почему оплата падает только в Safari, только в Германии и только после release’а 2.14».
+- Отвечает на вопрос: **почему не в порядке?**
+
+</Note>
+
+</Cols>
+
+Monitoring — часть observability: сначала он замечает, что что-то не так, потом подробные данные помогают найти причину.
+
+### Architecture characteristic
+
+Как и другие characteristics, её не «докручивают» в конце, подключив библиотеку. Она вытекает из решений, которые принимаются на уровне архитектуры:
+
+- **Instrumentation в каждом deployable unit** — и в фронте, и в сервисах, и в workers. Один неинструментированный сервис — слепое пятно в цепочке.
+- **Propagation контекста через все границы:** HTTP, queues, cron, async jobs. Если `trace_id` теряется на входе в очередь, trace рвётся.
+- **Конвенции:** structured logs, единые имена атрибутов, release и environment во всех сервисах.
+- **Telemetry pipeline как часть системы:** collector, хранилища, retention, а также то, кто ими владеет.
+
+### Fitness functions
+
+**Fitness function** — объективная проверка того, что система держит нужную architecture characteristic. По сути это тест, но не на поведение («кнопка оплачивает заказ»), а на свойство архитектуры («модули не зависят друг от друга по кругу», «bundle не толстеет»). Термин из «Building Evolutionary Architectures». Идея: characteristic перестаёт быть договорённостью «все помнят, что так нельзя» и становится проверкой, которая падает, когда кто-то забыл.
+
+Во фронтенде такие проверки уже встречаются, просто без этого названия:
+
+| Characteristic | Fitness function | Когда работает |
+| --- | --- | --- |
+| Performance | `size-limit`: главный bundle ≤ 200 КБ gzip; Lighthouse CI: LCP ≤ 2,5 с | CI на каждый PR |
+| Modularity | `dependency-cruiser`: нет циклических импортов, `features/*` не импортирует другой feature напрямую | CI на каждый PR |
+| Availability | Uptime-проверка: `/health` отвечает 200 из трёх регионов | Постоянно в проде |
+
+Отсюда два вида: **triggered** срабатывают на событие (PR, deploy) и не пускают плохое изменение дальше; **continual** работают постоянно в проде и ловят то, что проскочило.
+
+### Fitness functions для observability
+
+Два типичных примера. В обоих проверяется не «есть ли Sentry», а то, что данные приходят в форме, с которой можно работать.
+
+#### Trace context проходит через все сервисы
+
+**Что значит.** Запрос идёт checkout-web → checkout-api → queue → payments-worker. Чтобы в Sentry это был один trace, каждый участок должен передать дальше `trace_id` и id родительского span’а: в HTTP — заголовками `sentry-trace` / `traceparent`, в queue — в headers сообщения.
+
+**Что ломается без этого.** Самописный HTTP-клиент мимо instrumentation, сообщение в queue без заголовков, новый сервис без SDK — и trace распадается на несвязанные куски. Ошибка в payments-worker есть, но какой клик и какой запрос её вызвали, уже не видно. Само себя это не выдаёт: ничего не падает, просто при следующем инциденте не хватит данных.
+
+**Как проверить** — triggered, e2e-тест на staging после каждого deploy’я. Тест сам задаёт `trace_id`, делает запрос и проверяет, что в Sentry по этому `trace_id` нашлись spans из всех сервисов цепочки:
+
+```ts title="trace-propagation.fitness.test.ts" role="d"
+// trace-propagation.fitness.test.ts — запускается на staging после deploy'я
+test("один trace доходит от api до payments-worker", async () => {
+  const traceId = randomHex(32);
+  await fetch(`${STAGING_URL}/api/pay`, {
+    method: "POST",
+    // сами задаём trace_id; -1 в конце = sampled, чтобы trace не отсеялся
+    headers: { "sentry-trace": `${traceId}-${randomHex(16)}-1` },
+    body: JSON.stringify(testOrder),
+  });
+
+  // своя обёртка над Sentry API: ждёт, пока spans доедут, и возвращает проекты из этого trace
+  const projects = await waitForProjectsInTrace(traceId, { timeoutMs: 60_000 });
+
+  expect(projects).toEqual(expect.arrayContaining(["checkout-api", "payments-worker"]));
+});
+```
+
+Если кто-то поставил в цепочку queue без проброса заголовков, `payments-worker` в этом trace не появится, и тест упадёт сразу, а не во время инцидента.
+
+#### В каждом событии есть release
+
+**Что значит.** У каждого события, которое уходит в Sentry, заполнено поле `release` — версия кода, например git SHA. Задаётся один раз в `Sentry.init({ release })` каждого сервиса.
+
+**Что ломается без этого.** На release держится половина возможностей Sentry: suspect commits, regression detection, resolve in next release, release health, привязка source maps. Если в одном сервисе забыли передать release или CI не прокинул переменную, ошибки этого сервиса приходят «ниоткуда»: непонятно, с какой версии они начались и чей commit виноват, а вернувшийся баг не помечается как regression.
+
+**Как проверить, вариант 1** — triggered, unit-тест в CI каждого сервиса. Импортирует настоящий init сервиса и смотрит, с каким release поднялся SDK:
+
+```ts title="release.fitness.test.ts" role="d"
+import * as Sentry from "@sentry/node";
+import "../src/instrument";   // реальный Sentry.init сервиса, не тестовый
+
+test("SDK инициализирован с release текущей сборки", () => {
+  const release = Sentry.getClient()?.getOptions().release;
+  expect(release).toBe(process.env.GIT_SHA);
+});
+```
+
+**Вариант 2** — continual, в проде: alert в Sentry на поиск событий без release (`!has:release`) — «за последний час таких больше 0». Ловит случаи, которые проскочили мимо CI: сервис задеплоили руками или новый сервис вообще без такого теста.
+
+### MTTD и MTTR
+
+Fitness functions проверяют заранее, что данные будут правильными. Ответ на вопрос «работает ли observability на деле» дают реальные инциденты. Для них считают две метрики. Пример одного инцидента:
+
+| Время | Что происходит | |
+| --- | --- | --- |
+| 14:00 | Deploy, у части пользователей начинает падать оплата | начало инцидента |
+| 14:12 | Сработал alert в Slack | **time to detect = 12 мин** |
+| 14:20 | Разработчик открыл Issue, по suspect commit понял причину | |
+| 14:35 | Rollback, оплата работает | **time to recover = 35 мин** |
+
+Если усреднить эти числа по всем инцидентам за квартал, получатся **MTTD** (mean time to detect) и **MTTR** (mean time to recover). Observability влияет на обе:
+
+- **MTTD** снижают хорошие alerts: на новые Issues, на error rate, на crash-free sessions свежего release’а.
+- **MTTR** снижает контекст: читаемый stack, целый trace, suspect commit, replay. Именно они сокращают промежуток между 14:12 и 14:35.
+
+Букву R в MTTR расшифровывают по-разному: recover, repair, resolve, respond. Время до отката и время до настоящего фикса — разные числа, поэтому в чужих отчётах стоит уточнять, что именно считали.
+
+### Trade-offs
+
+| Characteristic | Как связана с observability |
+| --- | --- |
+| Availability, recoverability | Поддерживает: чем быстрее заметили и нашли причину, тем короче простой (ниже MTTD и MTTR) |
+| Deployability | Поддерживает: release health и canary делают частые deploys безопаснее |
+| Performance | Конфликтует: instrumentation даёт overhead, поэтому есть sampling и асинхронная отправка |
+| Cost | Конфликтует: больше данных — дороже хранение и вендор; балансируют sampling и retention |
+| Security, privacy | Конфликтует: telemetry легко уносит PII и секреты; балансируют scrubbing и данными в своём контуре |
+| Simplicity | Конфликтует: collector, хранилища и агенты — это ещё компоненты, которые надо держать |
+
+Почти всё, что называется настройкой (sampling, retention, scrubbing, rate limits), — это именно балансировка этих trade-offs.
+
+### Цикл работы observability
+
+1. **Код отдаёт данные о себе.** В него встраивают библиотеки (SDK), которые записывают, что происходит. Это называется **instrumentation**.
+2. **Данные собираются и хранятся** в специальных базах, рассчитанных на огромные объёмы.
+3. **Dashboards показывают состояние:** сколько запросов, сколько ошибок, как быстро отвечаем.
+4. **Alert будит человека.** Правило «если показатель вышел за порог — отправить сообщение» шлёт уведомление в Slack или звонит on-call инженеру.
+5. **Человек разбирается по данным и чинит.** Идёт от графика к конкретному запросу, ошибке, строке кода.
+6. **Фикс проверяют по тем же данным:** ошибок стало меньше, график вернулся в норму.
+
+Кто этим занимается: разработчики, **SRE** (site reliability engineers — инженеры, отвечающие за надёжность) и **on-call** — тот, кого в эту неделю будят alerts.
+
+## Telemetry и signals
+
+**Telemetry** — данные, которые система сама собирает о своей работе и отправляет в другое место, чтобы за ней наблюдать. Буквально «измерение на расстоянии»: код работает в браузере пользователя или на сервере, а разработчик видит, что с ним происходит, через эти данные.
+
+- **Кто создаёт:** сам код или SDK, автоматически, как побочный продукт работы. Специально «записывать» ничего не нужно.
+- **Зачем:** понять, здорова ли система, и найти причину, когда нет.
+
+### Signal
+
+**Signal** — это вид telemetry: тип данных со своей формой и своим назначением. Термин пришёл из OpenTelemetry, там так и пишут: «signals — traces, metrics, logs, profiles». Metric и log — разные signals, потому что устроены по-разному и отвечают на разные вопросы.
+
+Часто говорят о **«трёх столпах observability»** (three pillars) — это три классических signal’а: metrics, logs и traces. Ошибки, profiles и replays добавились позже, и разные инструменты относятся к ним по-разному: для Sentry ошибка — главный signal, а для Prometheus её как отдельного вида просто нет.
+
+Все шесть signal’ов описывают одну и ту же систему, но с разной детализацией: от «сколько всего» до «что именно в этом одном запросе».
+
+#### Metric
+
+Metric — это не отдельное событие, а **счётчик или замер**, который сервис постоянно обновляет и периодически отдаёт наружу. Хранится как time series: имя, labels, значение и время. Про отдельный запрос metric ничего не знает — только агрегат.
+
+```text role="c"
+# так выглядят metrics в формате Prometheus: имя{метки} значение
+http_requests_total{service="checkout-api",route="/api/pay",status="502"}  1287
+http_request_duration_seconds_bucket{route="/api/pay",le="1"}         40213
+process_resident_memory_bytes{service="checkout-api"}                  412876800
+```
+
+Три базовых типа:
+
+- **Counter** — только растёт: число запросов, ошибок. Интересно не само число, а скорость роста: «запросов в секунду за последние 5 минут».
+- **Gauge** — текущее значение, которое ходит вверх и вниз: память, длина queue, число активных соединений.
+- **Histogram** — для величин, у которых важно распределение, а не одно число. Типично — длительность запросов. Разбор ниже.
+
+#### Histogram
+
+Задача: знать p95 длительности `/api/pay`. Сохранять длительность каждого запроса метрика не может — это были бы уже logs. Поэтому заранее задают границы — **buckets**: 0,1 с, 0,25 с, 0,5 с, 1 с, 2,5 с. На каждую границу заводится counter: «сколько запросов уложились в это время или быстрее». Запрос на 0,3 с увеличит counters для 0,5, 1, 2,5 и +Inf. Вот что наберётся за 1000 запросов:
+
+```text role="c"
+# le = less or equal: «не дольше стольких секунд»
+http_request_duration_seconds_bucket{le="0.1"}    600   # 600 запросов ≤ 100 мс
+http_request_duration_seconds_bucket{le="0.25"}   820   # 820 ≤ 250 мс
+http_request_duration_seconds_bucket{le="0.5"}    930   # 930 ≤ 500 мс
+http_request_duration_seconds_bucket{le="1"}      970   # 970 ≤ 1 с
+http_request_duration_seconds_bucket{le="2.5"}    995
+http_request_duration_seconds_bucket{le="+Inf"}  1000   # все запросы
+http_request_duration_seconds_sum                 312.4  # суммарное время, с
+http_request_duration_seconds_count               1000
+```
+
+Числа растут, потому что buckets накопительные: запрос быстрее 100 мс считается и в «≤ 100 мс», и во всех больших.
+
+**Как получается p95.** Нужен запрос, который стоит 950-м из 1000, если выстроить их от быстрого к медленному. До 0,5 с уложились 930, до 1 с — 970. Значит, 950-й лежит между 0,5 и 1 с. Точнее не известно, поэтому Prometheus (функция `histogram_quantile`) предполагает, что запросы распределены внутри bucket равномерно: 950-й — это 20-й из 40 в этом интервале, половина пути → **p95 ≈ 0,75 с**. Так же p50: 500-й запрос в первом bucket → **p50 ≈ 83 мс**. Среднее — `sum / count` = 312 мс.
+
+Итог: histogram хранит не запросы, а шесть counters, сколько бы запросов ни было. Это дёшево, и такие counters можно сложить по всем instances сервиса. Цена — percentile приблизительный, с точностью до ширины bucket. Поэтому границы выбирают гуще там, где важна точность, — около SLO.
+
+**Отвечает на:** сколько, как часто, есть ли аномалия. **Плюс:** дёшево, хранится годами. **Минус:** нет деталей. **Где:** Prometheus, Datadog; Sentry считает свои metrics из span’ов.
+
+#### Log
+
+Log — строка, которую код пишет сам: `console.log`, `logger.info`. Одна запись на одно событие, с уровнем важности (`debug`, `info`, `warn`, `error`). Бывает текстовым или структурированным (JSON с полями) — второй вариант можно фильтровать по полям.
+
+```text role="c"
+# текстовый
+2026-11-12T14:03:12.481Z ERROR checkout-api payment failed order=8812 status=502
+
+# структурированный: поля можно фильтровать, trace_id связывает с trace’ом
+{ "ts": "2026-11-12T14:03:12.481Z", "level": "error", "msg": "payment failed",
+  "order_id": 8812, "provider": "stripe", "trace_id": "4bf9…" }
+```
+
+**Отвечает на:** что происходило по шагам. **Плюс:** писать можно что угодно. **Минус:** объёмы огромные, хранить и искать дорого, без структуры и `trace_id` трудно связать с остальным. **Где:** Loki, ELK, Sentry Logs.
+
+#### Trace
+
+Trace — дерево **span’ов**: замеров отдельных операций одного запроса (клик, HTTP-вызов, handler, запрос в БД), связанных общим `trace_id`. Подробно — в разделе «Span и trace».
+
+**Отвечает на:** где тратится время и какой сервис виноват. **Плюс:** видна вся цепочка через фронт, бэк, queue и БД. **Минус:** много данных, поэтому сэмплируют. **Где:** Sentry, Jaeger, Tempo, Datadog APM.
+
+#### Error
+
+Ошибка (error event) — снимок момента падения: тип и текст exception’а, call stack, пользователь, браузер, release, breadcrumbs. Как выглядит такой объект — в разделе «SDK». Отдельным видом telemetry её делает именно Sentry: в классической тройке «metrics, logs, traces» ошибки — это просто logs с уровнем `error`.
+
+**Отвечает на:** что сломалось, где в коде, у кого, с какого release’а. **Плюс:** grouping в Issues, связь с кодом. **Где:** Sentry, Bugsnag, Rollbar.
+
+#### Profile
+
+Profiler много раз в секунду (например, 100 раз) смотрит, какая функция сейчас выполняется, и записывает весь stack. Функция, которая чаще всех попадает в samples, и тратит больше всего времени. Результат рисуют как flame graph: ширина полосы = доля времени.
+
+```text role="c"
+# samples stack’а, каждые 10 мс
+t=0ms   main → handleRequest → renderInvoice → formatCurrency
+t=10ms  main → handleRequest → renderInvoice → formatCurrency
+t=20ms  main → handleRequest → renderInvoice → formatCurrency
+t=30ms  main → handleRequest → db.query
+→ formatCurrency в 75% sample’ов: CPU уходит туда
+```
+
+**Отвечает на:** какая функция медленная, когда trace показывает «медленно внутри handler’а», но не уточняет, где. **Где:** Sentry Profiling, Pyroscope, Datadog Profiler.
+
+#### Replay
+
+Не видео, а поток снимков и изменений DOM плюс действия пользователя. При просмотре страница собирается заново, поэтому replay лёгкий и в нём можно маскировать текст.
+
+```jsonc role="c"
+{ t: 0,    type: "full_snapshot", dom: … }          // исходный DOM страницы
+{ t: 1520, type: "click", target: "button#pay" }    // клик
+{ t: 1600, type: "mutation", adds: […], removes: […] } // что поменялось в DOM
+```
+
+**Отвечает на:** что видел и делал человек перед ошибкой. **Где:** Sentry Session Replay, PostHog, LogRocket.
+
+| Вид | Единица | Детализация | Стоимость |
+| --- | --- | --- | --- |
+| Metric | Агрегат за интервал | Низкая: только «сколько» | Дёшево |
+| Log | Одна запись в коде | Средняя: что написал разработчик | Дорого при больших объёмах |
+| Trace | Один запрос целиком | Высокая: тайминги всех шагов | Дорого, поэтому сэмплируют |
+| Ошибка | Одно падение | Высокая: stack и контекст | Умеренно, шлют почти все |
+| Profile | Samples stack’а за период | На уровне функций | Сэмплируют |
+| Replay | Одна session пользователя | Всё, что видел человек | Дорого, сэмплируют |
+
+Связывает всё это `trace_id`: он есть в span’е, в log’е, в контексте ошибки и в replay’е. Поэтому из графика metrics можно спуститься в конкретный trace, а из него — в ошибку, logs и replay того же запроса.
+
+Словом «telemetry» иногда называют и данные об использовании продукта (usage telemetry). В observability telemetry — это технические данные о работе кода.
+
+## Span и trace
+
+**Span** (span, «промежуток») — замер одной операции: «вот это началось тогда-то и закончилось тогда-то». Операция — всё, что занимает время и интересно отдельно: клик, HTTP-запрос, обработка запроса на сервере, SQL-запрос, вызов cache’а, задача в queue, функция приложения.
+
+Операции вызывают друг друга, поэтому spans вкладываются: у каждого span’а, кроме первого, есть **родитель**. Все spans одного запроса пользователя образуют дерево — **trace** — с общим `trace_id`:
+
+```text role="c"
+trace 4bf9…  — один запрос пользователя, общий trace_id
+└─ span  ui.action.click «Оплатить»     0–2900 мс   браузер
+   └─ span  http.client POST /api/pay   20–2880 мс  браузер
+      └─ span  http.server POST /api/pay  40–2860 мс  checkout-api
+         ├─ span  db.query SELECT orders    45–70 мс
+         └─ span  http.client gateway       80–2860 мс  ← таймаут
+```
+
+### Структура span’а
+
+Это небольшой объект. Вот span SQL-запроса из дерева выше:
+
+```jsonc role="c"
+{
+  "trace_id":       "4bf92f3577b34da6a3ce929d0e0e4736",  // какому запросу пользователя принадлежит
+  "span_id":        "a1b2c3d4e5f60718",                  // свой id
+  "parent_span_id": "00f067aa0ba902b7",                  // id span’а http.server — родитель
+  "op":             "db.query",                          // категория операции
+  "description":    "SELECT * FROM orders WHERE id = $1", // что именно делали
+  "start_timestamp": 1762956192.045,                      // начало, секунды
+  "timestamp":       1762956192.070,                      // конец → длительность 25 мс
+  "status":         "ok",                                // или internal_error, deadline_exceeded…
+  "data": { "db.system": "postgresql", "db.rows": 1 }        // атрибуты
+}
+```
+
+| Поле | Зачем |
+| --- | --- |
+| `trace_id` | Общий для всего дерева. По нему Sentry собирает spans из разных сервисов вместе |
+| `span_id` / `parent_span_id` | Строят дерево: каждый span знает своего родителя. У корневого span’а родителя нет |
+| `op` | Категория: `http.client`, `http.server`, `db.query`, `cache.get`, `queue.process`, `ui.action.click`, `function`. По ней группируют и строят графики |
+| `description` | Конкретика: URL, текст SQL без значений параметров, имя функции |
+| начало и конец | Длительность. Из длительностей тысяч span’ов считаются p50 и p95 |
+| `status` | Успех или тип ошибки. Из статусов считается failure rate |
+| `data` | Атрибуты: система БД, HTTP-код, размер ответа, свои поля |
+
+### Создание span’ов
+
+- **Автоматически.** SDK оборачивает стандартные места: `fetch` и XHR в браузере, модули `http`, `pg`, `redis` в Node, middleware framework’ов. Каждый вызов становится span’ом без участия разработчика.
+- **Вручную.** `Sentry.startSpan({ name, op }, fn)` вокруг своей дорогой операции.
+
+Auto-instrumentation устроена примерно так — SDK подменяет функцию wrapper’ом, которая засекает время:
+
+```ts role="d"
+// упрощённо: что делает SDK с fetch
+const originalFetch = window.fetch;
+window.fetch = (url, options) =>
+  Sentry.startSpan({ op: "http.client", name: `GET ${url}` }, () =>
+    originalFetch(url, addTraceHeaders(options))   // + заголовки sentry-trace и baggage
+  );
+```
+
+### Parent span и propagation
+
+Внутри одного процесса SDK помнит **активный span**. Новый span берёт активный в родители и на время своей работы сам становится активным. Так `db.query` внутри handler’а автоматически оказывается ребёнком `http.server`.
+
+Между сервисами память не передать, поэтому родителя передают в заголовке запроса:
+
+```text role="c"
+sentry-trace: 4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-1
+#             trace_id                         span_id родителя  sampled
+
+traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01   # то же в стандарте W3C
+```
+
+1. **Клик в браузере** создаёт корневой span и новый `trace_id`. Здесь же решается, записывать ли trace (sampling).
+2. **fetch** создаёт дочерний span `http.client` и кладёт его `span_id` в заголовок `sentry-trace`.
+3. **Сервер** читает заголовок и создаёт span `http.server` с тем же `trace_id` и родителем из заголовка.
+4. **Запросы в БД и к шлюзу** на сервере становятся детьми `http.server` через активный span.
+5. **Каждый SDK отправляет свои spans сам.** Sentry собирает дерево по `trace_id` и `parent_span_id`. Если заголовок не дошёл (CORS, домен не в `tracePropagationTargets`), получатся два отдельных trace’а вместо одного.
+
+### Что дают spans
+
+- **Waterfall** одного запроса — как в разделе «Traces, logs, replays».
+- **Metrics производительности** по тысячам span’ов: p95 длительности, throughput (запросов в минуту), failure rate (доля ошибочных статусов) по каждому endpoint’у или запросу к БД.
+- **Self time** — время span’а минус время детей. Показывает, где время потрачено именно в этой операции, а не в её вызовах.
+- **Автодетект проблем:** N+1 (десятки одинаковых `db.query` подряд), медленные запросы к БД, тяжёлые ресурсы.
+
+Корневой span сервиса в старой терминологии Sentry называется **transaction**, в новой — segment. В документации это тот же span, просто верхний в своём сервисе.
+
+## Telemetry pipeline
+
+От строчки кода до графика на dashboard’е данные проходят пять этапов. Почти любой инструмент observability — это реализация одного или нескольких из них.
+
+<Figure caption="Номера совпадают с шагами ниже.">
+<svg aria-label="Путь telemetry: instrumentation, сбор, хранение, dashboards, alerts" role="img" viewBox="-12 0 836 214">
+<defs><marker id="m-ar0" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--role-d-bg)" height="88" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="140" x="4" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="16" y="64">Instrumentation</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="16" y="84">SDK или agent</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="16" y="100">в коде создают</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="16" y="116">данные</text>
+<rect fill="var(--role-b-bg)" height="88" rx="8" stroke="var(--role-b)" stroke-width="1.25" width="140" x="172" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="184" y="64">Сбор и доставка</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="184" y="84">push или pull,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="184" y="100">Collector,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="184" y="116">OTLP по сети</text>
+<rect fill="var(--role-c-bg)" height="88" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="140" x="340" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="352" y="64">Хранение</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="352" y="84">time series DB,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="352" y="100">хранилища logs</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="352" y="116">и traces</text>
+<rect fill="var(--role-a-bg)" height="88" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="140" x="508" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="520" y="64">Dashboards</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="520" y="84">запросы и</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="520" y="100">графики: Grafana,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="520" y="116">UI Sentry</text>
+<rect fill="var(--role-a-bg)" height="88" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="140" x="676" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="688" y="64">Alerts</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="688" y="84">правило → Slack,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="688" y="100">PagerDuty,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="688" y="116">on-call</text>
+<path d="M144 84H170" fill="none" marker-end="url(#m-ar0)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M312 84H338" fill="none" marker-end="url(#m-ar0)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M480 84H506" fill="none" marker-end="url(#m-ar0)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M648 84H674" fill="none" marker-end="url(#m-ar0)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<circle cx="4" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="4" y="44">1</text>
+<circle cx="172" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="172" y="44">2</text>
+<circle cx="340" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="340" y="44">3</text>
+<circle cx="508" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="508" y="44">4</text>
+<circle cx="676" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="676" y="44">5</text>
+<path d="M4 140V148H312V140" fill="none" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="4" y="166">OpenTelemetry стандартизирует шаги 1–2</text>
+<path d="M4 178V186H816V178" fill="none" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="4" y="204">Sentry, Datadog, New Relic делают все пять шагов сами, для своих signal’ов</text>
+</svg>
+</Figure>
+
+1. **Instrumentation.** Библиотека в коде создаёт telemetry: считает запросы, пишет logs, создаёт spans, ловит ошибки. Бывает автоматической (SDK сам оборачивает HTTP и базу) и ручной (разработчик сам вызывает API библиотеки).
+2. **Сбор и доставка.** Два способа. **Pull**: хранилище само раз в 15 секунд опрашивает сервис по адресу `/metrics` — так работает Prometheus. **Push**: сервис сам отправляет данные — так работает SDK Sentry. Между ними часто стоит промежуточный collector: agent на сервере или OpenTelemetry Collector, который принимает, фильтрует и пересылает дальше.
+3. **Хранение.** Под каждый signal своя база. Metrics — в time series database (TSDB), logs — в поисковом хранилище, traces — в хранилище trace’ов. У каждой есть **retention** — сколько дней данные хранятся, прежде чем удаляются.
+4. **Запросы и dashboards.** К хранилищам пишут запросы на своих языках (PromQL для Prometheus, LogQL для Loki) и строят графики. Grafana — это только интерфейс: сама она ничего не хранит, а рисует данные из Prometheus, Loki, Tempo и других источников.
+5. **Alerts.** Правило проверяет показатель и при нарушении отправляет уведомление. On-call сервисы (PagerDuty, Opsgenie) решают, кого будить, и эскалируют, если человек не ответил.
+
+### OpenTelemetry
+
+**OpenTelemetry** (OTel) — открытый стандарт того, как создавать и передавать telemetry. В него входят SDK для всех популярных языков, протокол передачи **OTLP** и **Collector** — сервис-посредник. OpenTelemetry ничего не хранит и не показывает: данные он отправляет в любой совместимый бэкенд — Grafana-stack, Datadog, Sentry.
+
+Зачем он нужен: код инструментируют один раз, а куда слать данные, решает конфиг, который можно поменять, не трогая код. Без стандарта у каждого вендора был бы свой SDK, и смена инструмента означала бы переписывание.
+
+### Термины
+
+| Термин | Что значит | Пример |
+| --- | --- | --- |
+| Error rate | Доля запросов, закончившихся ошибкой | «Error rate 0,4%» |
+| p50, p95, p99 | Percentiles. p95 = 1,2 с значит: 95% запросов быстрее 1,2 с, а самые медленные 5% — дольше. p50 — медиана | «p95 /api/pay — 1,2 с» |
+| Saturation | Насколько загружен ресурс: CPU, память, connection pool, queue | «Connection pool к БД заполнен на 90%» |
+| SLI / SLO | SLI — измеряемый показатель качества. SLO — цель по нему на период | «99,9% запросов быстрее 1 с за 30 дней» |
+
+<Note kind="warn" title="Percentiles vs среднее">
+
+Среднее прячет хвост. Если 99 запросов заняли 100 мс, а один — 10 секунд, среднее будет около 200 мс, и всё выглядит хорошо. Но тот один пользователь ждал 10 секунд. p99 это сразу покажет.
+
+</Note>
+
+## Инструменты
+
+Названий много, но каждое закрывает свои этапы пути из раздела «Telemetry pipeline» и свои signals. Вот кто за что отвечает:
+
+| Инструмент | Что это | Signals | Этапы |
+| --- | --- | --- | --- |
+| OpenTelemetry | Стандарт, SDK и Collector | Traces, metrics, logs, profiles | 1–2: создать и доставить, не хранит |
+| Prometheus | Time series database, сама опрашивает сервисы | Metrics | 2–3, плюс правила alert’ов |
+| Grafana | Веб-интерфейс dashboard’ов поверх многих источников | Любые | 4–5 |
+| Loki, Elasticsearch (ELK) | Хранилища logs с поиском | Logs | 3–4 |
+| Jaeger, Tempo | Хранилища trace’ов | Traces | 3–4 |
+| **Sentry** | Платформа для разработчиков приложений | Ошибки, traces, logs, replays, profiles | 1–5 целиком |
+| Datadog, New Relic | Коммерческое «всё в одном» | Все | 1–5 целиком, включая инфраструктуру |
+| PagerDuty, Opsgenie | On-call сервисы | Не хранят telemetry, принимают alerts | 5 |
+| PostHog, Amplitude | Продуктовая аналитика | Это не observability, см. раздел «Техническая и продуктовая аналитика» | — |
+
+### Типичные наборы
+
+- **Open source:** OpenTelemetry → Prometheus (metrics) + Loki (logs) + Tempo (traces) → Grafana (dashboards и alerts).
+- **Всё у одного вендора:** Datadog или New Relic — дорого, но одна система.
+- **Частый вариант в продуктовых командах:** Grafana-stack или облачный monitoring для инфраструктуры + Sentry для кода приложения.
+
+### Sentry среди signals
+
+Классические инструменты держатся на трёх signal’ах: metrics, logs, traces. Sentry добавляет четвёртый — **ошибку как объект** со stack’ом, контекстом и историей — и привязывает к ней остальные signals через один `trace_id`.
+
+| Signal | На какой вопрос отвечает | Типичный инструмент | Что есть в Sentry |
+| --- | --- | --- | --- |
+| Metrics | Сколько? Как часто? Есть ли аномалия? | Prometheus, Grafana | p95, throughput, error rate из span’ов; crash-free sessions |
+| Logs | Что происходило по шагам? | Loki, ELK | Sentry Logs, привязанные к trace’у и Issue |
+| Traces | Где тратится время в цепочке сервисов? | Jaeger, Tempo | Tracing, совместимый с OpenTelemetry |
+| **Ошибки** | Что сломалось, где в коде, у кого, с какого release’а? | — | **Ядро продукта:** Issues, grouping, releases |
+| Опыт пользователя | Что видел человек? | FullStory, LogRocket | Session Replay, Web Vitals |
+
+<Note title="Снаружи и изнутри">
+
+Prometheus смотрит на систему снаружи: CPU, RPS, latency на load balancer’е. Sentry смотрит изнутри кода: какая функция бросила exception и с какими данными. Поэтому в зрелой системе стоят оба.
+
+</Note>
+
+## Техническая и продуктовая аналитика
+
+Аналитика бывает двух видов, и Sentry — только про первый. Они отвечают на разные вопросы, собирают разные данные и делаются разными инструментами.
+
+| | Техническая аналитика | Продуктовая аналитика |
+| --- | --- | --- |
+| Вопрос | Здорово ли приложение? Что сломалось, что тормозит? | Что делают пользователи? Приносит ли фича пользу? |
+| Данные | Telemetry: ошибки, spans, logs, session’и. Код генерирует её сам | Бизнес-события, которые отправляют явно: «добавил в корзину», «оплатил», плюс свойства пользователя |
+| Полнота | Sampling допустим: traces на 1–10% нормально | Нужны все события, иначе воронки и конверсии врут |
+| Единица анализа | Issue, endpoint, release | Пользователь, session, когорта |
+| Типичные отчёты | Error rate, p95, crash-free sessions, медленные страницы | Воронки, retention, когорты, A/B-тесты, пути пользователя |
+| Кто смотрит | Разработчики, SRE, on-call | Продакт, аналитик, маркетинг |
+| Инструменты | Sentry, Datadog, Grafana | PostHog, Amplitude, Mixpanel, Google Analytics |
+
+<Note kind="warn" title="Чем Sentry отличается">
+
+Графики и запросы в Sentry есть, но это аналитика над telemetry: «сколько ошибок в release’е 2.14.0», «какой p95 у /api/pay». На вопрос «сколько людей дошли от корзины до оплаты» он не ответит: traces сэмплируются, бизнес-событий он не видит, а всё построено вокруг Issue и release’а, а не вокруг пользователя. Session Replay похож на продуктовые инструменты, но нужен, чтобы понять конкретную ошибку, а не изучать поведение в целом. С другой стороны, PostHog частично заходит на территорию Sentry: у него есть свои replays и error tracking.
+
+</Note>
+
+## Зачем Sentry
+
+Ошибка в продакшене почти никогда не приходит с подробностями. Пользователь пишет «ничего не работает», а у разработчика есть только logs сервера. Если ошибка случилась в браузере, на сервере её вообще нет.
+
+<Cols>
+
+<Note title="Без Sentry">
+
+1. Жалоба в поддержку: «белый экран после оплаты».
+2. В logs бэкенда всё чисто — упал JS в браузере.
+3. Если stack и найден, он минифицирован: `a.b is not a function at e.js:1:48213`.
+4. Неизвестно, сколько людей затронуто, с какого release’а и кто трогал код.
+
+</Note>
+
+<Note title="С Sentry">
+
+1. Alert в Slack через минуту: новая Issue, 120 пользователей.
+2. Stack с исходниками: `CheckoutForm.tsx:84`.
+3. Breadcrumbs: клик «Оплатить» → `POST /api/pay` 502 → ошибка.
+4. Release `2.14.0`, suspect commit и автор, replay session’и.
+
+</Note>
+
+</Cols>
+
+Где Sentry стоит среди signal’ов и инструментов, разобрано в разделе «Инструменты». Коротко: metrics инфраструктуры смотрят в Prometheus и Grafana, а Sentry отвечает за то, что происходит внутри кода приложения.
+
+## Модель данных
+
+Всё в Sentry укладывается в одну иерархию. Один деплоящийся артефакт — один Project со своим DSN. Внутри проекта отдельные события (Event) склеиваются в группы (Issue).
+
+<Figure caption="Events с одинаковым fingerprint склеиваются в одну Issue. Alerts, статусы и назначение живут на уровне Issue.">
+<svg aria-label="Иерархия: Organization, Projects, Issue, Events" role="img" viewBox="0 0 760 296">
+<defs><marker id="m-ar" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--surface)" height="56" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="220" x="270" y="16" />
+<text fill="currentColor" font-size="13" font-weight="600" x="286" y="40">Organization: acme</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="286" y="58">биллинг, участники, SSO, команды</text>
+<path d="M380 72V88H134V106" fill="none" marker-end="url(#m-ar)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M380 72V106" fill="none" marker-end="url(#m-ar)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M380 88H626V106" fill="none" marker-end="url(#m-ar)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="220" x="24" y="108" />
+<text fill="currentColor" font-size="13" font-weight="600" x="40" y="132">Project: checkout-web</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="150">React · свой DSN</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="220" x="270" y="108" />
+<text fill="currentColor" font-size="13" font-weight="600" x="286" y="132">Project: checkout-api</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="286" y="150">Node.js · свой DSN</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="220" x="516" y="108" />
+<text fill="currentColor" font-size="13" font-weight="600" x="532" y="132">Project: ios-app</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="532" y="150">Swift · свой DSN</text>
+<path d="M134 164V198" fill="none" marker-end="url(#m-ar)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<rect fill="var(--role-c-bg)" height="76" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="220" x="24" y="200" />
+<text fill="currentColor" font-size="13" font-weight="600" x="40" y="224">Issue CHECKOUT-WEB-4Q</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="242">TypeError: Cannot read 'id'</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="40" y="260">870 пользователей · с 2.14.0</text>
+<rect fill="var(--surface)" height="68" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="380" x="356" y="192" />
+<rect fill="var(--surface)" height="68" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="380" x="348" y="200" />
+<rect fill="var(--surface)" height="68" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="380" x="340" y="208" />
+<text fill="currentColor" font-size="13" font-weight="600" x="356" y="232">Event · 14:03 · user 42 · Chrome 131</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="356" y="250">stack, breadcrumbs, tags, contexts, release 2.14.0</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="356" y="266">и ещё 3 411 таких же событий</text>
+<path d="M336 242H246" fill="none" marker-end="url(#m-ar)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="256" y="234">fingerprint</text>
+</svg>
+</Figure>
+
+| Объект | Что это | Правило |
+| --- | --- | --- |
+| Organization | Компания: биллинг, участники, SSO, интеграции | Обычно одна на компанию |
+| Team | Группа людей, которой назначаются проекты и Issues | Совпадает с командами в оргструктуре |
+| Project | Одно приложение или сервис на одной платформе | Фронт и бэк — разные проекты, связаны trace’ом |
+| Event | Один факт: exception, сообщение, транзакция, replay | Неизменяемый, хранится ограниченное время |
+| Issue | Группа событий с одним fingerprint | Единица работы: статус, ответственный, alert |
+
+### DSN
+
+```text role="c"
+https://<public_key>@o<org_id>.ingest.sentry.io/<project_id>
+#        ключ проекта        хост приёма (Relay)       номер проекта
+```
+
+DSN **не секрет**: он всё равно лежит в JS-bundle’е в браузере. Он даёт право только писать события в один проект, но не читать их. От злоупотреблений защищают rate limits, allowed domains и фильтры. Секрет — это **auth token** для API и CI, его в клиентский код класть нельзя.
+
+## SDK
+
+SDK — это библиотека, которая работает в том же процессе, что и код приложения. Поэтому у неё есть то, чего нет у внешнего monitoring’а: объект exception’а, stack, текущий пользователь и история действий. Вот что происходит от `Sentry.init` до отправки:
+
+1. **Инициализация вешает глобальные handlers.** В браузере это `window.onerror` и `unhandledrejection`, в Node — `uncaughtException`, в Python — `sys.excepthook`. Плюс интеграции framework’ов: middleware Express и Django, Error Boundary в React. Поэтому необработанные ошибки ловятся без единого `try/catch` в коде приложения.
+2. **Scope копит контекст.** Пока приложение работает, SDK записывает breadcrumbs (клики, переходы, HTTP-запросы, `console.log`), а код приложения добавляет `setUser` и `setTag`. Breadcrumbs хранятся в ring buffer, по умолчанию последние 100.
+3. **Exception превращается в event.** SDK разбирает `error.stack` на frames и помечает, какие из них принадлежат приложению (in-app), а какие из `node_modules`. Затем добавляет всё из scope: user, tags, breadcrumbs, release, environment.
+4. **Фильтры и sampling.** Применяются `ignoreErrors`, `sampleRate` и хук `beforeSend`: последний шанс вычистить данные или выбросить событие.
+5. **Упаковка в envelope и фоновая отправка.** Событие кладётся в in-memory queue, transport отправляет его HTTP-запросом и не блокирует приложение. На ответ `429` SDK ставит паузу по `Retry-After`. Мобильные SDK сохраняют события на диск и досылают при следующем запуске: crash убивает процесс раньше, чем сеть успевает ответить.
+
+### Структура события
+
+```jsonc role="c"
+{
+  "event_id": "9f1c…",
+  "release": "2.14.0",
+  "environment": "production",
+  "exception": { "values": [{
+    "type": "TypeError",
+    "value": "Cannot read properties of undefined (reading 'id')",
+    "stacktrace": { "frames": [
+      { "filename": "app:///assets/index-3f9a.js", "lineno": 1, "colno": 48213, "in_app": true }
+    ]}
+  }]},
+  "user": { "id": "42" },
+  "tags": { "tenant": "acme", "browser": "Chrome 131" },
+  "breadcrumbs": [ /* click, navigation, fetch POST /api/pay 502 … */ ],
+  "contexts": { "trace": { "trace_id": "4bf9…" }, "os": {…}, "browser": {…} }
+}
+```
+
+### Контекст
+
+| Поле | Зачем | Поиск и разбивки |
+| --- | --- | --- |
+| `tags` | Короткие значения для фильтров: `tenant`, `region`, `feature_flag` | Да |
+| `user` | `id`, иногда email — даёт счётчик «затронуто N пользователей» | Да |
+| `contexts` | Структуры: ОС, браузер, устройство, объекты приложения (заказ, корзина) | Нет |
+| `breadcrumbs` | Хронология действий до ошибки | Нет |
+| attachments | Файлы: minidump, log, скриншот | Нет |
+
+Правило: всё, по чему нужно фильтровать и строить разбивки, кладут в tags, и только с невысокой кардинальностью. Уникальное вроде `request_id` или id заказа — в contexts.
+
+### Scope
+
+В современных SDK (JS v8+, Python v2+) контекст живёт на трёх уровнях. **Global** — на весь процесс (release, environment). **Isolation** — на один входящий запрос: благодаря ему user из запроса A не попадает в ошибку запроса B на том же Node-сервере. **Current** — локальный, внутри `withScope` или span’а.
+
+## Ingestion
+
+Бэкенд Sentry — это pipeline: быстрый тонкий приём на входе, queue, медленная асинхронная обработка и три хранилища под разные способы чтения. Это хороший учебный пример event-ingestion архитектуры, его полезно знать и как кейс для системного дизайна.
+
+<Figure caption="Номера совпадают с шагами ниже. Цвета блоков соответствуют легенде страницы.">
+<svg aria-label="Pipeline: SDK, Relay, Kafka, обработка, хранилища, UI" role="img" viewBox="0 0 820 290">
+<defs><marker id="m-ar2" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--role-d-bg)" height="80" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="170" x="10" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="26" y="70">SDK в приложении</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="90">ловит и обогащает,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="106">шлёт envelope фоном</text>
+<rect fill="var(--role-c-bg)" height="80" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="170" x="220" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="236" y="70">Relay</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="236" y="90">ключ, квоты, фильтры,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="236" y="106">PII, сразу 200 OK</text>
+<rect fill="var(--role-c-bg)" height="80" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="170" x="430" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="446" y="70">Kafka</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="446" y="90">buffer между приёмом</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="446" y="106">и обработкой</text>
+<rect fill="var(--role-c-bg)" height="80" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="170" x="640" y="40" />
+<text fill="currentColor" font-size="13" font-weight="600" x="656" y="70">Обработка</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="656" y="90">symbolication,</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="656" y="106">grouping, правила</text>
+<path d="M180 80H218" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="183" y="72">HTTPS</text>
+<path d="M390 80H428" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M600 80H638" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M725 120V198" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M725 160H515V198" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M515 160H305V198" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<rect fill="var(--surface)" height="64" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="170" x="220" y="200" />
+<text fill="currentColor" font-size="13" font-weight="600" x="236" y="226">Postgres</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="236" y="246">Issues, проекты, releases</text>
+<rect fill="var(--surface)" height="64" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="170" x="430" y="200" />
+<text fill="currentColor" font-size="13" font-weight="600" x="446" y="226">ClickHouse (Snuba)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="446" y="246">поиск и агрегаты</text>
+<rect fill="var(--surface)" height="64" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="170" x="640" y="200" />
+<text fill="currentColor" font-size="13" font-weight="600" x="656" y="226">Nodestore</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="656" y="246">полный JSON события</text>
+<rect fill="var(--role-a-bg)" height="64" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="170" x="10" y="200" />
+<text fill="currentColor" font-size="13" font-weight="600" x="26" y="226">UI, API, alerts</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="26" y="246">читают все хранилища</text>
+<path d="M218 232H182" fill="none" marker-end="url(#m-ar2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<circle cx="10" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="10" y="44">1</text>
+<circle cx="220" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="220" y="44">2</text>
+<circle cx="430" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="430" y="44">3</text>
+<circle cx="640" cy="40" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="640" y="44">4</text>
+<circle cx="10" cy="200" fill="var(--role-c)" r="10" /><text fill="var(--surface)" font-family="var(--font-mono)" font-size="11" font-weight="500" text-anchor="middle" x="10" y="204">5</text>
+</svg>
+</Figure>
+
+1. **SDK отправляет envelope.** Это один HTTP-запрос с несколькими элементами: событие, вложения, данные session’и. Меньше соединений, что важно для мобильных.
+2. **Relay принимает и сразу отвечает.** Это stateless-сервис на Rust. Он проверяет ключ из DSN, квоты и rate limits, применяет inbound-фильтры и scrubbing персональных данных, нормализует событие и отвечает SDK за миллисекунды. Перегрузку и превышение квоты Relay отбивает ответом `429` с `Retry-After` — до дорогой обработки. Relay можно поставить и в свой контур, чтобы PII вычищалась до выхода из сети компании.
+3. **Kafka развязывает приём и обработку.** Пик в 10 раз больше обычного не роняет приём: события копятся в topics, consumers разбирают их в своём темпе. Рестарт consumers ничего не теряет.
+4. **Обработка делает тяжёлую работу.** Ingest consumers и workers (Python, codebase Sentry на Django) и Symbolicator на Rust: восстановить stack по source maps или debug-символам (раздел «Source maps»), посчитать fingerprint и найти или создать Issue (раздел «Grouping»), применить правила ownership и alert’ов.
+5. **Запись в три хранилища и чтение.** Метаданные Issue — в Postgres, сами события для поиска и графиков — в ClickHouse через сервис запросов Snuba, полный JSON — в Nodestore (blob-хранилище по id). UI собирает экран Issue из всех трёх.
+
+### Хранилища
+
+| Хранилище | Что лежит | Как читают | Почему именно оно |
+| --- | --- | --- | --- |
+| Postgres | Issues, проекты, участники, releases, правила | Списки, связи, обновления статусов | OLTP: транзакции, внешние ключи, мало строк |
+| ClickHouse + Snuba | Ошибки, spans, logs — миллиарды строк | «Сколько событий по тегу за час», p95, поиск | OLAP: колоночное хранение, append-only, быстрые агрегаты |
+| Nodestore | Полный payload события | Только по id, когда открыли конкретное событие | Дешёвый key-value / blob, большие объекты |
+| Redis | Счётчики, rate limits, buffers, caches | Постоянно, очень быстро | In-memory, атомарные инкременты |
+
+<Note kind="good" title="Для системного дизайна">
+
+- **Быстрое отделено от медленного:** приём отвечает сразу, тяжёлая работа идёт асинхронно через queue.
+- **Защита на входе:** квоты и rate limits проверяются до дорогой обработки, клиент уважает `429`.
+- **Хранилище по паттерну доступа:** OLTP для метаданных, OLAP для аналитики, blob для тяжёлого payload. По сути это CQRS: одна запись, несколько проекций для чтения.
+
+</Note>
+
+## Source maps
+
+В продакшен уходит минифицированный bundle, поэтому браузер видит stack вида `index-3f9a.js:1:48213`. Sentry превращает его в `CheckoutForm.tsx:84` с соседними строками кода — но только если у него есть source map этой сборки.
+
+1. **Build генерирует `.map`** вместе с bundle’ом.
+2. **Plugin bundler’а ставит метку.** Plugin Sentry для Vite, webpack или Next.js вшивает одинаковый **debug ID** в bundle и в его `.map`. Раньше связь строилась через release и имя файла. Debug ID надёжнее: не ломается от CDN, query-строк и переименований.
+3. **CI загружает `.map` в Sentry.** И удаляет их из артефакта: в публичный CDN source maps не попадают, исходники не утекают.
+4. **В браузере падает ошибка.** SDK отправляет событие с минифицированными frame’ами и debug ID файла.
+5. **Обработка подставляет исходники.** Находит `.map` по debug ID, пересчитывает каждый frame и добавляет строки кода вокруг. Сохраняется уже читаемый stack.
+
+```ts title="vite.config.ts" role="d"
+import { sentryVitePlugin } from "@sentry/vite-plugin";
+
+export default {
+  build: { sourcemap: "hidden" },          // .map создаются, но без ссылки в bundle’е
+  plugins: [
+    sentryVitePlugin({
+      org: "acme", project: "checkout-web",
+      authToken: process.env.SENTRY_AUTH_TOKEN,  // секрет из CI, не из кода
+      sourcemaps: { filesToDeleteAfterUpload: ["dist/**/*.map"] },
+    }),
+  ],
+};
+```
+
+Для других платформ то же самое, другие файлы: **dSYM** для iOS, **ProGuard / R8 mapping** для Android, **PDB / DWARF** для нативного кода. Для Python, Ruby и Node без бандлера ничего не нужно: stack и так указывает на исходники.
+
+<Note kind="warn" title="Самая частая поломка">
+
+Source maps загружены не той сборки: CI собрал дважды, или release в CI не совпадает с `release` в `Sentry.init`. Признак — в Issue всё ещё минифицированный stack и предупреждение о source maps. Проверка: `sentry-cli sourcemaps explain <event_id>`.
+
+</Note>
+
+## Grouping
+
+Для каждого события обработка считает **fingerprint** — hash, по которому события склеиваются. Совпал с существующим — счётчик Issue растёт. Не совпал — создаётся новая Issue, а это повод для alert’а.
+
+### Fingerprint
+
+1. **Есть stack** — из in-app frame’ов: модуль или файл и имя функции. Номера строк, значения переменных и frames из `node_modules` не учитываются.
+2. **Нет stack’а, но есть exception** — из типа exception’а и сообщения. Числа и id в сообщении частично нормализуются.
+3. **Нет ничего** (`captureMessage`) — из текста сообщения.
+
+В SaaS-версии поверх этого работает ML-сравнение похожих stack’ов: оно не даёт плодить дубли, когда stack чуть отличается.
+
+| Пара событий | Результат | Почему |
+| --- | --- | --- |
+| Тот же `TypeError` в `submitOrder`, но после правки соседней строки — другой `lineno` | Одна Issue | Номера строк в fingerprint не входят |
+| Тот же `TypeError`, но в `submitOrder` и в `loadCart` | Две Issue | Разные функции в stack’е — разные места в коде |
+| ``new Error(`User ${id} not found`)`` без stack’а, разные `id` | Риск: много Issue | Динамика в сообщении. Лучше константное сообщение, а id — в contexts |
+| `TimeoutError` к одному API из 15 мест кода | 15 Issue | Технически разные stacks, хотя причина одна — нужен свой fingerprint |
+
+### Кастомизация
+
+```ts role="d"
+// в коде: все таймауты платёжного шлюза — одна Issue
+Sentry.withScope((scope) => {
+  scope.setFingerprint(["payment-gateway-timeout"]);
+  Sentry.captureException(err);
+});
+
+# в настройках проекта: Fingerprint Rules
+error.type:TimeoutError http.url:*gateway.acme.com* -> payment-gateway-timeout
+
+# Stack Trace Rules: что считать своим кодом
+stack.module:@acme/ui-kit/** +app
+```
+
+В UI ещё можно вручную **смержить** несколько Issue в одну или **разделить** одну на части.
+
+## Issue lifecycle и releases
+
+Issue — это не просто группа, а рабочая единица со статусом. Статус меняется сам (по времени, частоте и release’ам) или руками. Главная польза — Sentry сам замечает, что исправленная ошибка вернулась.
+
+<Figure caption="Archive — «не беспокоить, пока»: до N событий, до даты или навсегда. Если частота резко выросла, Issue становится Escalating и возвращается в работу.">
+<svg aria-label="Статусы Issue: New, Ongoing, Resolved, Regressed, Archived" role="img" viewBox="0 0 820 230">
+<defs><marker id="m-ar3" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker></defs>
+<rect fill="var(--role-c-bg)" height="56" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="180" x="40" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="56" y="54">New</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="56" y="72">первые 7 дней</text>
+<rect fill="var(--role-c-bg)" height="56" rx="8" stroke="var(--role-c)" stroke-width="1.25" width="180" x="320" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="336" y="54">Ongoing</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="336" y="72">нерешённая, в работе</text>
+<rect fill="var(--role-f-bg)" height="56" rx="8" stroke="var(--role-f)" stroke-width="1.25" width="180" x="600" y="30" />
+<text fill="currentColor" font-size="13" font-weight="600" x="616" y="54">Resolved</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="616" y="72">исправлена</text>
+<rect fill="var(--surface)" height="56" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="180" x="320" y="150" />
+<text fill="currentColor" font-size="13" font-weight="600" x="336" y="174">Archived</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="336" y="192">скрыта до условия</text>
+<rect fill="var(--role-e-bg)" height="56" rx="8" stroke="var(--role-e)" stroke-width="1.25" width="180" x="600" y="150" />
+<text fill="currentColor" font-size="13" font-weight="600" x="616" y="174">Regressed</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="616" y="192">вернулась + alert</text>
+<path d="M220 58H318" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<path d="M500 58H598" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="510" y="50">resolve</text>
+<path d="M380 86V148" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="268" y="122">archive</text>
+<path d="M440 148V88" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="448" y="122">escalating</text>
+<path d="M690 86V148" fill="none" marker-end="url(#m-ar3)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="698" y="122">событие после фикса</text>
+</svg>
+</Figure>
+
+### Resolve
+
+- **Resolve** — вручную, «уже починили».
+- **Resolve in next release** — закроется сама, когда задеплоится следующий release. Если событие придёт со старой версии, это не regression.
+- **Commit с `Fixes CHECKOUT-WEB-4Q`** — при интеграции с GitHub или GitLab Issue закроется, когда release с этим commit’ом выйдет.
+
+### Releases
+
+Release — это версия кода, например git SHA или `2.14.0`. Если указывать её в SDK и сообщать Sentry о деплоях, появляется:
+
+- **First seen in release** — в каком release’е Issue появилась впервые.
+- **Suspect commits** — commits release’а, которые трогали строки из stack’а, и их авторы.
+- **Release health** — crash-free sessions и users (доля sessions без необработанной ошибки) и adoption (доля трафика на release’е). Типичные цели — 99,5–99,9%.
+- **Сравнение release’ов** — что сломалось или стало медленнее после deploy’я. На этом строятся canary и staged rollout: release на 5% → смотрим crash-free и новые Issue → катим дальше или откатываем.
+
+## Подключение SDK
+
+Правило одно для всех платформ: инициализировать SDK как можно раньше, до остального кода. Для популярных framework’ов есть мастер, который сам ставит пакет, создаёт конфиги и настраивает source maps:
+
+```bash role="a"
+npx @sentry/wizard@latest -i nextjs   # или reactNative, sveltekit, remix, ios, android…
+```
+
+### Browser
+
+```tsx title="src/instrument.ts" role="d"
+// src/instrument.ts — импортируется самым первым
+import * as Sentry from "@sentry/react";
+
+Sentry.init({
+  dsn: import.meta.env.VITE_SENTRY_DSN,
+  environment: import.meta.env.MODE,           // production / staging
+  release: import.meta.env.VITE_RELEASE,        // тот же, что в CI
+  sendDefaultPii: false,                        // не слать IP, cookies, заголовки
+  integrations: [
+    Sentry.browserTracingIntegration(),         // traces загрузок и переходов
+    Sentry.replayIntegration({ maskAllText: true, blockAllMedia: true }),
+  ],
+  tracesSampleRate: 0.1,                        // 10% trace’ов
+  tracePropagationTargets: [/^https:\/\/api\.acme\.com/], // куда слать trace-заголовки
+  replaysSessionSampleRate: 0.01,               // 1% обычных sessions
+  replaysOnErrorSampleRate: 1.0,                // все session’и с ошибкой
+  enableLogs: true,
+  beforeSend(event) {                           // последний шанс отфильтровать
+    if (event.exception?.values?.[0]?.value?.includes("ResizeObserver loop")) return null;
+    return event;
+  },
+});
+
+// Error Boundary: ловит ошибки рендера и показывает запасной UI
+<Sentry.ErrorBoundary fallback={<p>Что-то пошло не так</p>}>
+  <App />
+</Sentry.ErrorBoundary>
+```
+
+### Node.js
+
+```ts title="instrument.js" role="d"
+// instrument.js — запуск: node --import ./instrument.js app.js
+const Sentry = require("@sentry/node");
+Sentry.init({ dsn: process.env.SENTRY_DSN, tracesSampleRate: 0.2, enableLogs: true });
+
+// app.js
+const app = express();
+// …роуты…
+Sentry.setupExpressErrorHandler(app);   // после роутов, до своих error handler'ов
+```
+
+<Note title="Порядок импорта">
+
+Node-SDK построен на OpenTelemetry и инструментирует `http`, `pg`, `redis`, `mongodb`, патча модули в момент их загрузки. Если `express` импортирован раньше `Sentry.init`, span’ов от него не будет.
+
+</Note>
+
+### Python
+
+```python role="d"
+import sentry_sdk
+
+sentry_sdk.init(
+    dsn=os.environ["SENTRY_DSN"],
+    environment="production",
+    release=os.environ.get("GIT_SHA"),
+    traces_sample_rate=0.2,
+    profile_session_sample_rate=0.1,   # continuous profiling
+    send_default_pii=False,
+    enable_logs=True,
+)
+# Интеграции Django / FastAPI / Celery / SQLAlchemy / Redis включаются сами,
+# если библиотека установлена.
+```
+
+### Ручной захват
+
+```ts role="d"
+Sentry.setUser({ id: user.id });                // после логина
+Sentry.setTag("tenant", tenant.slug);
+
+try {
+  await chargeCard(order);
+} catch (err) {
+  Sentry.captureException(err, {
+    tags: { provider: "stripe" },
+    contexts: { order: { id: order.id, amount: order.total } },
+  });
+  throw err;                                     // не глотаем ошибку
+}
+
+Sentry.captureMessage("Fallback to cached prices", "warning");
+
+await Sentry.startSpan({ name: "recalculate-cart", op: "function" }, () => recalculate(cart));
+
+Sentry.logger.info("Order placed", { orderId: order.id });   // log, привязанный к trace’у
+```
+
+## Releases в CI/CD
+
+В CI нужно сделать четыре вещи: создать release, привязать к нему commits, загрузить source maps и отметить deploy. Plugins bundler’ов делают часть этого сами, вручную это выглядит так:
+
+```bash role="a"
+export SENTRY_RELEASE=$(git rev-parse HEAD)
+sentry-cli releases new "$SENTRY_RELEASE"
+sentry-cli releases set-commits "$SENTRY_RELEASE" --auto   # → suspect commits
+sentry-cli sourcemaps upload --release "$SENTRY_RELEASE" ./dist
+sentry-cli releases finalize "$SENTRY_RELEASE"
+sentry-cli deploys new --release "$SENTRY_RELEASE" -e production
+```
+
+Значение release’а в CI и в `Sentry.init` должно совпадать байт в байт. Проще всего передавать git SHA в сборку переменной окружения.
+
+### Цикл работы с ошибкой
+
+1. **Deploy release’а** — Sentry фиксирует deploy и начинает считать release health.
+2. **Alert в Slack** — новая Issue в checkout-web, 120 пользователей.
+3. **Разбор** — читаемый stack, breadcrumbs, replay, suspect commit, гипотеза Seer.
+4. **Фикс** — commit с `Fixes CHECKOUT-WEB-4Q`.
+5. **Следующий deploy** — Issue закрывается сама. Вернётся — станет Regressed и снова придёт alert.
+
+## Traces, logs, replays
+
+Ошибка в бэкенде часто начинается с клика во фронте. Чтобы увидеть всю цепочку, SDK передаёт контекст trace’а между сервисами в заголовках `sentry-trace` и `baggage` (совместимо с W3C `traceparent`). Все события одного запроса получают общий `trace_id`, и Sentry склеивает их в одну картину.
+
+<Figure caption="Пример. Синие spans — браузер, бирюзовые — бэкенд, розовый — проблемный. Снизу то, что открывается из этого же trace’а.">
+<svg aria-label="Пример trace’а: клик во фронте, запрос в API, база, внешний шлюз с таймаутом" role="img" viewBox="0 0 820 268">
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="10" y="20">операция</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="300" y="20">0 с</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="530" y="20">1,5 с</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="770" y="20">3 с</text>
+<line fill="none" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.35" x1="300" x2="300" y1="28" y2="214" />
+<line fill="none" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.35" x1="540" x2="540" y1="28" y2="214" />
+<line fill="none" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.35" x1="780" x2="780" y1="28" y2="214" />
+<text fill="currentColor" font-size="13" x="10" y="52">ui.action.click «Оплатить»</text>
+<rect fill="var(--role-d-bg)" height="20" rx="4" stroke="var(--role-d)" stroke-width="1.25" width="470" x="300" y="38" />
+<text fill="currentColor" font-size="13" x="26" y="88">http.client POST /api/pay</text>
+<rect fill="var(--role-d-bg)" height="20" rx="4" stroke="var(--role-d)" stroke-width="1.25" width="458" x="306" y="74" />
+<text fill="currentColor" font-size="13" x="42" y="124">http.server POST /api/pay</text>
+<rect fill="var(--role-c-bg)" height="20" rx="4" stroke="var(--role-c)" stroke-width="1.25" width="446" x="314" y="110" />
+<text fill="currentColor" font-size="13" x="58" y="160">db.query SELECT orders</text>
+<rect fill="var(--role-c-bg)" height="20" rx="4" stroke="var(--role-c)" stroke-width="1.25" width="20" x="318" y="146" />
+<text fill="currentColor" font-size="13" x="58" y="196">http.client gateway.acme.com</text>
+<rect fill="var(--role-e-bg)" height="20" rx="4" stroke="var(--role-e)" stroke-width="1.25" width="414" x="342" y="182" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="350" y="196">2,8 с · timeout → PaymentGatewayError</text>
+<rect fill="var(--role-a-bg)" height="30" rx="6" stroke="var(--role-a)" stroke-width="1.25" width="255" x="10" y="226" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="22" y="245">Issue в checkout-api, тот же trace_id</text>
+<rect fill="var(--role-a-bg)" height="30" rx="6" stroke="var(--role-a)" stroke-width="1.25" width="262" x="280" y="226" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="292" y="245">Replay session’и — что делал пользователь</text>
+<rect fill="var(--role-a-bg)" height="30" rx="6" stroke="var(--role-a)" stroke-width="1.25" width="255" x="557" y="226" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="569" y="245">Logs запроса — шаги внутри handler’а</text>
+</svg>
+</Figure>
+
+### Продукты
+
+| Продукт | Что делает | Когда нужен |
+| --- | --- | --- |
+| Error Monitoring | Exceptions и crashes, Issues, releases, suspect commits | Всегда, это ядро |
+| Tracing | Spans через фронт, бэк, queue и БД. p50/p95, throughput, автодетект N+1 и медленных запросов | «Почему медленно» и связь фронта с бэком |
+| Logs | Структурированные logs рядом с trace’ом и Issue, log drains с платформ без правок кода | Не хочется искать logs в отдельной системе |
+| Session Replay | Воспроизведение session’и по DOM-снимкам (не видео), текст и инпуты замаскированы | «У нас не воспроизводится», rage clicks |
+| Profiling | Sampling profiler в проде: какие функции тратят CPU | Медленно, а trace не говорит, где именно |
+| Cron Monitoring | Джоба шлёт check-in «начал / закончил»; alert, если не пришла вовремя | Фоновые задачи, бэкапы, Celery beat |
+| Uptime Monitoring | Внешние HTTP-проверки, связанные с trace’ами бэкенда | Простой healthcheck без отдельного сервиса |
+
+Чтобы trace не рвался между фронтом и API на другом домене, API должен разрешать заголовки `sentry-trace` и `baggage` в CORS, а домен API — входить в `tracePropagationTargets`.
+
+## Alerts и ownership
+
+Sentry полезен ровно настолько, насколько хорошо он будит нужного человека и не будит остальных. Поэтому настройка alert’ов и владения важнее количества подключённых SDK.
+
+<Cols>
+
+<Note title="Issue alert">
+
+- Новая Issue в `production`
+- Issue стала Regressed или Escalating
+- Больше 100 пользователей за час
+
+Куда: Slack-канал команды.
+
+</Note>
+
+<Note title="Metric alert">
+
+- Error rate выше 2% за 5 минут
+- p95 `/api/checkout` выше 1,5 с
+- Crash-free sessions ниже 99,5%; аномалия относительно нормы
+
+Куда: PagerDuty или Opsgenie для on-call.
+
+</Note>
+
+</Cols>
+
+### Ownership
+
+- **Ownership rules**: `path:src/payments/* #team-payments` или `url:*/checkout/* #team-checkout` — новая Issue сразу назначается команде.
+- **CODEOWNERS** можно импортировать из GitHub или GitLab.
+- **Suspect commit** — автор последнего изменения строки из stack’а получает уведомление.
+- Кнопка создаёт задачу в Jira, Linear или GitHub Issues со ссылкой обратно.
+
+<Note kind="warn" title="Alert fatigue">
+
+Если канал alert’ов завален, его перестают читать. Алертить на новые Issues, regression и пороги пользователей, а не на каждое событие. Мусор отсекать фильтрами: браузерные расширения, старые браузеры, боты, `ignoreErrors`, `denyUrls`.
+
+</Note>
+
+## Sampling и стоимость
+
+Sentry берёт деньги за объём событий, а не за хосты или людей. Поэтому главный рычаг стоимости — сколько событий отправляется, и вся инженерия вокруг этого — sampling, фильтры и квоты.
+
+| План | Цена при оплате за год | Включено в месяц | Чем отличается |
+| --- | --- | --- | --- |
+| Developer | $0, 1 пользователь | 5K ошибок | Для своих проектов |
+| Team | от $26/мес | 50K ошибок, 5M span’ов, 50 replay’ев | Без лимита людей, интеграции, свои alerts |
+| Business | от $80/мес | Как у Team | SAML SSO, SCIM, anomaly detection, 90 дней аналитики |
+| Enterprise | по договору | по договору | Compliance, выделенная поддержка |
+
+Сверх квоты — предоплаченный объём (дешевле) или pay-as-you-go. Seer оплачивается отдельно, около $40 в месяц за активного контрибьютора. Цены на ноябрь 2026, актуальные — на [sentry.io/pricing](https://sentry.io/pricing/).
+
+### Sampling rates
+
+| Что | Настройка | Типично в проде |
+| --- | --- | --- |
+| Ошибки | `sampleRate` | 1.0 — ошибки почти не сэмплируют |
+| Traces | `tracesSampleRate` или `tracesSampler` | 0.01–0.2; 1.0 для оплаты, 0 для healthcheck |
+| Replays | `replaysSessionSampleRate` / `replaysOnErrorSampleRate` | 0.01 / 1.0 |
+| Profiles | `profileSessionSampleRate` | 0.05–0.1 |
+
+```ts role="d"
+tracesSampler: ({ name, inheritOrSampleWith }) => {
+  if (name.includes("/health")) return 0;          // healthcheck не нужен
+  if (name.includes("/checkout")) return 1.0;      // оплата — всегда
+  return inheritOrSampleWith(0.05);               // решение родителя или 5%
+},
+```
+
+<Note title="Head-based sampling">
+
+Решение «записывать trace или нет» принимается один раз, на первом сервисе, и передаётся дальше в `sentry-trace`. Поэтому trace либо целый, либо его нет — без дыр посередине.
+
+</Note>
+
+Ещё рычаги: inbound filters проекта, `beforeSend` → `return null`, spike protection и rate limit на ключ, чтобы баг в цикле не съел месячную квоту за час, архивирование вечных Issues.
+
+## Seer и Sentry MCP
+
+Telemetry Sentry стала контекстом для AI: внутри продукта работает agent Seer, а снаружи данные открыты coding-agent’ам через MCP-сервер. Статический анализ не видит, что происходит в проде, а Sentry видит.
+
+<Cols>
+
+<Note title="Внутри Sentry">
+
+- **Root cause analysis**: по кнопке в Issue разбирает stack, traces, logs, commits и код репозитория.
+- **Autofix**: предлагает патч, открывает PR или передаёт фикс в Cursor или Claude Code.
+- **Seer Agent** (с апреля 2026): вопросы обычным языком — «почему страница медленная», «что изменилось перед всплеском», в том числе из Slack.
+- **AI Code Review**: ревью PR с учётом прошлых падений в проде.
+
+</Note>
+
+<Note title="Снаружи, для agent’ов">
+
+- Хостится Sentry, Streamable HTTP + OAuth, ставить ничего не нужно.
+- Agent ищет Issues, события, traces, logs и replays, в том числе запросом обычным языком.
+- Меняет статус и назначение Issue, запускает Seer.
+- Для self-hosted — локальный stdio-сервер с token’ом.
+
+</Note>
+
+</Cols>
+
+```text role="c"
+# Claude Code
+claude mcp add --transport http sentry https://mcp.sentry.dev/mcp
+
+# ограничить одним проектом: меньше инструментов, меньше token’ов
+# https://mcp.sentry.dev/mcp/<org>/<project>
+
+# self-hosted или без OAuth
+npx @sentry/mcp-server@latest --access-token=$SENTRY_TOKEN
+```
+
+<Note title="Playwright MCP">
+
+Playwright MCP даёт agent’у руки в браузере, Sentry MCP — глаза в продакшене. Сценарий: «возьми топ-3 новые Issue в checkout-web, найди причину и почини» — agent через Sentry MCP достаёт stack и breadcrumbs, правит код, а через Playwright MCP проверяет фикс в браузере.
+
+</Note>
+
+Осторожно: данные из Sentry содержат пользовательский ввод — PII и даже возможные prompt injection в текстах ошибок. Agent’у — token с минимальными правами и подтверждение перед изменением Issues.
+
+## Место в архитектуре
+
+На схеме Sentry — внешний приёмник telemetry. К нему тянутся пунктирные стрелки от каждого компонента с кодом. На пути запроса пользователя он не стоит и не должен влиять ни на latency, ни на доступность.
+
+<Figure caption="Сплошные стрелки — продуктовый трафик и служебные потоки Sentry. Пунктир — telemetry: уходит фоном, при недоступности Sentry отбрасывается, продукт не ждёт ответа.">
+<svg aria-label="Sentry как побочный канал telemetry рядом с продуктовым путём запроса" role="img" viewBox="0 0 820 340">
+<defs>
+<marker id="m-ar4" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="currentColor" fill-opacity="0.7" /></marker>
+<marker id="m-ar4a" markerHeight="6" markerWidth="6" orient="auto-start-reverse" refX="9" refY="5" viewBox="0 0 10 10"><path d="M0 0L10 5L0 10z" fill="var(--role-c)" /></marker>
+</defs>
+<rect fill="none" height="304" rx="10" stroke="currentColor" stroke-dasharray="4 4" stroke-opacity="0.35" width="470" x="16" y="16" />
+<text fill="currentColor" font-size="13" font-weight="600" x="32" y="40">Продуктовый путь запроса</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="438" x="32" y="56" />
+<text fill="currentColor" font-size="13" font-weight="600" x="48" y="80">Браузер / мобильное приложение</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="48" y="98">SDK: ошибки, Web Vitals, Replay, traces</text>
+<path d="M250 112V142" fill="none" marker-end="url(#m-ar4)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="262" y="132">HTTP + sentry-trace, baggage</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="438" x="32" y="144" />
+<text fill="currentColor" font-size="13" font-weight="600" x="48" y="168">Backend-сервисы</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="48" y="186">SDK: ошибки, spans HTTP / SQL / Redis, logs, profiles</text>
+<path d="M137 200V230" fill="none" marker-end="url(#m-ar4)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="149" y="220">задачи</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="210" x="32" y="232" />
+<text fill="currentColor" font-size="13" font-weight="600" x="48" y="256">Queue и workers</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="48" y="274">SDK: ошибки, spans задач</text>
+<rect fill="var(--role-d-bg)" height="56" rx="8" stroke="var(--role-d)" stroke-width="1.25" width="210" x="260" y="232" />
+<text fill="currentColor" font-size="13" font-weight="600" x="276" y="256">Cron-джобы</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="276" y="274">SDK: check-in monitor’а</text>
+<path d="M470 84H510M470 172H510M470 260H510M137 288V304H510M510 84V304" fill="none" stroke="var(--role-c)" stroke-dasharray="4 4" stroke-opacity="1" stroke-width="1.25" />
+<path d="M510 180H546" fill="none" marker-end="url(#m-ar4a)" stroke="var(--role-c)" stroke-dasharray="4 4" stroke-opacity="1" stroke-width="1.25" />
+<rect fill="var(--role-a-bg)" height="56" rx="8" stroke="var(--role-a)" stroke-width="1.25" width="256" x="548" y="24" />
+<text fill="currentColor" font-size="13" font-weight="600" x="564" y="48">Slack · PagerDuty · Jira</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="564" y="66">alerts, on-call, задачи</text>
+<rect fill="var(--role-c-bg)" height="88" rx="8" stroke="var(--role-c)" stroke-width="2" width="256" x="548" y="136" />
+<text fill="currentColor" font-size="13" font-weight="600" x="564" y="160">Sentry (SaaS или self-hosted)</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="564" y="178">Issues, traces, logs, replays</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="564" y="194">releases, crash-free, dashboards</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="564" y="210">Seer, MCP для AI-agent’ов</text>
+<path d="M676 136V82" fill="none" marker-end="url(#m-ar4)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+<rect fill="var(--surface)" height="56" rx="8" stroke="currentColor" stroke-opacity="0.4" stroke-width="1.25" width="256" x="548" y="272" />
+<text fill="currentColor" font-size="13" font-weight="600" x="564" y="296">CI/CD</text>
+<text fill="currentColor" fill-opacity="0.7" font-size="11.5" x="564" y="314">release, commits, source maps</text>
+<path d="M676 272V226" fill="none" marker-end="url(#m-ar4)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.25" />
+</svg>
+</Figure>
+
+## Architecture characteristics и self-hosted
+
+Sentry сам становится частью архитектуры, поэтому его добавление надо проверить по остальным characteristics: он должен давать observability и не просаживать всё остальное. Большая часть этого уже заложена в устройство SDK и Relay, но её надо правильно настроить.
+
+| Characteristic | Как обеспечивается |
+| --- | --- |
+| Availability (fault isolation) | Асинхронная отправка, ограниченный buffer, таймауты. Отказ Sentry — это потеря части telemetry, а не продукта. |
+| Performance | Захват занимает микросекунды в процессе, сеть — в фоне. Особый случай — serverless: перед завершением функции нужен `await Sentry.flush(2000)`, иначе события теряются. |
+| Scalability, cost | Sampling в SDK, квоты и rate limits на Relay, dynamic sampling на стороне Sentry. |
+| Security, privacy | `sendDefaultPii: false`, scrubbing в SDK и на Relay, маскирование в replay’ях, EU-регион, свой Relay или self-hosted. |
+| Reliability доставки telemetry | Ad blockers режут `*.sentry.io` — помогает `tunnel`: события идут на свой endpoint и проксируются в Sentry. Мобильные SDK кешируют события офлайн. |
+
+### SaaS vs self-hosted
+
+| Критерий | SaaS (sentry.io) | Self-hosted |
+| --- | --- | --- |
+| Запуск | Минуты | Docker Compose из `getsentry/self-hosted`, десятки контейнеров |
+| Ресурсы | Обслуживает Sentry | От ~16 ГБ RAM; Kafka, ClickHouse, Postgres, Redis обслуживает сама команда |
+| Масштаб | Автоматически | Рассчитан на небольшие и средние объёмы, HA — сам |
+| Фичи | Сразу | С задержкой, Seer недоступен |
+| Данные | В облаке Sentry, регионы US и EU | В собственном контуре — главный аргумент |
+| Лицензия | Подписка | Functional Source License: бесплатно для себя, нельзя перепродавать как конкурирующий сервис; через 2 года код становится Apache 2.0 |
+
+Есть лёгкие совместимые альтернативы, которые принимают Sentry SDK: GlitchTip, Bugsink. Их проще поднять, но функций меньше.
+
+## Альтернативы и OpenTelemetry
+
+| Инструмент | Сильная сторона | Отличие от Sentry | Когда выбирать |
+| --- | --- | --- | --- |
+| Sentry | Ошибки, связь с кодом и release’ами, фронт и мобилка | — | Фокус на коде приложения и опыте разработчика |
+| Datadog, New Relic, Dynatrace | Вся observability: инфраструктура, APM, logs, сеть, security | Шире и дороже, ориентир на SRE; разбор ошибок менее подробный | Нужен один вендор на всё |
+| Grafana-stack (Prometheus, Loki, Tempo) | Open source, metrics и инфраструктура, dashboards | Нет Issues, grouping, source maps | Обычно вместе с Sentry, а не вместо |
+| Bugsnag, Rollbar, Raygun | Error tracking | Меньше tracing’а, logs, replay’ев | Уже используются в компании |
+| LogRocket, FullStory | Replays и продуктовая аналитика | Фокус на UX, не на бэкенде | Нужна аналитика поведения |
+
+### OpenTelemetry
+
+OpenTelemetry (OTel) — вендор-нейтральный стандарт сбора telemetry, а Sentry — один из бэкендов, куда её можно слать. Они не конкурируют, а стыкуются:
+
+1. **SDK поверх OTel.** JS/Node SDK использует OTel-instrumentation внутри, spans стандартные.
+2. **Приём OTLP.** Sentry принимает traces и logs по OTLP напрямую или через OTel Collector — можно инструментировать сервис чистым OTel и слать сразу в несколько бэкендов.
+3. **Общая пропагация.** W3C `traceparent` поддерживается, trace не рвётся между сервисами с разными SDK.
+
+Чего в OTel нет: захвата необработанных ошибок с контекстом, grouping, source maps и replay’ев. Поэтому для фронтенда и мобилки родной Sentry SDK пока выигрывает.
+
+<Note kind="good" title="На собеседовании">
+
+«Metrics и SLO — Prometheus и Grafana, logs — Loki. Ошибки и traces приложения — Sentry: SDK в каждом сервисе и во фронте, общий `trace_id`. Source maps грузим в CI, release — git SHA. Новые Issues — в Slack команды, error rate и p95 критичных endpoint’ов — в PagerDuty. Traces сэмплируем на 5%, оплату на 100%. Отправка асинхронная: отказ Sentry не влияет на продукт.»
+
+</Note>
+
+## Весь путь по шагам
+
+<Flow
+  lanes={[
+    {
+      "id": "a",
+      "label": "Приложение",
+      "where": "В приложении",
+      "role": "d"
+    },
+    {
+      "id": "n",
+      "label": "Сеть",
+      "where": "По сети",
+      "role": "b"
+    },
+    {
+      "id": "s",
+      "label": "Sentry",
+      "where": "В Sentry",
+      "role": "c"
+    },
+    {
+      "id": "t",
+      "label": "Команда",
+      "where": "У команды",
+      "role": "a"
+    }
+  ]}
+  scenarios={[
+    {
+      "id": "err",
+      "label": "Ошибка в браузере",
+      "steps": [
+        {
+          "lane": "a",
+          "t": "throw",
+          "h": "В браузере падает exception",
+          "p": "Пользователь жмёт «Оплатить», и в CheckoutForm код читает <code>order.id</code> у undefined. Никакого try/catch вокруг нет."
+        },
+        {
+          "lane": "a",
+          "t": "Перехват",
+          "h": "SDK ловит ошибку через window.onerror",
+          "p": "Глобальный handler, поставленный <code>Sentry.init</code>, получает Error. SDK разбирает stack на frames и добавляет из scope breadcrumbs (клик, POST <code>/api/pay</code> 502), user, tags и release."
+        },
+        {
+          "lane": "a",
+          "t": "Фильтры",
+          "h": "beforeSend и sampling",
+          "p": "<code>ignoreErrors</code>, <code>sampleRate</code> и <code>beforeSend</code> решают, отправлять ли событие. Оно ложится в in-memory queue, а приложение продолжает работать."
+        },
+        {
+          "lane": "n",
+          "t": "Envelope",
+          "h": "HTTPS-запрос на хост из DSN",
+          "p": "Transport отправляет envelope фоном. Публичный ключ из DSN говорит, в какой проект писать."
+        },
+        {
+          "lane": "s",
+          "t": "Relay",
+          "h": "Приём, квоты, scrubbing",
+          "p": "Relay проверяет ключ и квоты, вычищает персональные данные, сразу отвечает 200 и кладёт событие в Kafka."
+        },
+        {
+          "lane": "s",
+          "t": "Stack",
+          "h": "Symbolication: stack становится читаемым",
+          "p": "Processing находит source map по debug ID и превращает index-3f9a.js:1:48213 в <code>CheckoutForm.tsx</code>:84 с соседними строками кода."
+        },
+        {
+          "lane": "s",
+          "t": "Issue",
+          "h": "Fingerprint не совпал — новая Issue",
+          "p": "Hash по in-app frame’ам не совпал ни с одной Issue, поэтому создаётся <code>CHECKOUT-WEB-4Q</code>. Событие пишется в ClickHouse и Nodestore, Issue — в Postgres."
+        },
+        {
+          "lane": "t",
+          "t": "Alert",
+          "h": "Сообщение в Slack команды",
+          "p": "Срабатывает правило «новая Issue в production». Ownership rules назначают Issue на team-checkout, suspect commit указывает автора."
+        },
+        {
+          "lane": "t",
+          "t": "Разбор",
+          "h": "Разработчик открывает Issue",
+          "p": "Читаемый stack, breadcrumbs, replay session’и, release 2.14.0, suspect commit и гипотеза Seer — на одном экране."
+        }
+      ]
+    },
+    {
+      "id": "trace",
+      "label": "Медленный запрос",
+      "steps": [
+        {
+          "lane": "a",
+          "t": "Клик",
+          "h": "Браузер начинает trace",
+          "p": "<code>browserTracingIntegration</code> создаёт span <code>ui.action.click</code> и новый <code>trace_id</code>. Здесь же принимается решение о sampling для всего trace’а."
+        },
+        {
+          "lane": "n",
+          "t": "Заголовки",
+          "h": "sentry-trace и baggage уходят с запросом",
+          "p": "fetch к <code>api.acme.com</code> получает заголовки с <code>trace_id</code> и решением о sampling, потому что этот домен есть в <code>tracePropagationTargets</code>."
+        },
+        {
+          "lane": "a",
+          "t": "Бэкенд",
+          "h": "Node-SDK продолжает тот же trace",
+          "p": "Сервер читает заголовки и создаёт span <code>http.server</code> с тем же <code>trace_id</code>. Spans <code>db.query</code> и <code>http.client</code> появляются автоматически."
+        },
+        {
+          "lane": "a",
+          "t": "Таймаут",
+          "h": "Платёжный шлюз отвечает 2,8 с",
+          "p": "Span <code>http.client</code> к <code>gateway.acme.com</code> заканчивается таймаутом, бросается PaymentGatewayError — это Issue в проекте checkout-api."
+        },
+        {
+          "lane": "n",
+          "t": "Отправка",
+          "h": "Оба SDK шлют свои части",
+          "p": "Браузер и сервер независимо отправляют spans и ошибку. Связывает их только общий <code>trace_id</code>."
+        },
+        {
+          "lane": "s",
+          "t": "Trace",
+          "h": "Sentry склеивает spans",
+          "p": "Spans из двух проектов собираются в один waterfall. Считаются p95 и failure rate для POST <code>/api/pay</code>."
+        },
+        {
+          "lane": "t",
+          "t": "Metric alert",
+          "h": "p95 /api/pay выше порога",
+          "p": "Alert уходит в PagerDuty. Из графика — в trace, из trace’а — в Issue, replay и logs этого запроса."
+        }
+      ]
+    },
+    {
+      "id": "fix",
+      "label": "Фикс и regression",
+      "steps": [
+        {
+          "lane": "t",
+          "t": "Фикс",
+          "h": "Commit с Fixes CHECKOUT-WEB-4Q",
+          "p": "Разработчик добавляет проверку на null и пушит. Интеграция с GitHub связывает commit с Issue."
+        },
+        {
+          "lane": "a",
+          "t": "CI",
+          "h": "Release 2.14.1 и source maps",
+          "p": "CI создаёт release, привязывает commits, загружает .map с debug ID и отмечает deploy в production."
+        },
+        {
+          "lane": "s",
+          "t": "Resolved",
+          "h": "Issue закрывается при deploy’е",
+          "p": "Sentry видит release с commit’ом-фиксом и переводит Issue в Resolved. Release health считает crash-free для 2.14.1."
+        },
+        {
+          "lane": "a",
+          "t": "Повтор",
+          "h": "Через неделю ошибка снова",
+          "p": "Другой путь в коде приводит к тому же месту. SDK отправляет событие с release 2.14.3."
+        },
+        {
+          "lane": "s",
+          "t": "Regressed",
+          "h": "Fingerprint совпал с закрытой Issue",
+          "p": "Событие пришло из release’а новее фикса, значит это regression, а не старая версия у пользователя."
+        },
+        {
+          "lane": "t",
+          "t": "Alert",
+          "h": "Regression в Slack",
+          "p": "Issue снова открыта, помечена Regressed и назначена той же команде. История прошлого фикса — на той же странице."
+        }
+      ]
+    }
+  ]}
+/>
+
+## Версии и источники
+
+Актуально на 10 ноября 2026.
+
+Источники: [документация Sentry](https://docs.sentry.io/), [цены](https://sentry.io/pricing/), [запуск Seer Agent (апрель 2026)](https://sentry.io/about/press-releases/sentry-launches-seer-agent/), GA Sentry Logs, пресс-релиз Business Wire (январь 2026), [Sentry MCP](https://docs.sentry.io/product/sentry-mcp/), [getsentry/sentry-mcp](https://github.com/getsentry/sentry-mcp).
+
+## Итог
+
+<Summary title="Главное">
+
+- **Что это.** Платформа application monitoring. Ловит ошибки и медленные операции **изнутри кода** и показывает строку, release, commit и затронутых пользователей.
+- **Как попадают данные.** SDK живёт в процессе приложения (браузер, Node, Python, мобилка). Он сам перехватывает необработанные exceptions и отправляет их фоном по адресу из `DSN`.
+- **Ключевая абстракция.** **Issue** — группа одинаковых событий. Миллион падений одной функции становится одной Issue со счётчиком, а не миллионом строк log’а.
+- **Что делает ошибку понятной.** Source maps (читаемый stack), breadcrumbs (что было до падения), release и commits (что изменилось), trace (что происходило в других сервисах).
+- **Место в системе.** Побочный канал telemetry. Приложение не ждёт Sentry: если он недоступен, теряется часть событий, а продукт работает дальше.
+
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Sentry — это система logs">
+
+Ядро — структурированные события, сгруппированные в Issues, со stack’ом, пользователем и release’ом. Logs в Sentry есть, но как контекст вокруг trace’а и ошибки, а не как замена Loki или ELK.
+
+</Toggle>
+<Toggle title="DSN надо прятать, как пароль">
+
+DSN позволяет только писать события в один проект и всё равно лежит в bundle’е браузера. Прятать надо auth token для API и CI.
+
+</Toggle>
+<Toggle title="Если Sentry упадёт, упадёт и приложение">
+
+SDK шлёт фоном с ограниченным buffer’ом и таймаутами. Пропадёт часть telemetry, продукт продолжит работать.
+
+</Toggle>
+<Toggle title="Чтобы Sentry поймал ошибку, нужно обернуть код в try/catch и вызвать captureException">
+
+Необработанные ошибки ловятся глобальными handlers сами. `captureException` нужен для ошибок, которые код поймал и обработал, но которые нужно видеть.
+
+</Toggle>
+<Toggle title="Одна Issue — одна строка кода">
+
+Fingerprint строится по функциям в stack’е без номеров строк. Одна Issue — одно место в логике, а одна причина может давать несколько Issue, если stacks разные.
+
+</Toggle>
+<Toggle title="Source maps надо выкладывать на CDN рядом с bundle’ом">
+
+Их загружают в Sentry из CI и удаляют из артефакта. Сопоставление идёт по debug ID на стороне Sentry, браузеру source maps не нужны.
+
+</Toggle>
+<Toggle title="Traces и ошибки сэмплируются одинаково">
+
+Ошибки обычно отправляют все (`sampleRate: 1.0`), а traces — малую долю. Это разные настройки и разные квоты.
+
+</Toggle>
+<Toggle title="С Sentry Prometheus не нужен">
+
+Sentry не видит диск, память, queue и базу как инфраструктуру. Grafana говорит «вырос 5xx на checkout», Sentry — «вот exception, commit и пользователи».
+
+</Toggle>
+<Toggle title="Sentry MCP и Seer — одно и то же">
+
+Seer — agent внутри Sentry. MCP — сервер, через который agent (Claude Code, Cursor) читает данные Sentry и может запускать Seer.
+
+</Toggle>
+<Toggle title="Observability — просто модное слово для monitoring’а">
+
+Monitoring следит за заранее выбранными показателями и отвечает «всё ли в порядке». Observability — способность разобраться в проблеме, которую никто не предвидел, по достаточно подробным данным. Monitoring — её часть.
+
+</Toggle>
+<Toggle title="Grafana хранит metrics">
+
+Grafana — интерфейс. Metrics хранит Prometheus или другая база, logs — Loki, traces — Tempo; Grafana к ним подключается и рисует графики.
+
+</Toggle>
+<Toggle title="В Sentry можно смотреть продуктовую аналитику: конверсии, воронки">
+
+Sentry — техническая аналитика над telemetry. Traces в нём сэмплируются, бизнес-событий он не видит. Воронки и retention — в PostHog, Amplitude или Mixpanel.
+
+</Toggle>
+<Toggle title="Session Replay записывает видео экрана">
+
+Записываются снимки и изменения DOM, а при просмотре страница собирается заново. Текст и поля ввода по умолчанию замаскированы.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Observability">An operational architecture characteristic: how well the data a system emits lets you understand what happens inside it.</Term>
+<Term name="MTTD, MTTR">Mean time to detect and mean time to recover: the average time from the start of a problem to its detection and to its resolution.</Term>
+<Term name="Monitoring">Watching predefined indicators against thresholds and alerts. A part of observability.</Term>
+<Term name="Signal">A kind of telemetry: metrics, logs, traces, errors, profiles, replays.</Term>
+<Term name="Instrumentation">Embedding libraries into code so that it produces telemetry.</Term>
+<Term name="OpenTelemetry, OTLP">An open standard for producing and transmitting telemetry, and its wire protocol.</Term>
+<Term name="On-call">The person who is woken up by alerts during a given period.</Term>
+<Term name="SRE">Site reliability engineer: an engineer responsible for the reliability of a system.</Term>
+<Term name="p50, p95, p99">Percentiles: p95 is the value that 95% of requests are faster than.</Term>
+<Term name="SLI, SLO">A measurable quality indicator and the target for it over a period.</Term>
+<Term name="Data retention">How long telemetry is stored before deletion. Not the same as user retention in product analytics.</Term>
+<Term name="Telemetry">Data that a system collects about its own work and sends away for observation: metrics, logs, traces, errors.</Term>
+<Term name="Technical analytics">Analysis of telemetry: is the application healthy, what broke, what is slow. Sentry, Datadog, Grafana.</Term>
+<Term name="Product analytics">Analysis of explicitly sent business events: what users do, funnels, retention. PostHog, Amplitude, Mixpanel.</Term>
+<Term name="DSN">Data Source Name: the ingest address and public key of a project that the SDK sends events to.</Term>
+<Term name="Event">A single event: an error, a message, a transaction, a replay.</Term>
+<Term name="Issue">A group of events with the same fingerprint. The unit of work, with a status.</Term>
+<Term name="Fingerprint">The grouping key that merges events into an issue.</Term>
+<Term name="Breadcrumbs">A chronology of actions before an error.</Term>
+<Term name="Scope">Context inside the SDK (global, isolation, current) that is attached to events.</Term>
+<Term name="Envelope">The format of an SDK request: several items in one HTTP request.</Term>
+<Term name="Release">A version of the code. Links to commits, source maps and release health.</Term>
+<Term name="Environment">The deployment environment: production, staging.</Term>
+<Term name="Span">A measurement of one operation: name, start, duration, status, parent.</Term>
+<Term name="Transaction">The root span of a service in the old Sentry terminology.</Term>
+<Term name="Trace">A chain of spans across several services that share one trace_id.</Term>
+<Term name="Source map, dSYM">Files that turn a minified or native stack trace back into the original source.</Term>
+<Term name="Debug ID">A marker that links a bundle with its source map.</Term>
+<Term name="Suspect commit">The commit most likely to have introduced the error.</Term>
+<Term name="Regressed">A resolved issue that came back in a newer release.</Term>
+<Term name="Crash-free sessions">The share of sessions without an unhandled error.</Term>
+<Term name="Relay">The ingest service: key check, quotas, filters, scrubbing.</Term>
+<Term name="Snuba">The query service on top of ClickHouse.</Term>
+<Term name="Symbolicator">The service that symbolicates native and JavaScript stack traces.</Term>
+<Term name="Tunnel">A proxy endpoint on your own domain used to get around ad blockers.</Term>
+<Term name="Seer">Sentry’s AI agent for finding root causes and fixes.</Term>
+</Glossary>
