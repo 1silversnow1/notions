@@ -1,0 +1,1193 @@
+---
+title: API
+icon: 🔌
+order: 60
+status: draft
+description: "Справочник по API Next.js 16 для App Router: экспорты сегмента, специальные файлы, Route Handlers и proxy, request-time функции, fetch и кеш, навигация, Link, Image, Font, Script. Каждый пример проверен на настоящем Next.js 16.5.1."
+legend:
+  - role: a
+    label: "Сервер: page, layout и серверный код"
+  - role: b
+    label: "Экспорты сегмента и конфиг"
+  - role: c
+    label: "Браузер: Client Components"
+  - role: d
+    label: "Сеть: Route Handlers, proxy, Server Actions"
+  - role: e
+    label: "Вывод настоящего запуска"
+---
+
+## Что откуда импортируется
+
+Каждая функция Next.js живёт в одном из нескольких модулей, и по модулю видно, где её можно вызывать. Колонка «Где» говорит, в каком коде импорт работает.
+
+| Модуль | Что в нём | Где |
+| --- | --- | --- |
+| `next/cache` | `revalidatePath`, `revalidateTag`, `updateTag`, `cacheTag`, `cacheLife` | Server Components, Server Actions, Route Handlers. `updateTag` только в Server Actions, `cacheTag` и `cacheLife` только внутри `'use cache'` |
+| `next/headers` | `cookies`, `headers`, `draftMode` | Server Components, Server Actions, Route Handlers. Запись cookies только в Server Actions и Route Handlers |
+| `next/navigation` (сервер) | `redirect`, `permanentRedirect`, `notFound` | Server Components, Server Actions, Route Handlers |
+| `next/navigation` (клиент) | `useRouter`, `usePathname`, `useSearchParams`, `useParams`, `useSelectedLayoutSegment`, `useSelectedLayoutSegments` | Только Client Components |
+| `next/server` | `NextRequest`, `NextResponse`, `connection`, `after`, `userAgent` | Route Handlers, proxy, Server Components (`connection`, `after`) |
+| `next/link` | `Link`, `useLinkStatus` | `Link` везде, `useLinkStatus` только в Client Component внутри `Link` |
+| `next/image` | `Image` | Везде |
+| `next/script` | `Script` | Везде |
+| `next/font/google`, `next/font/local` | Загрузчики шрифтов | Модуль layout или page, вызов на верхнем уровне файла |
+| `next/dynamic` | `dynamic` | Везде. Опция `ssr: false` только в Client Component |
+| `next/og` | `ImageResponse` | Route Handlers и файлы `opengraph-image` |
+| `next` | Типы `Metadata`, `Viewport`, `NextConfig` | Только типы |
+
+Режимы rendering, кеши и Server Components объяснены на других страницах раздела, здесь они не повторяются:
+
+- <PageLink to="fullstack/nextjs/rendering-basics" /> описывает режимы, кеши и PPR.
+- <PageLink to="fullstack/nextjs/rendering-strategies" /> собирает SSR, SSG и ISR вручную.
+- <PageLink to="fullstack/nextjs/rsc-payload" /> разбирает формат Flight.
+- <PageLink to="fullstack/nextjs/nesting" /> показывает, что бывает при вложении динамики и статики.
+- <PageLink to="fullstack/nextjs/app-end-to-end" /> проводит запрос через целое приложение.
+
+Все примеры собраны в одном приложении Next.js 16.5.1 (Turbopack, React 19) без `cacheComponents`. Раздел про `'use cache'` проверен во втором приложении с `cacheComponents: true`. Блоки с ролью «Вывод настоящего запуска» это ответы `curl` и содержимое `.next` после `next build` и `next start`.
+
+## Экспорты сегмента
+
+Файлы `page.tsx`, `layout.tsx` и `route.ts` могут экспортировать функции и константы с зарезервированными именами. Next.js читает их при сборке и при запросе и меняет поведение сегмента. Импортировать их никуда не надо.
+
+### generateStaticParams
+
+Функция говорит Next.js, какие значения dynamic segment (`[slug]`) существуют заранее. Для каждого значения страница рендерится на сборке и сохраняется как HTML. Остальные значения обрабатывает `dynamicParams`.
+
+```ts title="app/ref/products/[slug]/page.tsx" role="b"
+import type { Metadata, Viewport } from 'next'
+import { notFound } from 'next/navigation'
+import { allSlugs, getPostBySlug } from '@/lib/posts'
+
+// В Next.js 15 и 16 params и searchParams это Promise
+type Props = {
+  params: Promise<{ slug: string }>
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>
+}
+
+// false: slug, которого нет в generateStaticParams, отвечает 404
+export const dynamicParams = false
+
+// Вызывается на сборке. Каждый элемент это один набор params
+export function generateStaticParams() {
+  return [...allSlugs(), { slug: 'discontinued' }]
+}
+
+// Вызывается на сборке для каждого slug и на запрос для остальных
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { slug } = await params
+  const post = await getPostBySlug(slug)
+  return { title: post ? post.title : 'Not found', description: `Product ${slug}` }
+}
+
+export async function generateViewport({ params }: Pick<Props, 'params'>): Promise<Viewport> {
+  const { slug } = await params
+  return { themeColor: slug === 'keyboard' ? '#1d4ed8' : '#000000' }
+}
+
+export default async function ProductPage({ params }: Props) {
+  const { slug } = await params
+  const post = await getPostBySlug(slug)
+  if (!post) notFound()
+  return <h1>{post.title}</h1>
+}
+```
+
+После `next build` в таблице маршрутов у такой страницы появляется значок `●` и список готовых адресов. На диске лежат готовые файлы, а в `prerender-manifest.json` у маршрута стоит `fallback: false`.
+
+```text title="next build, фрагмент таблицы маршрутов" role="e"
+├   /ref/products/[slug]
+│ ├ ● /ref/products/keyboard
+│ ├ ● /ref/products/mouse
+│ └ ● /ref/products/discontinued
+...
+●  (SSG)      prerendered as static HTML (uses generateStaticParams)
+```
+
+```text title=".next/server/app/ref/products" role="e"
+discontinued.html   discontinued.meta   discontinued.rsc   discontinued.segments
+keyboard.html       keyboard.meta       keyboard.rsc       keyboard.segments
+mouse.html          mouse.meta          mouse.rsc          mouse.segments
+```
+
+Запросы показывают три разных исхода:
+
+```text title="curl и статус" role="e"
+GET /ref/products/keyboard      -> 200
+GET /ref/products/unknown       -> 404
+GET /ref/products/discontinued  -> 404
+```
+
+Адрес `unknown` не входит в `generateStaticParams`, а `dynamicParams = false`, поэтому Next.js отвечает 404 сам и страницу не рендерит. Адрес `discontinued` в списке есть, страница отрендерилась на сборке, и там сработал `notFound()`. Результат 404 тоже сохранён как готовый файл.
+
+<Note kind="warn" title="Осторожно">`generateViewport` и `generateMetadata` принимают и `searchParams`, но этот Promise зависит от запроса. Для страниц, которые должны остаться статическими, берут только `params`.</Note>
+
+### generateMetadata и generateViewport
+
+`generateMetadata` возвращает объект `Metadata`: `title`, `description`, Open Graph. `generateViewport` возвращает `Viewport`: `themeColor`, `initialScale`. `themeColor` и `viewport` вынесены из `Metadata` в отдельный экспорт. Теги `<head>` руками не пишут. Если данные нужны и странице, и `generateMetadata`, запрос в них делается через одну и ту же функцию: `fetch` с одинаковыми аргументами Next.js дедуплицирует, остальное оборачивается в `React.cache`.
+
+```text title="curl /ref/products/keyboard, теги head" role="e"
+<meta name="theme-color" content="#1d4ed8"/>
+<title>Mechanical keyboard</title>
+<meta name="description" content="Product keyboard"/>
+```
+
+Подробнее про три способа задать metadata, включая файлы `icon` и `opengraph-image`: <PageLink to="fullstack/nextjs" />.
+
+### dynamic, revalidate и fetchCache
+
+Эти три константы настраивают режим rendering и кеш сегмента в прежней модели, без Cache Components.
+
+```ts title="app/ref/cached/page.tsx, начало файла" role="b"
+// 'auto' | 'force-dynamic' | 'error' | 'force-static'
+export const dynamic = 'force-dynamic'
+
+// false | 0 | число секунд. Значение пишется числом, 60 * 10 не принимается
+// export const revalidate = 60
+
+// 'auto' | 'default-cache' | 'only-cache' | 'force-cache'
+// | 'default-no-store' | 'only-no-store' | 'force-no-store'
+// export const fetchCache = 'auto'
+```
+
+| Константа | Значение | Что делает |
+| --- | --- | --- |
+| `dynamic` | `'auto'` | Кешировать как можно больше, динамику не запрещать |
+| `dynamic` | `'force-dynamic'` | Рендерить на каждый запрос, как `cache: 'no-store'` у каждого `fetch` |
+| `dynamic` | `'error'` | Падать на сборке, если в сегменте появилась динамика |
+| `dynamic` | `'force-static'` | Рендерить статически, `cookies()` и `headers()` возвращают пустые значения |
+| `revalidate` | `false` | Кешировать бессрочно |
+| `revalidate` | `0` | Всегда рендерить на запрос |
+| `revalidate` | число | ISR: страница устаревает через столько секунд |
+| `fetchCache` | `'default-cache'` и другие | Переопределяет `cache` у `fetch`, у которых он не указан |
+
+Если в сегменте несколько значений `revalidate`, весь маршрут обновляется с самым маленьким из них.
+
+<Note kind="warn" title="Осторожно">
+
+С `cacheComponents: true` константы `dynamic`, `revalidate` и `fetchCache` недоступны. Сборка падает с ошибкой, проверено запуском:
+
+```text
+Error: Route segment config "dynamic" is not compatible with `nextConfig.cacheComponents`. Please remove it.
+Error: Route segment config "revalidate" is not compatible with `nextConfig.cacheComponents`. Please remove it.
+```
+
+Вместо них работает `'use cache'` с `cacheLife`, см. раздел про кеш ниже.
+
+</Note>
+
+### dynamicParams, runtime и maxDuration
+
+```ts title="Остальные экспорты сегмента" role="b"
+// true (по умолчанию): незнакомый slug рендерится на запрос
+// false: незнакомый slug отвечает 404. С cacheComponents константа недоступна
+export const dynamicParams = true
+
+// 'nodejs' по умолчанию. 'edge' устарел, с cacheComponents константу убирают
+export const runtime = 'nodejs'
+
+// Секунды. Лимит времени выполнения для платформы, где лежит приложение
+export const maxDuration = 10
+```
+
+`maxDuration` ничего не обрывает сам: значение попадает в результат сборки, и ограничение ставит платформа деплоя. Для Server Actions константу задают на уровне страницы.
+
+## Специальные файлы
+
+Файлы с зарезервированными именами лежат рядом с `page.tsx` и оборачивают его в готовые механизмы. Next.js находит их по имени и ничего подключать не надо. Порядок вложения: `layout`, `template`, `error`, `loading`, `not-found`, `page`.
+
+<Toggles>
+<Toggle title="error.tsx" sub="Error boundary для сегмента">
+
+`error.tsx` ловит исключения при рендере `page.tsx` и вложенных компонентов и показывает вместо них запасной интерфейс. Файл обязан быть Client Component. Он не ловит ошибки своего же `layout.tsx` и `template.tsx`: для корневого layout есть `global-error.tsx`.
+
+```tsx title="app/ref/boom/error.tsx" role="c"
+'use client'
+
+import { useEffect } from 'react'
+
+export default function BoomError({ error, retry }: { error: Error & { digest?: string }; retry: () => void }) {
+  useEffect(() => {
+    console.error(error)
+  }, [error])
+
+  return (
+    <div role="alert">
+      <h2>Something went wrong</h2>
+      <p>digest={error.digest}</p>
+      <button onClick={() => retry()}>Try again</button>
+    </div>
+  )
+}
+```
+
+`retry()` заново получает данные сегмента и рендерит его. Свойство стало стабильным в Next.js 16.3. Рядом остаётся `reset()`, который только сбрасывает состояние boundary и не запрашивает данные снова. Если ошибка пришла из запроса данных, `reset()` отрисует то же состояние заново, а `retry()` запросит данные снова.
+
+Ошибка Server Component приходит в браузер без текста: настоящее сообщение остаётся в логе сервера, а клиент получает `error.digest`, по которому их сопоставляют.
+
+```text title="curl /ref/boom, страница бросает Error('db is down')" role="e"
+HTTP/1.1 500 Internal Server Error
+<meta name="robots" content="noindex"/>
+```
+
+```text title="Лог next start" role="e"
+⨯ Error: db is down
+  digest: '3462131823'
+```
+
+</Toggle>
+<Toggle title="loading.tsx" sub="Fallback на время стриминга">
+
+`loading.tsx` оборачивает `page.tsx` в `<Suspense>`. Пока страница ждёт данные, пользователь сразу видит этот интерфейс, а настоящая страница приходит в тот же ответ потоком.
+
+```tsx title="app/ref/slow/[id]/loading.tsx" role="a"
+export default function Loading() {
+  return <p>Loading…</p>
+}
+```
+
+```tsx title="app/ref/slow/[id]/page.tsx" role="a"
+import { notFound, redirect } from 'next/navigation'
+
+export default async function SlowPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  await new Promise((r) => setTimeout(r, 100))
+  if (id === 'missing') notFound()
+  if (id === 'moved') redirect('/ref/users/1')
+  return <p>slow {id}</p>
+}
+```
+
+Из-за этого меняются статусы. Ответ стартует с 200 раньше, чем страница дойдёт до `notFound()` или `redirect()`, а статус и заголовки после старта уже не изменить. Вместо 404 и 307 клиент получает 200, и Next.js компенсирует это тегами в HTML.
+
+```text title="curl, страница внутри loading.tsx" role="e"
+GET /ref/slow/ok       -> 200
+GET /ref/slow/missing  -> 200   <meta name="robots" content="noindex"/>
+GET /ref/slow/moved    -> 200   <meta id="__next-page-redirect" http-equiv="refresh" content="1;url=/ref/users/1"/>
+```
+
+Для поисковых систем это «мягкий 404» под защитой `noindex`. Если нужен настоящий код 404, проверку делают до начала потока: в proxy или на странице, над которой нет `loading.tsx` и `<Suspense>`.
+
+</Toggle>
+<Toggle title="not-found.tsx" sub="Интерфейс для notFound()">
+
+`notFound()` останавливает рендер и показывает ближайший `not-found.tsx`. Файл в корне `app/` ловит и адреса, которых нет вообще. `global-not-found.tsx` рендерится вместо всего приложения, когда нет единого корневого layout.
+
+```tsx title="app/ref/not-found.tsx" role="a"
+export default function NotFound() {
+  return <p>ref: nothing here</p>
+}
+```
+
+```text title="curl, ближайший not-found.tsx" role="e"
+GET /ref/users/9  -> 404   <p>ref: nothing here</p>
+```
+
+Страница `/ref/users/9` лежит в `app/ref/`, поэтому ответил `app/ref/not-found.tsx`, а не корневой. Перед стримингом Next.js отвечает 404 настоящим статусом, после старта потока остаётся 200 с `noindex`.
+
+</Toggle>
+<Toggle title="template.tsx" sub="Layout, который пересоздаётся при каждом переходе">
+
+Layout живёт между переходами и сохраняет state. `template.tsx` получает новый `key` на каждый переход, поэтому его Client Components создаются заново. Нужен там, где состояние или эффект должны сбрасываться при смене страницы: поле ввода, счётчик, анимация входа.
+
+```tsx title="app/ref/tpl/template.tsx" role="c"
+'use client'
+
+import { useState } from 'react'
+
+export default function Template({ children }: { children: React.ReactNode }) {
+  const [clicks, setClicks] = useState(0)
+  return (
+    <div>
+      <button onClick={() => setClicks(clicks + 1)}>clicks {clicks}</button>
+      {children}
+    </div>
+  )
+}
+```
+
+В layout тот же код держал бы счётчик между страницами раздела, а в template он начинает с нуля при каждом входе на любую страницу внутри него.
+
+</Toggle>
+<Toggle title="default.tsx" sub="Запасной интерфейс для parallel routes">
+
+`default.tsx` нужен слоту (папке `@team`), для которого Next.js не может восстановить активную страницу после полной перезагрузки. Без него по документации запрос к именованному слоту отвечает ошибкой.
+
+```tsx title="app/@team/default.tsx" role="a"
+export default function Default() {
+  return null
+}
+```
+
+Возвращают `null` или вызывают `notFound()`, если слот без активной страницы должен давать 404. В примере слот лежит в корне `app/`, и сборка прошла без ошибок. Тип результата пишут `React.ReactNode`: глобального `JSX.Element` в типах React 19 нет, и `tsc` отвечает `Cannot find namespace 'JSX'`.
+
+</Toggle>
+</Toggles>
+
+## Route Handlers и proxy
+
+`route.ts` рядом с `page.tsx` нельзя: в одной папке лежит либо страница, либо обработчик. Файл экспортирует функции с именами HTTP-методов (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD`, `OPTIONS`), и каждая принимает запрос и возвращает `Response`. `NextRequest` и `NextResponse` расширяют стандартные `Request` и `Response`. В Server Components они не нужны.
+
+### NextRequest
+
+```ts title="app/api/posts/route.ts" role="d"
+import { NextRequest, NextResponse } from 'next/server'
+
+export async function GET(req: NextRequest) {
+  // req.nextUrl это разобранный URL: pathname, search, origin, host, searchParams, clone()
+  const page = req.nextUrl.searchParams.get('page') ?? '1'
+  // Cookies и заголовки читаются прямо с запроса
+  const token = req.cookies.get('token')?.value ?? null
+  const userAgent = req.headers.get('user-agent')
+
+  const response = NextResponse.json(
+    { ok: true, page, token, userAgent, pathname: req.nextUrl.pathname },
+    { status: 200 },
+  )
+  // Ответ можно дополнять: заголовки и cookies
+  response.headers.set('x-custom-header', 'value')
+  response.cookies.set('visited', 'true', { httpOnly: true, path: '/' })
+  return response
+}
+
+export async function POST(req: NextRequest) {
+  // Тело читается один раз: json(), text(), formData() и arrayBuffer() работают с одним потоком
+  const body = await req.json()
+  return NextResponse.json({ received: body }, { status: 201 })
+}
+
+export async function PUT(req: NextRequest) {
+  // 307 по умолчанию: метод и тело сохраняются
+  return NextResponse.redirect(new URL('/api/posts', req.url))
+}
+
+export async function DELETE() {
+  return new NextResponse(null, { status: 204 })
+}
+```
+
+```text title="curl -i, GET, PUT, DELETE и POST" role="e"
+$ curl -i "http://localhost:3457/api/posts?page=2" -H "Cookie: token=abc" -A curl-test
+200 OK
+set-cookie: visited=true; Path=/; HttpOnly
+x-custom-header: value
+{"ok":true,"page":"2","token":"abc","userAgent":"curl-test","pathname":"/api/posts"}
+
+$ curl -i -X PUT http://localhost:3457/api/posts
+307 Temporary Redirect
+location: http://localhost:3457/api/posts
+
+$ curl -i -X DELETE http://localhost:3457/api/posts
+204 No Content
+
+$ curl -i -X POST http://localhost:3457/api/posts -H "content-type: application/json" -d '{"title":"Hi"}'
+201 Created
+{"received":{"title":"Hi"}}
+```
+
+В Next.js 15 у `NextRequest` убраны `ip` и `geo`. TypeScript отвечает на обращение к ним ошибкой:
+
+```text title="tsc --noEmit" role="e"
+Property 'ip' does not exist on type 'NextRequest'.
+Property 'geo' does not exist on type 'NextRequest'.
+```
+
+IP клиента читают из заголовка, который выставляет платформа (чаще всего `x-forwarded-for`), а страну и регион дают сами платформы своими заголовками.
+
+<Note kind="warn" title="Осторожно">
+
+Тело запроса читается один раз. Если подряд вызвать `json()`, `text()`, `formData()` или `arrayBuffer()`, второй вызов упадёт. Если тело нужно прочитать дважды, перед чтением вызывают `req.clone()`.
+
+```ts title="app/api/body-twice/route.ts" role="d"
+export async function POST(req: NextRequest) {
+  const json = await req.json()
+  const text = await req.text() // тело уже прочитано
+  return NextResponse.json({ json, text })
+}
+```
+
+```text title="curl -X POST http://localhost:3457/api/body-twice" role="e"
+500 Internal Server Error
+TypeError: Body is unusable: Body has already been read
+```
+
+</Note>
+
+### NextResponse
+
+| Вызов | Что делает |
+| --- | --- |
+| `NextResponse.json(data, init)` | JSON-ответ со статусом и заголовками из `init` |
+| `NextResponse.redirect(url, status)` | Редирект. Статус по умолчанию 307, вторым аргументом задают 308 или 303. URL должен быть абсолютным |
+| `NextResponse.rewrite(url)` | Отвечает содержимым другого адреса, адрес в строке браузера не меняется. Нужен в proxy |
+| `NextResponse.next()` | Пропустить запрос дальше. Нужен в proxy |
+| `new NextResponse(body, init)` | Обычный ответ: текст, поток, `null` для 204 |
+| `response.cookies` | `set`, `get`, `getAll`, `delete` для cookies ответа |
+| `response.headers` | Стандартные `Headers` |
+
+Из Route Handler можно вызвать и `redirect()` из `next/navigation`: он бросает исключение, которое Next.js превращает в ответ, как на страницах.
+
+```ts title="app/api/go/route.ts" role="d"
+import { redirect } from 'next/navigation'
+
+export async function GET() {
+  redirect('/api/posts')
+}
+```
+
+```text title="curl -i http://localhost:3457/api/go" role="e"
+307 Temporary Redirect
+location: /api/posts
+```
+
+Разница видна в заголовке: `NextResponse.redirect` требует абсолютный адрес и пишет его в `location` целиком, `redirect()` оставляет путь.
+
+`GET` в Route Handler по умолчанию не кешируется. Страница рядом с ним остаётся статической, а динамическим становится сам обработчик (`ƒ` в таблице маршрутов). Картинку для Open Graph или превью отдаёт `ImageResponse` из `next/og`:
+
+```tsx title="app/api/og/route.tsx" role="d"
+import { ImageResponse } from 'next/og'
+
+export async function GET() {
+  return new ImageResponse(<div style={{ fontSize: 64 }}>Hello posts</div>, { width: 600, height: 300 })
+}
+```
+
+```text title="curl -i http://localhost:3457/api/og" role="e"
+200 OK
+content-type: image/png
+```
+
+### proxy
+
+`proxy.ts` в корне проекта выполняется перед routing и rendering для каждого запроса, который попал под `matcher`. В Next.js 16 он заменил `middleware.ts`: файл называется `proxy.ts`, функция `proxy`, а имя `middleware` объявлено устаревшим. Автоматически переименовывает `npx @next/codemod@canary middleware-to-proxy .`. Proxy работает на Node.js, константа `runtime` в нём недоступна.
+
+```ts title="proxy.ts" role="d"
+import { NextResponse } from 'next/server'
+import type { NextRequest } from 'next/server'
+
+export function proxy(request: NextRequest) {
+  if (request.nextUrl.pathname === '/about') {
+    return NextResponse.redirect(new URL('/about/team', request.url))
+  }
+  // Пропустить запрос дальше и добавить заголовок к ответу
+  const response = NextResponse.next()
+  response.headers.set('x-proxy', 'seen')
+  return response
+}
+
+// matcher ограничивает, на каких адресах proxy вообще запускается
+export const config = { matcher: ['/about/:path*', '/ref/signals'] }
+```
+
+```text title="curl -i" role="e"
+$ curl -i http://localhost:3457/about
+307 Temporary Redirect
+location: /about/team
+
+$ curl -i http://localhost:3457/ref/signals
+200 OK
+x-proxy: seen
+```
+
+В `next build` последней строкой таблицы появляется `ƒ Proxy (Middleware)`.
+
+<Note title="Важно">Из proxy нельзя вызвать `revalidateTag`, `revalidatePath` и записать в базу. Он нужен для решений до rendering: редирект, rewrite, заголовки. Проксирование запросов к бэкенду делает не он, а `rewrites` в `next.config`, см. <PageLink to="fullstack/nextjs" />.</Note>
+
+## Request-time функции
+
+Функции, которые читают входящий запрос, называются request-time. Если страница или компонент вызывает одну из них, этот кусок нельзя отрендерить на сборке, потому что на сборке запроса ещё нет. Как dynamic-часть вкладывается в static, показано на странице <PageLink to="fullstack/nextjs/nesting" />.
+
+### cookies и headers
+
+В Next.js 15 `cookies()` и `headers()` стали асинхронными: они возвращают `Promise`, и значение берётся через `await`. Синхронный доступ из версии 14 в 16 убран.
+
+```tsx title="app/ref/signals/page.tsx" role="a"
+import { cookies, headers } from 'next/headers'
+
+export default async function Page() {
+  const session = (await cookies()).get('session')?.value
+  const ua = (await headers()).get('user-agent')
+  return <div>session={session ?? 'none'} ua={ua}</div>
+}
+```
+
+```text title="curl http://localhost:3457/ref/signals -H 'Cookie: session=s1' -A curl-test" role="e"
+session=s1 ua=curl-test
+Cache-Control: private, no-cache, no-store, max-age=0, must-revalidate
+```
+
+Страница с `cookies()` или `headers()` стала `ƒ Dynamic`, и ответ получил `Cache-Control: no-store`. Запись выполняется только там, где ответ ещё можно изменить: `cookies().set(...)` и `.delete(...)` работают в Server Action и Route Handler, в Server Component они выбрасывают ошибку. `headers()` только читает. `draftMode()` из того же модуля включает и выключает Draft Mode, режим предпросмотра, который обходит кеш.
+
+### connection
+
+`connection()` ничего не читает. Он говорит Next.js «дальше нужен настоящий запрос» и этим заставляет рендерить компонент на каждый запрос. Нужен, когда результат зависит от времени или случайности, а cookies и headers нет.
+
+```tsx title="app/products/page.tsx, фрагмент" role="a"
+import { connection } from 'next/server'
+
+async function Now() {
+  await connection() // дальше prerender не идёт
+  return <p>now={Date.now()}</p>
+}
+```
+
+Без `connection()` Next.js выполнил бы `Date.now()` на сборке, и значение застыло бы. С включёнными Cache Components его вызов нужно обернуть в `<Suspense>`, иначе сборка сообщит о блокирующем запросе. Проверка запуском есть в разделе про `'use cache'` ниже.
+
+## fetch, кеш и ревалидация
+
+### fetch
+
+Next.js расширяет стандартный `fetch` двумя опциями: `cache` управляет серверным кешем (а не HTTP-кешем браузера), `next` принимает `revalidate` и `tags`.
+
+```ts title="app/ref/cached/page.tsx" role="a"
+export const dynamic = 'force-dynamic'
+
+async function getCounter() {
+  const res = await fetch('http://localhost:3457/api/counter', {
+    cache: 'force-cache',         // положить ответ в серверный кеш
+    next: { tags: ['counter'] },  // и пометить тегом
+  })
+  if (!res.ok) throw new Error('Failed')
+  return (await res.json()) as { n: number }
+}
+
+async function getUncached() {
+  // Без опций в Next.js 15 и 16 ответ не кешируется
+  const res = await fetch('http://localhost:3457/api/counter')
+  return (await res.json()) as { n: number }
+}
+
+export default async function Page() {
+  const [cached, fresh] = await Promise.all([getCounter(), getUncached()])
+  return <p>cached={cached.n} fresh={fresh.n}</p>
+}
+```
+
+| Опция | Что значит |
+| --- | --- |
+| `cache` не указан | Не кешировать. До первого request-time вызова запрос выполняется один раз на сборке, после него на каждый запрос |
+| `cache: 'no-store'` | Всегда ходить на сервер, даже если страница статическая |
+| `cache: 'force-cache'` | Искать ответ в серверном кеше по URL, методу, заголовкам и телу, сохранять ответ со статусом 200 |
+| `next.revalidate: n` | Ответ устаревает через `n` секунд, потом обновляется в фоне |
+| `next.tags: [...]` | Метки для `revalidateTag` |
+
+Опции `next.revalidate` и `cache: 'no-store'` вместе не пишут: `no-store` значит «не хранить», а `revalidate` описывает срок хранения. Выбирают одно из двух.
+
+Данные из `force-cache` лежат на диске в `.next/cache/fetch-cache` и переживают перезапуск сервера. Перед повторным запуском примеров эту папку удаляли, иначе счётчик показывал значение от прошлого запуска.
+
+Первые два запроса к странице показывают разницу между кешем и свежим:
+
+```text title="curl http://localhost:3457/ref/cached, дважды" role="e"
+cached=1 fresh=1
+cached=1 fresh=2
+```
+
+### revalidateTag и revalidatePath
+
+Обе функции говорят «эти данные устарели». Вызывают их в Server Action или в Route Handler. В Client Component и в proxy они недоступны.
+
+```ts title="app/ref/actions/actions.ts" role="d"
+'use server'
+
+import { revalidatePath, revalidateTag } from 'next/cache'
+
+export async function bumpByTag() {
+  // Второй аргумент обязателен с Next.js 16: профиль срока устаревания
+  revalidateTag('counter', 'max') // stale-while-revalidate: отдать старое, обновить в фоне
+}
+
+export async function bumpByPath() {
+  revalidatePath('/ref/cached') // сбросить кеш этого маршрута
+}
+
+export async function bumpNow() {
+  revalidateTag('counter', { expire: 0 }) // отдать свежее сразу, ждать выполнения запроса
+}
+```
+
+```tsx title="app/ref/actions/page.tsx" role="a"
+import { bumpByTag, bumpByPath, bumpNow } from './actions'
+
+export default function Page() {
+  return (
+    <>
+      <form action={bumpByTag}><button>tag</button></form>
+      <form action={bumpByPath}><button>path</button></form>
+      <form action={bumpNow}><button>now</button></form>
+    </>
+  )
+}
+```
+
+Однопараметровый `revalidateTag('counter')` в Next.js 16 объявлен устаревшим: TypeScript отвечает на него ошибкой `Expected 2 arguments, but got 1`, а в рантайме он действует как `{ expire: 0 }`.
+
+Вызов action в браузере это POST с заголовком `Next-Action`. Тот же запрос посылает `curl`, и после каждого вызова читается страница:
+
+```text title="Три действия по очереди, после каждого страница запрашивается" role="e"
+-- revalidateTag('counter', 'max')
+tag -> 200
+cached=1 fresh=3
+cached=3 fresh=4
+cached=3 fresh=5
+
+-- revalidatePath('/ref/cached')
+path -> 200
+cached=6 fresh=6
+cached=6 fresh=7
+
+-- revalidateTag('counter', { expire: 0 })
+now -> 200
+cached=8 fresh=8
+cached=8 fresh=9
+```
+
+Читается так:
+
+- После `revalidateTag(..., 'max')` первый запрос получил старое значение `cached=1` и запустил обновление в фоне. Значение `3` стало видно только на втором запросе. Это stale-while-revalidate.
+- После `revalidatePath` и после `{ expire: 0 }` первый же запрос получил свежее значение: кеш не отдаётся, запрос ждёт.
+- `fresh` растёт на каждом запросе. Это `fetch` без опций, он никогда не кешируется.
+
+Из Route Handler тот же вызов выглядит так. Ответ клиенту приходит сразу, кеш при этом только помечается устаревшим:
+
+```ts title="app/api/revalidate/route.ts" role="d"
+import { NextRequest, NextResponse } from 'next/server'
+import { revalidateTag } from 'next/cache'
+
+export async function POST(req: NextRequest) {
+  const tag = req.nextUrl.searchParams.get('tag')
+  if (!tag) return NextResponse.json({ error: 'tag is required' }, { status: 400 })
+  revalidateTag(tag, 'max')
+  return NextResponse.json({ revalidated: tag })
+}
+```
+
+```text title="curl -X POST" role="e"
+$ curl -s -X POST "http://localhost:3457/api/revalidate?tag=counter"
+{"revalidated":"counter"}
+cached=8 fresh=10
+cached=10 fresh=11
+
+$ curl -s -o /dev/null -w "%{http_code}" -X POST "http://localhost:3457/api/revalidate"
+400
+```
+
+### 'use cache', cacheTag, cacheLife и updateTag
+
+С `cacheComponents: true` кешируется не `fetch`, а любая async-функция или компонент, помеченные директивой `'use cache'`. Ключом кеша становятся аргументы функции и захваченные переменные. `cacheTag` вешает на результат метку для инвалидации, `cacheLife` задаёт срок жизни профилем: `seconds`, `minutes`, `hours`, `days`, `weeks`, `max`. Обе функции работают только внутри области `'use cache'`. Второе приложение собрано с такой конфигурацией:
+
+```ts title="next.config.ts" role="b"
+import type { NextConfig } from 'next'
+
+const config: NextConfig = { cacheComponents: true, partialPrefetching: true }
+export default config
+```
+
+```ts title="app/products/data.ts" role="a"
+import { cacheLife, cacheTag } from 'next/cache'
+import { getProducts } from '@/lib/store'
+
+export async function getCachedProducts() {
+  'use cache'
+  cacheTag('products')
+  cacheLife('minutes')
+  return getProducts()
+}
+```
+
+```ts title="app/products/actions.ts" role="d"
+'use server'
+
+import { revalidateTag, updateTag } from 'next/cache'
+import { bump } from '@/lib/store'
+
+export async function addProduct() {
+  bump()
+  updateTag('products') // read-your-own-writes: следующий рендер ждёт свежие данные
+}
+
+export async function bumpFromWebhook() {
+  bump()
+  revalidateTag('products', 'max') // stale-while-revalidate
+}
+```
+
+```tsx title="app/products/page.tsx" role="a"
+import { Suspense } from 'react'
+import { connection } from 'next/server'
+import { cookies } from 'next/headers'
+import { getCachedProducts } from './data'
+import { addProduct, bumpFromWebhook } from './actions'
+
+async function List() {
+  const data = await getCachedProducts()
+  return <p>version={data.version} loadedAt={data.loadedAt}</p>
+}
+
+async function Now() {
+  await connection()
+  return <p>now={Date.now()}</p>
+}
+
+async function Who() {
+  const theme = (await cookies()).get('theme')?.value ?? 'light'
+  return <p>theme={theme}</p>
+}
+
+export default function Page() {
+  return (
+    <>
+      <h1>Products</h1>
+      <Suspense fallback={<p>loading list</p>}><List /></Suspense>
+      <Suspense fallback={<p>loading now</p>}><Now /></Suspense>
+      <Suspense fallback={<p>loading theme</p>}><Who /></Suspense>
+      <form action={addProduct}><button>add</button></form>
+      <form action={bumpFromWebhook}><button>hook</button></form>
+    </>
+  )
+}
+```
+
+Сборка показывает, что страница стала частично статической, а срок кеша взят из профиля `minutes`:
+
+```text title="next build" role="e"
+Route (app)      Revalidate  Expire
+┌ ○ /_not-found
+└ ◐ /products            1m      1h
+
+○  (Static)             prerendered as static content
+◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+```
+
+В статическом HTML лежит готовый список, а на месте `Now` и `Who` стоят fallback `loading now` и `loading theme`. Компонент `List` вошёл в static shell целиком вместе с результатом `'use cache'`. Запросы показывают, как разные способы инвалидации ведут себя на глаз:
+
+```text title="Страница /products, значения version и now" role="e"
+version=0 loadedAt=1797005664137  now=1797005686200  theme=light     (без cookie)
+version=0 loadedAt=1797005664137  now=1797005686239  theme=dark      (Cookie: theme=dark)
+version=0 loadedAt=1797005664137  now=1797005687275  theme=dark      (повтор: now другой, version тот же)
+
+-- bumpFromWebhook: revalidateTag('products', 'max')
+version=0 loadedAt=1797005664137  now=1797005687308
+version=0 loadedAt=1797005664137  now=1797005687330
+version=1 loadedAt=1797005687310  now=1797005688362
+
+-- addProduct: updateTag('products')
+version=2 loadedAt=1797005688379  now=1797005688408
+```
+
+Читается так:
+
+- Значение `loadedAt` стоит на месте, потому что список взят из кеша. Оно равно времени сборки, ведь список попал в static shell.
+- `now` меняется на каждом запросе: `connection()` вынес компонент из prerender.
+- `theme` берётся из cookie запроса и не мешает остальным кускам оставаться статическими: чтение спрятано в свой `<Suspense>`.
+- После `revalidateTag(..., 'max')` два запроса подряд отдали старую версию, а новая появилась на третьем: stale-while-revalidate.
+- После `updateTag` первый же запрос получил `version=2`. Функция работает только в Server Actions и для сценария «пользователь изменил данные и сразу видит результат».
+
+<Note kind="warn" title="Осторожно">Внутри `'use cache'` нельзя читать `cookies()` и `headers()`: сначала их читают снаружи и передают значение аргументом. Аргументы и возвращаемое значение должны сериализоваться, а `cacheTag` принимает до 128 тегов длиной до 256 символов, лишние отбрасываются с предупреждением.</Note>
+
+## Навигация
+
+### redirect, permanentRedirect и notFound
+
+Три функции останавливают рендер, бросая исключение, которое Next.js превращает в ответ. После вызова строки кода уже не выполняются, поэтому `return` не нужен. Нельзя оборачивать вызов в `try/catch`: исключение будет перехвачено, и редирект не случится. Вызывают их в Server Components, Server Actions и Route Handlers.
+
+```tsx title="app/ref/redirect-me/page.tsx" role="a"
+import { redirect } from 'next/navigation'
+import { cookies } from 'next/headers'
+
+export default async function ProtectedPage() {
+  const session = (await cookies()).get('session')?.value
+  if (!session) redirect('/ref/products/keyboard') // 307
+  return <div>secret</div>
+}
+```
+
+```tsx title="app/ref/moved/page.tsx" role="a"
+import { permanentRedirect } from 'next/navigation'
+
+export default function OldPage() {
+  permanentRedirect('/ref/products/keyboard') // 308
+}
+```
+
+```tsx title="app/ref/users/[id]/page.tsx" role="a"
+import { notFound } from 'next/navigation'
+
+const users: Record<string, string> = { '1': 'Ada', '2': 'Linus' }
+
+export default async function UserPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params
+  const name = users[id]
+  if (!name) notFound() // 404
+  return <p>user {name}</p>
+}
+```
+
+| Функция | Статус | Когда нужна |
+| --- | --- | --- |
+| `redirect(url)` | 307 | Проверка доступа, переход после действия |
+| `permanentRedirect(url)` | 308 | Смена канонического адреса, поисковые системы переносят ссылку |
+| `notFound()` | 404 | Запись не найдена, ближайший `not-found.tsx` |
+
+```text title="curl, статусы и заголовок location" role="e"
+GET /ref/redirect-me  -> 307  location: /ref/products/keyboard
+GET /ref/moved        -> 308  location: /ref/products/keyboard
+GET /ref/users/1      -> 200
+GET /ref/users/9      -> 404
+```
+
+Статический `permanentRedirect` оказался ещё и готовым файлом на сборке: в таблице маршрутов `/ref/moved` помечен `○`, а ответ пришёл с `x-nextjs-cache: HIT` и `Cache-Control: s-maxage=31536000`. Это значит, что страница не выполняется на каждый запрос, а редирект отдаётся из кеша. Для страницы, где решение зависит от запроса (`/ref/redirect-me` читает cookie), всё наоборот: `ƒ Dynamic` и `no-store`.
+
+Ответ `curl` на редирект страницы содержит и HTML: `digest` вида `NEXT_REDIRECT;replace;/ref/products/keyboard;307;` нужен клиентскому роутеру. Если редирект вызывается из страницы под `loading.tsx`, статус будет 200, см. раздел про `loading.tsx` выше.
+
+### Клиентские хуки
+
+Хуки работают только в Client Components. Все пять импортируются из `next/navigation`, а `useLinkStatus` из `next/link`: из `next/navigation` его нет, и импорт не проходит TypeScript.
+
+```tsx title="app/ref/lab/RouterDemo.tsx" role="c"
+'use client'
+
+import { useRouter, useParams, usePathname, useSearchParams } from 'next/navigation'
+import Link, { useLinkStatus } from 'next/link'
+
+export function RouterDemo() {
+  const router = useRouter()
+  const params = useParams<{ slug?: string }>()
+  const pathname = usePathname()
+  const searchParams = useSearchParams()
+  const q = searchParams.get('q')
+
+  return (
+    <div>
+      <p>slug={params.slug ?? 'none'} pathname={pathname} q={q ?? 'none'}</p>
+      <button onClick={() => router.push('/ref/users/1', { scroll: false })}>Open user</button>
+      <button onClick={() => router.replace('/ref/lab?q=next')}>Search</button>
+      <button onClick={() => router.back()}>Back</button>
+      <button onClick={() => router.refresh()}>Refresh server data</button>
+    </div>
+  )
+}
+
+function Spinner() {
+  // Хук читает состояние ближайшего родительского Link, поэтому аргументов у него нет
+  const { pending } = useLinkStatus()
+  return <span aria-hidden>{pending ? '…' : ''}</span>
+}
+
+export function NavLink({ href, children }: { href: string; children: React.ReactNode }) {
+  return (
+    <Link href={href} prefetch={false}>
+      {children}
+      <Spinner />
+    </Link>
+  )
+}
+```
+
+| Хук | Что возвращает |
+| --- | --- |
+| `useRouter()` | Объект с `push`, `replace`, `back`, `forward`, `refresh`, `prefetch`. `refresh()` заново запрашивает RSC payload текущего маршрута, страница не перезагружается. Если `fetch` закеширован, результат может не измениться |
+| `usePathname()` | Путь текущего адреса без query |
+| `useSearchParams()` | Только для чтения `URLSearchParams`. На статической странице заставляет рендерить компонент в браузере до ближайшего `<Suspense>` |
+| `useParams()` | Значения dynamic segments текущего адреса |
+| `useSelectedLayoutSegment()` | Активный сегмент на один уровень ниже layout, `string` или `null` |
+| `useSelectedLayoutSegments()` | Все активные сегменты ниже layout, `string[]` |
+| `useLinkStatus()` | `{ pending }` для ближайшего родительского `Link`. Работает только в потомке `Link` |
+
+`useSearchParams` на статической странице показывает свою цену: в HTML вместо компонента остался fallback из `<Suspense>`, а сам он отрисуется в браузере.
+
+```text title="curl /ref/lab?q=next, страница с useSearchParams" role="e"
+<p>loading</p>
+```
+
+`useSelectedLayoutSegment` нужен, чтобы подсветить вкладку в layout. Layout сегмента `settings` видит, какая вложенная страница активна:
+
+```tsx title="app/ref/settings/layout.tsx" role="c"
+'use client'
+
+import Link from 'next/link'
+import { useSelectedLayoutSegment, useSelectedLayoutSegments, usePathname } from 'next/navigation'
+
+export default function SettingsLayout({ children }: { children: React.ReactNode }) {
+  const segment = useSelectedLayoutSegment()
+  const segments = useSelectedLayoutSegments()
+  const pathname = usePathname()
+  return (
+    <div>
+      <nav>
+        <Link href="/ref/settings/profile" data-active={segment === 'profile'}>Profile</Link>
+        <Link href="/ref/settings/billing" data-active={segment === 'billing'}>Billing</Link>
+      </nav>
+      <p>segment={String(segment)} segments={JSON.stringify(segments)} pathname={pathname}</p>
+      {children}
+    </div>
+  )
+}
+```
+
+```text title="curl http://localhost:3457/ref/settings/profile" role="e"
+segment=profile segments=["profile"] pathname=/ref/settings/profile
+data-active="true"    (ссылка Profile)
+data-active="false"   (ссылка Billing)
+```
+
+## Link
+
+`Link` расширяет тег `<a>`: перехватывает клик, выполняет клиентскую навигацию и заранее загружает следующую страницу.
+
+```tsx title="app/ref/lab/page.tsx" role="a"
+import Link from 'next/link'
+import { Suspense } from 'react'
+import { RouterDemo, NavLink, GuardedLink } from './RouterDemo'
+
+export default function Page() {
+  return (
+    <>
+      <Suspense fallback={<p>loading</p>}>
+        <RouterDemo />
+      </Suspense>
+      <NavLink href="/ref/users/1">User 1</NavLink>
+      <Link href="/ref/lab?tab=analytics" replace scroll={false} prefetch={false}>Tab</Link>
+      <Link href={{ pathname: '/ref/lab', query: { tab: 'billing' } }}>Object href</Link>
+      <GuardedLink />
+    </>
+  )
+}
+```
+
+```tsx title="app/ref/lab/RouterDemo.tsx, GuardedLink" role="c"
+export function GuardedLink() {
+  return (
+    <Link
+      href="/ref/users/1"
+      onNavigate={(e) => {
+        if (!confirm('Leave this page?')) e.preventDefault()
+      }}
+    >
+      Guarded
+    </Link>
+  )
+}
+```
+
+| Свойство | Что делает |
+| --- | --- |
+| `href` | Строка или объект `{ pathname, query }`. Поля `params` у объекта нет, динамические значения подставляются в строку: `` `/blog/${slug}` `` |
+| `replace` | Заменить запись в истории вместо добавления |
+| `scroll` | `false` отключает прокрутку к началу после перехода |
+| `prefetch` | `null` (по умолчанию), `true`, `false`. Подробнее ниже |
+| `onNavigate` | Вызывается при клиентской навигации, `e.preventDefault()` отменяет её. Функцию нельзя передать из Server Component |
+
+Свойства `shallow` и `locale` относятся к Pages Router. TypeScript их принимает, но в App Router они ничего не делают, и смена query запрашивает RSC payload заново. Если нужно изменить query без обращения к серверу, используют `window.history.pushState`: Next.js синхронизирует его с `usePathname` и `useSearchParams`.
+
+<Note kind="warn" title="Осторожно">
+
+Функцию нельзя передать в `Link` со страницы-Server Component. Сборка падает на prerender:
+
+```text
+Error occurred prerendering page "/ref/lab".
+Error: Event handlers cannot be passed to Client Component props.
+```
+
+Ссылку с `onNavigate` выносят в отдельный Client Component, как `GuardedLink` выше.
+
+</Note>
+
+`prefetch` управляет загрузкой страницы до клика. Когда `Link` попадает в viewport, Next.js скачивает JS-чанки и RSC payload и кладёт их в client cache роутера. В момент клика переход уже собран. Prefetch работает только в production: в `next dev` ничего заранее не грузится.
+
+| Значение | Что загружается |
+| --- | --- |
+| `null` или не указано | Статическая страница целиком. Динамическая до ближайшего `loading.tsx` |
+| `true` | Страница целиком, и статическая, и динамическая |
+| `false` | Ничего при появлении в viewport. Загрузка начнётся при hover и клике |
+
+`useLinkStatus` нужен в таком случае: если страница динамическая и `loading.tsx` для неё нет, переход ждёт ответа сервера, и `pending` показывает «ссылка нажата, ответа ещё нет». Устройство client cache и prefetch подробнее описаны на странице <PageLink to="fullstack/nextjs/rendering-basics" />.
+
+## Image, Font, Script и dynamic
+
+### Image
+
+`Image` отдаёт картинку нужного размера и формата и резервирует под неё место, чтобы страница не прыгала. Для файла из проекта размеры известны сами. Для адреса указывают `width` и `height` или `fill`, а внешний хост разрешают в `images.remotePatterns` в `next.config`.
+
+```tsx title="app/ref/media/page.tsx" role="a"
+import Image from 'next/image'
+import Script from 'next/script'
+import { Inter } from 'next/font/google'
+import hero from '@/public/hero.png'
+
+const inter = Inter({ subsets: ['latin'], weight: ['400', '600'] })
+
+export default function Page() {
+  return (
+    <main className={inter.className}>
+      {/* Импорт файла: ширина и высота берутся сами. priority: картинка выше сгиба, грузится сразу */}
+      <Image src={hero} alt="Hero" priority />
+      {/* Адрес из public/: размеры обязательны */}
+      <Image src="/hero.png" alt="Fixed size" width={80} height={80} />
+      <Script src="/analytics.js" strategy="lazyOnload" />
+    </main>
+  )
+}
+```
+
+```text title="curl http://localhost:3457/ref/media, теги img и шрифт" role="e"
+<link rel="preload" href="/_next/static/media/5f7025a340c0f0da-s.p.27fa3ydrbgk29.woff2" as="font" crossorigin="" type="font/woff2"/>
+<link rel="preload" as="image" imageSrcSet="/_next/image?url=%2F_next%2Fstatic%2Fmedia%2Fhero.2hgf_23364a9q.png&amp;w=32&amp;q=75 1x"/>
+<main class="g0DiUW_className"
+<img alt="Hero" width="8" height="8" decoding="async" data-nimg="1" ... src="/_next/image?url=...hero....png&amp;w=32&amp;q=75"/>
+<img alt="Fixed size" loading="lazy" width="80" height="80" decoding="async" data-nimg="1" ... srcSet="/_next/image?url=%2Fhero.png&amp;w=96&amp;q=75 1x, /_next/image?url=%2Fhero.png&amp;w=256&amp;q=75 2x" .../>
+```
+
+Что видно в ответе:
+
+- Картинка из импорта получила `width="8" height="8"` из самого файла, без указания в коде. Так резервируется место и нет сдвига вёрстки.
+- `priority` убрал `loading="lazy"` и добавил `preload` в `<head>`. У второй картинки без `priority` стоит `loading="lazy"`.
+- Адрес вида `/_next/image?url=...&w=96` это встроенный оптимизатор. `srcSet` даёт два размера под плотность экрана.
+
+### Font
+
+`next/font` скачивает шрифт на сборке и отдаёт его с домена самого сайта, браузер к Google не обращается. Вызов загрузчика стоит на верхнем уровне файла, а результат даёт `className` (или `variable` для CSS-переменной).
+
+Результат сборки: в `.next/static/media` лежат файлы `.woff2` с хешами в именах, а в HTML есть `preload` для основного. Это видно в ответе выше. Для шрифта из своего файла используют `next/font/local` с путём в `src`.
+
+### Script
+
+`Script` подключает внешний или встроенный скрипт и управляет моментом загрузки через `strategy`:
+
+| Значение | Когда грузится |
+| --- | --- |
+| `afterInteractive` (по умолчанию) | Сразу после начала гидратации |
+| `lazyOnload` | В простое браузера |
+| `beforeInteractive` | До кода Next.js. Допустим только в корневом layout |
+| `worker` | В web worker, экспериментально |
+
+### dynamic
+
+`dynamic` из `next/dynamic` откладывает загрузку кода компонента, пока он не понадобится. Опция `ssr: false` отключает серверный рендер этого компонента и годится для кода, которому нужен `window`. В App Router она допустима только в Client Component. Прямой вызов из Server Component падает на сборке:
+
+```tsx title="Server Component: так нельзя" role="a"
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('@/components/Chart'), { ssr: false })
+
+export default function Page() {
+  return <Chart />
+}
+```
+
+```text title="next build" role="e"
+Error: `ssr: false` is not allowed with `next/dynamic` in Server Components. Please move it into a Client Component.
+```
+
+Рабочий вариант: обёртка с `'use client'`, а страница подключает обёртку.
+
+```tsx title="components/ChartLoader.tsx" role="c"
+'use client'
+
+import dynamic from 'next/dynamic'
+
+const Chart = dynamic(() => import('./Chart'), {
+  ssr: false,
+  loading: () => <p>Loading chart…</p>,
+})
+
+export default function ChartLoader() {
+  return <Chart />
+}
+```
+
+```text title="curl http://localhost:3457/ref/dyn-ok" role="e"
+Loading chart…
+```
+
+В серверном HTML стоит только `loading`, а сам `Chart` придёт в браузер отдельным чанком.
+
+## Что изменилось в Next.js 15 и 16
+
+Таблица собирает всё, что отличается от кода, который ещё встречается в статьях и в старых конспектах.
+
+| Было | Стало | Проверка |
+| --- | --- | --- |
+| `params` и `searchParams` объекты | `Promise`, значение берётся через `await` | TypeScript, примеры выше |
+| `cookies()` и `headers()` синхронные | Асинхронные | Документация и примеры выше |
+| `req.ip` и `req.geo` у `NextRequest` | Убраны | `tsc`: `Property 'ip' does not exist on type 'NextRequest'` |
+| `middleware.ts` и функция `middleware` | `proxy.ts` и функция `proxy`, Node.js | Запуск: редирект и заголовок |
+| `revalidateTag('tag')` | `revalidateTag('tag', 'max')`, второй аргумент обязателен | `tsc`: `Expected 2 arguments, but got 1` |
+| `fetch` по умолчанию кешируется | Не кешируется, `force-cache` включают явно | Запуск: `fresh` растёт на каждый запрос |
+| `useLinkStatus` из `next/navigation` | Из `next/link`, без аргументов | `tsc`: `no exported member 'useLinkStatus'` |
+| `error.tsx` с `reset` | `retry`, а `reset` остался для сброса без запроса | Документация |
+| `JSX.Element` как тип компонента | `React.ReactNode` | `tsc`: `Cannot find namespace 'JSX'` |
+| `dynamic`, `revalidate`, `fetchCache` с Cache Components | Недоступны | Запуск: ошибка сборки |
+| `next/dynamic` с `ssr: false` в Server Component | Только в Client Component | Запуск: ошибка сборки |
+
+## Итог
+
+<Summary title="Где что вызывается">
+<span data-role="b">Экспорты сегмента настраивают страницу, не импортируются и читаются на сборке.</span> <span data-role="a">`cookies`, `headers`, `connection`, `redirect`, `notFound` вызываются в Server Components и делают маршрут динамическим или завершают рендер.</span> <span data-role="d">`NextRequest` и `NextResponse` живут в Route Handlers и proxy, а `revalidateTag`, `revalidatePath` и `updateTag` вызывают из Server Actions и Route Handlers.</span> <span data-role="c">`useRouter`, `usePathname`, `useSearchParams`, `useParams` и `useLinkStatus` работают только в Client Components.</span>
+</Summary>
+
+Версии: Next.js 16.5.1 (Turbopack), React 19. Все результаты в блоках «Вывод» получены `next build`, `next start`, `curl` и `tsc`. Устройство `cacheComponents`, `'use cache'` и `updateTag` проверено во втором приложении с `cacheComponents: true`. Справочник версии лежит в самом пакете: `node_modules/next/dist/docs`.
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="redirect() и notFound() всегда возвращают 307 и 404.">
+
+Только пока ответ не начал стримиться. Страница под `loading.tsx` или `<Suspense>` стартует со статусом 200, и тогда `notFound()` даёт 200 с `<meta name="robots" content="noindex">`, а `redirect()` даёт 200 с `<meta http-equiv="refresh">`. Проверено запросами выше.
+
+</Toggle>
+<Toggle title="Вызов redirect() нужно обернуть в try/catch, чтобы поймать ошибку.">
+
+`redirect()` бросает специальное исключение, и перехват в `try/catch` отменяет редирект. Вызывать его нужно за пределами `try` или пробрасывать исключение дальше.
+
+</Toggle>
+<Toggle title="revalidateTag сразу показывает свежие данные.">
+
+С профилем `'max'` первый запрос после вызова получает старые данные, а новые появляются на следующем. Это stale-while-revalidate. Сразу свежие данные дают `updateTag` в Server Action или `{ expire: 0 }` вторым аргументом.
+
+</Toggle>
+<Toggle title="fetch в Next.js по умолчанию кешируется.">
+
+В версиях 15 и 16 кеширование включается явно: `cache: 'force-cache'` или `next.revalidate`. `fetch` без опций выполняется на каждый запрос. Проверено счётчиком `fresh`.
+
+</Toggle>
+<Toggle title="Link со свойством shallow не запрашивает данные у сервера в App Router.">
+
+`shallow` относится к Pages Router. В App Router смена query запрашивает RSC payload.
+
+</Toggle>
+<Toggle title="NextRequest можно использовать в Server Components.">
+
+Нет. `NextRequest` и `NextResponse` нужны Route Handlers и proxy. В Server Component входящий запрос читают через `cookies()` и `headers()`.
+
+</Toggle>
+<Toggle title="Тело NextRequest можно читать несколько раз, сначала json(), потом text().">
+
+Тело читается один раз, второй вызов падает с `Body is unusable: Body has already been read`. Если нужно два раза, вызывают `req.clone()` до чтения.
+
+</Toggle>
+<Toggle title="maxDuration останавливает долгий запрос.">
+
+Константа попадает в результат сборки, а ограничение выполняет платформа, на которой лежит приложение.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Route Handler">A <code>route.ts</code> file that exports functions named after HTTP methods and returns a <code>Response</code> without rendering a page.</Term>
+<Term name="proxy">A <code>proxy.ts</code> file (named <code>middleware.ts</code> before Next.js 16) that runs before routing for every matched request and can redirect, rewrite or change headers.</Term>
+<Term name="NextRequest">An extension of the Web <code>Request</code> with <code>nextUrl</code> (a parsed URL) and <code>cookies</code>. It exists only in Route Handlers and proxy.</Term>
+<Term name="NextResponse">An extension of the Web <code>Response</code> with <code>json</code>, <code>redirect</code>, <code>rewrite</code>, <code>next</code> and a <code>cookies</code> helper.</Term>
+<Term name="request-time API">A function such as <code>cookies</code>, <code>headers</code> or <code>connection</code> that needs an incoming request. A component that calls it cannot be prerendered at build time.</Term>
+<Term name="segment config">Reserved exports of a page, layout or route file (<code>dynamicParams</code>, <code>runtime</code>, <code>maxDuration</code> and, without Cache Components, <code>dynamic</code>, <code>revalidate</code>, <code>fetchCache</code>) that change how the segment is rendered and cached.</Term>
+<Term name="stale-while-revalidate">A cache policy that returns the old value to the first request after invalidation and refreshes it in the background for the next one.</Term>
+<Term name="cache tag">A string attached to cached data with <code>fetch</code> option <code>next.tags</code> or <code>cacheTag</code>. <code>revalidateTag</code> and <code>updateTag</code> invalidate every entry that has it.</Term>
+<Term name="cache profile">A named lifetime for cached data (<code>seconds</code>, <code>minutes</code>, <code>hours</code>, <code>days</code>, <code>weeks</code>, <code>max</code>) passed to <code>cacheLife</code> or as the second argument of <code>revalidateTag</code>.</Term>
+<Term name="'use cache'">A directive that makes an async function or component cacheable. Its arguments and captured variables form the cache key. It requires <code>cacheComponents: true</code>.</Term>
+<Term name="updateTag">A function for Server Actions that expires a cache tag at once so the next render waits for fresh data (read-your-own-writes).</Term>
+<Term name="streaming status">The HTTP status of a streamed response is fixed when the first part is sent, so a later <code>notFound()</code> or <code>redirect()</code> cannot change it.</Term>
+<Term name="error boundary">A React component that catches errors from its children. In Next.js the <code>error.tsx</code> file creates one for a route segment.</Term>
+<Term name="parallel route slot">A folder named <code>@name</code> whose page is rendered next to the main page. It needs a <code>default.tsx</code> for the case when no page is active.</Term>
+<Term name="prefetch">Loading the code and RSC payload of a linked page before the click, when the <code>Link</code> is visible. It works only in production.</Term>
+</Glossary>

@@ -1,0 +1,508 @@
+---
+title: Flexbox
+description: "Одномерная раскладка: оси, размеры flex-элементов, flex-grow и flex-shrink, подводные камни и типичные раскладки."
+icon: ↔️
+order: 10
+status: draft
+legend:
+  - role: a
+    label: Flex-контейнер
+  - role: b
+    label: Flex-элемент
+  - role: c
+    label: HTML-разметка
+  - role: d
+    label: Результат и вывод
+  - role: f
+    label: Общее
+---
+
+## Что такое Flexbox
+
+Flexbox это модель раскладки, в которой родитель распределяет место между детьми вдоль одной линии. Родитель с `display: flex` называется flex-контейнером (flex container), его прямые дети становятся flex-элементами (flex items). Дальше родитель решает, сколько места получает каждый ребёнок, а как выровнять детей по второй оси, задают свойства выравнивания.
+
+```html title="index.html" role="c"
+<div class="toolbar">
+  <button>Save</button>
+  <button>Cancel</button>
+  <span class="spacer"></span>
+  <a href="/help">Help</a>
+</div>
+```
+
+```css title="styles.css" role="a"
+.toolbar {
+  display: flex;      /* прямые дети стали flex-элементами */
+  gap: 8px;           /* промежуток между элементами */
+  align-items: center;
+}
+
+.spacer {
+  flex: 1;            /* забирает всё свободное место, «Help» уезжает вправо */
+}
+```
+
+Обычный блок раскладывает детей друг под другом. Flexbox ставит их в ряд, и каждый становится шириной своего содержимого, пока не заданы другие размеры.
+
+## Flexbox или Grid
+
+Flexbox про гибкость: контейнер сам решает, как поместить содержимое без переполнения. Размеры элементов в этой модели подсказки, а не приказ. Когда Flexbox кажется странным, чаще всего им пытаются управлять как сеткой, то есть вернуть себе контроль над размерами и местом. Для этого есть Grid.
+
+| | Flexbox | Grid |
+| --- | --- | --- |
+| Измерений | Одно: ряд или колонка | Два: строки и колонки сразу |
+| Кто главный | Содержимое: размеры элементов вытекают из него | Сетка: размеры задаёт шаблон, содержимое в него вписывается |
+| Когда брать | Размер элементов не важен, важно, чтобы ничего не переполнялось | Размер элементов важен, нужны выровненные колонки и строки |
+| Переполнение | Ключевая забота: элементы сжимаются и переносятся | Шаблон описан жёстко, переполнение остаётся на совести автора |
+
+Flexbox это договор «мне нужно гибкое содержимое без переполнений, как именно ты размеришь элементы, решай сам, мои пожелания по размерам учти, но последнее слово за тобой». Grid это договор «вот точная сетка, размести элементы по ней». Внутри Grid тоже есть гибкость (`fr`, `minmax`), но по возможностям борьбы с переполнением она заметно слабее Flexbox. Раскладка на Grid описана на странице <PageLink to="html-css/css/grid" />.
+
+## Оси
+
+Во Flexbox две оси. Главная ось (main axis) идёт вдоль элементов, поперечная (cross axis) перпендикулярна ей. По главной оси работают `justify-content`, `flex-grow`, `flex-shrink` и `flex-basis`. По поперечной оси работают `align-items`, `align-self` и `align-content`.
+
+<Figure caption="Оси, размеры и края flex-контейнера при flex-direction: row">
+<svg viewBox="0 0 560 215" width="560" height="215" role="img" aria-label="Flex-контейнер с двумя элементами, главная ось слева направо, поперечная сверху вниз">
+  <path d="M60 36V28H440V36" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <text x="250" y="20" text-anchor="middle" fill="var(--role-b)" font-size="14">main size</text>
+  <path d="M46 46H38V154H46" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <text x="24" y="100" text-anchor="middle" fill="var(--role-b)" font-size="14" transform="rotate(-90 24 100)">cross size</text>
+  <rect x="60" y="46" width="380" height="108" rx="8" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2" />
+  <rect x="72" y="58" width="140" height="84" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <rect x="224" y="58" width="204" height="84" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="142" y="130" text-anchor="middle" fill="currentColor" font-size="13">flex item</text>
+  <text x="326" y="130" text-anchor="middle" fill="currentColor" font-size="13">flex item</text>
+  <path d="M60 86H504" fill="none" stroke="var(--role-e)" stroke-width="2" />
+  <path d="M495 80L505 86L495 92" fill="none" stroke="var(--role-e)" stroke-width="2" />
+  <text x="500" y="74" text-anchor="end" fill="var(--role-e)" font-size="14">main axis</text>
+  <path d="M250 46V198" fill="none" stroke="var(--role-e)" stroke-width="2" />
+  <path d="M244 189L250 199L256 189" fill="none" stroke="var(--role-e)" stroke-width="2" />
+  <text x="258" y="192" fill="var(--role-e)" font-size="14">cross axis</text>
+  <text x="60" y="176" text-anchor="middle" fill="var(--role-d)" font-size="13">main start</text>
+  <text x="440" y="176" text-anchor="middle" fill="var(--role-d)" font-size="13">main end</text>
+  <text x="450" y="56" fill="var(--role-d)" font-size="13">cross start</text>
+  <text x="450" y="152" fill="var(--role-d)" font-size="13">cross end</text>
+</svg>
+</Figure>
+
+Направления осей задаёт `flex-direction`. Для `row` главная ось горизонтальная, для `column` вертикальная, и тогда `justify-content` работает по вертикали, а `align-items` по горизонтали.
+
+```css title="axes.css" role="a"
+.row    { display: flex; flex-direction: row; }    /* main: слева направо, cross: сверху вниз */
+.column { display: flex; flex-direction: column; } /* main: сверху вниз, cross: слева направо */
+```
+
+Направление зависит не только от `flex-direction`, но и от `writing-mode` (и от `direction`). Для вертикального письма `row` идёт сверху вниз, потому что `row` следует вдоль строки текста.
+
+```css title="writing-mode.css" role="a"
+.vertical {
+  display: flex;
+  writing-mode: vertical-rl;  /* строки текста вертикальные */
+  flex-direction: row;        /* main axis теперь вертикальная */
+}
+```
+
+## Размеры flex-элемента
+
+Размер элемента вдоль главной оси складывается из нескольких свойств, и порядок такой. Сначала берётся базовый размер (flex-basis). Если базовый размер `auto`, используется `width` (для `column` вместо неё `height`), а если и её нет, размер по содержимому. Затем flex-контейнер сравнивает сумму базовых размеров с доступным местом и раздаёт излишек через `flex-grow` или отнимает нехватку через `flex-shrink`.
+
+Два размера по содержимому используются повсюду, поэтому они определены здесь.
+
+- `min-content` это самая узкая ширина, при которой содержимое не вылезает: текст переносится по каждому пробелу, ширина равна самому длинному слову.
+- `max-content` это самая широкая ширина: весь текст в одну строку.
+
+Размер высоты бывает внутренним и внешним. Внутренняя (intrinsic) высота определяется содержимым. Внешняя (extrinsic) высота задана снаружи: `height`, `min-height` или размер родителя.
+
+```css title="flex-basis.css" role="b"
+.flex-item {
+  flex-basis: auto;  /* базовый размер равен width, а без width размеру по содержимому */
+  flex-basis: 100%;  /* базовый размер равен размеру flex-контейнера по главной оси */
+  flex-basis: 0;     /* базовый размер нулевой: всё место считается свободным и делится по flex-grow */
+  flex-basis: content; /* размер по содержимому, width игнорируется */
+}
+```
+
+Размер элемента равен `max-content`, если элемент помещается в родителя. Если не помещается, `flex-shrink` сжимает его до `min-content`. Дальше элемент не сжимается, потому что у flex-элемента `min-width` по умолчанию равен `auto`, то есть `min-content`.
+
+Базовый размер `0` не значит `min-content`. Он значит нулевую базу, а `min-content` работает как нижний предел сжатия и роста. Элемент с `flex-basis: 0` и очень длинным словом всё равно не станет уже этого слова.
+
+### Сокращение flex
+
+Свойство `flex` записывает `flex-grow`, `flex-shrink` и `flex-basis` одной строкой в таком порядке. По умолчанию значение `0 1 auto`: элемент не растёт, может сжиматься, базовый размер по содержимому. Одно число в записи это всегда `flex-grow`, а у числа с единицей это `flex-basis`.
+
+```txt
+flex: 1
+  ↓
+1 1 0%
+│ │ └── flex-basis: базовый размер
+│ └──── flex-shrink: сжатие
+└────── flex-grow: рост
+```
+
+| Запись | Раскрывается в | Смысл |
+| --- | --- | --- |
+| `flex: 1` | `1 1 0%` | Растёт и сжимается, база нулевая: всё место делится поровну |
+| `flex: 2` | `2 1 0%` | То же, но берёт вдвое больше места |
+| `flex: auto` | `1 1 auto` | Растёт и сжимается от размера по содержимому |
+| `flex: none` | `0 0 auto` | Не растёт и не сжимается, остаётся при своём размере |
+| `flex: 0 auto` | `0 1 auto` | Не растёт, может сжиматься, то же, что значение по умолчанию |
+| `flex: calc(1 / 2 * 100%)` | `1 1 50%` | Одно значение с единицей это `flex-basis` |
+| `flex: 2 2 300px` | `2 2 300px` | Все три значения заданы явно |
+
+Запись Tailwind `flex-[2_2_300px]` раскрывается в тот же `flex: 2 2 300px`.
+
+## Свободное место: flex-grow и flex-shrink
+
+Свободное место это разница между размером flex-контейнера и суммой базовых размеров элементов. Если оно положительное, его раздаёт `flex-grow`. Если отрицательное (элементы не помещаются), нехватку отнимает `flex-shrink`. Одновременно в одной строке работает только одно из двух: либо рост, либо сжатие.
+
+Ось тоже важна. Вдоль главной оси элемент и растёт, и сжимается. Вдоль поперечной оси его можно только растянуть (`align-items: stretch`, `align-self`), а сжать нельзя: если элемент выше контейнера по поперечной оси, он вылезет.
+
+### Как работает flex-grow
+
+Свободное место делится между элементами пропорционально их `flex-grow`. Делится именно остаток после базовых размеров, а не вся ширина контейнера.
+
+```html title="index.html" role="c"
+<div class="container">
+  <section>section</section>
+  <aside>aside</aside>
+</div>
+```
+
+<Cols>
+
+```css title="grow.css" role="a" cap="Контейнер"
+.container {
+  display: flex;
+  flex-flow: row nowrap;
+  width: 700px;
+}
+```
+
+```css title="grow.css" role="b" cap="Элементы"
+section {
+  width: 100px;
+  flex-grow: 2;
+}
+
+aside {
+  width: 300px;
+  flex-grow: 1;
+}
+```
+
+</Cols>
+
+Свободное место: `700 − (100 + 300) = 300px`. Всего долей `2 + 1 = 3`, одна доля равна `100px`. Секция получает `2 × 100 = 200px` и становится `300px`, а `aside` получает `100px` и становится `400px`.
+
+<Figure caption="Свободное место 300px делится в отношении 2 к 1">
+<svg viewBox="0 0 560 175" width="560" height="175" role="img" aria-label="Контейнер 700px: section 100px плюс 200px, aside 300px плюс 100px">
+  <path d="M35 34V26H525V34" fill="none" stroke="var(--role-f)" stroke-width="2" />
+  <text x="280" y="18" text-anchor="middle" fill="var(--role-f)" font-size="14">flex-контейнер 700px</text>
+  <rect x="35" y="44" width="490" height="52" rx="6" fill="var(--surface-2)" stroke="var(--border-strong)" stroke-width="2" stroke-dasharray="5 4" />
+  <rect x="35" y="48" width="70" height="44" rx="4" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="105" y="48" width="140" height="44" rx="4" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <rect x="245" y="48" width="210" height="44" rx="4" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="455" y="48" width="70" height="44" rx="4" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="70" y="75" text-anchor="middle" fill="currentColor" font-size="13">100px</text>
+  <text x="175" y="75" text-anchor="middle" fill="currentColor" font-size="13">+200px</text>
+  <text x="350" y="75" text-anchor="middle" fill="currentColor" font-size="13">aside 300px</text>
+  <text x="490" y="75" text-anchor="middle" fill="currentColor" font-size="13">+100px</text>
+  <path d="M35 106V112H245V106" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <text x="140" y="130" text-anchor="middle" fill="currentColor" font-size="14">section: 300px, flex-grow 2</text>
+  <path d="M245 106V112H525V106" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <text x="385" y="130" text-anchor="middle" fill="currentColor" font-size="14">aside: 400px, flex-grow 1</text>
+  <text x="280" y="160" text-anchor="middle" fill="var(--role-d)" font-size="13">голубое: свободное место, которое получил элемент</text>
+</svg>
+</Figure>
+
+Ползунки ниже пересчитывают раскладку по тем же формулам. Если сжать контейнер так, чтобы `400px` не хватало, схема переходит на `flex-shrink`.
+
+<FlexGrowDiagram />
+
+### Flex-basis: 0 против auto
+
+Разница в `flex-basis` меняет то, что именно делится между элементами. При `flex-basis: 0` все `700px` считаются свободными и делятся строго по `flex-grow`. При `flex-basis: auto` сначала каждый элемент получает размер по содержимому, а делится только остаток.
+
+```html title="index.html" role="c"
+<div class="row">
+  <div class="item">short</div>
+  <div class="item">looooooooooooong</div>
+  <div class="item grow-2">short</div>
+</div>
+```
+
+```css title="basis.css" role="d" cap="Результат при контейнере 700px, grow 1, 1 и 2"
+.item { flex-grow: 1; }
+.grow-2 { flex-grow: 2; }
+
+/* flex-basis: auto (по умолчанию): 159.9px, 252.3px, 287.8px, пропорции 1:1:2 не видны */
+/* flex-basis: 0:                   175px,   175px,   350px,   ровно 1:1:2 */
+```
+
+<Figure caption="При flex-basis: 0 делится всё место, при auto делится только остаток">
+<svg viewBox="0 0 560 250" width="560" height="250" role="img" aria-label="Две раскладки трёх элементов с flex-grow 1, 1 и 2">
+  <text x="20" y="20" fill="var(--role-f)" font-size="14">flex-basis: 0, всё место свободное</text>
+  <rect x="20" y="30" width="127" height="40" rx="5" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="153" y="30" width="127" height="40" rx="5" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="286" y="30" width="254" height="40" rx="5" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <text x="83" y="55" text-anchor="middle" fill="currentColor" font-size="13">short</text>
+  <text x="216" y="55" text-anchor="middle" fill="currentColor" font-size="13">looooooooooooong</text>
+  <text x="413" y="55" text-anchor="middle" fill="currentColor" font-size="13">short</text>
+  <path d="M20 80V86H147V80M153 80V86H280V80M286 80V86H540V80" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <text x="83" y="106" text-anchor="middle" fill="var(--role-d)" font-size="14">1</text>
+  <text x="216" y="106" text-anchor="middle" fill="var(--role-d)" font-size="14">1</text>
+  <text x="413" y="106" text-anchor="middle" fill="var(--role-d)" font-size="14">2</text>
+
+  <text x="20" y="150" fill="var(--role-f)" font-size="14">flex-basis: auto, делится только остаток</text>
+  <rect x="20" y="160" width="132" height="40" rx="5" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="120" y="161" width="31" height="38" fill="var(--role-d-bg)" />
+  <rect x="158" y="160" width="212" height="40" rx="5" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="338" y="161" width="31" height="38" fill="var(--role-d-bg)" />
+  <rect x="376" y="160" width="164" height="40" rx="5" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="476" y="161" width="63" height="38" fill="var(--role-d-bg)" />
+  <text x="70" y="185" text-anchor="middle" fill="currentColor" font-size="13">short</text>
+  <text x="248" y="185" text-anchor="middle" fill="currentColor" font-size="13">looooooooooooong</text>
+  <text x="426" y="185" text-anchor="middle" fill="currentColor" font-size="13">short</text>
+  <path d="M120 210V216H152V210M338 210V216H370V210M476 210V216H540V210" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <text x="136" y="236" text-anchor="middle" fill="var(--role-d)" font-size="14">+1</text>
+  <text x="354" y="236" text-anchor="middle" fill="var(--role-d)" font-size="14">+1</text>
+  <text x="508" y="236" text-anchor="middle" fill="var(--role-d)" font-size="14">+2</text>
+</svg>
+</Figure>
+
+## Выравнивание по поперечной оси
+
+Свойство `align-content` выравнивает строки flex, а не элементы, и поэтому у него два условия. Нужен `flex-wrap: wrap`, иначе строка одна. Нужно свободное место по поперечной оси, то есть у контейнера должна быть внешняя (extrinsic) высота. Если высота определяется содержимым, свободного места нет и `align-content` ничего не меняет.
+
+```css title="align-content.css" role="a"
+.container {
+  display: flex;
+  flex-wrap: wrap;
+  width: 300px;
+  height: 200px;          /* без явной высоты align-content не видно */
+  align-content: flex-start; /* обе строки прижаты к верху: 0px и 30px */
+}
+.container > * { width: 140px; height: 30px; }
+```
+
+Без `height: 200px` контейнер равен сумме строк (`60px`), свободного места нет, и строки стоят в тех же местах при любом `align-content`. С `height: 200px` и значением по умолчанию `stretch` строки растягиваются и расходятся по контейнеру.
+
+## Равные колонки при разных padding
+
+`flex: 1` не гарантирует равную ширину, если у элементов разный padding. Причина в том, как считается раздача. База `0%` у элемента не может быть меньше суммы его padding и border, поэтому под нулевую базу каждый элемент получает ровно свой padding, а делится уже остаток. Ширина элемента это его padding плюс равная доля остатка, и она разная.
+
+```html title="index.html" role="c"
+<div class="container">
+  <div class="item">A</div>
+  <div class="item big">B</div>
+  <div class="item">C</div>
+</div>
+```
+
+```css title="unequal.css" role="d" cap="Контейнер 700px: padding 5px, у B 5px 30px"
+.container { display: flex; width: 700px; }
+.item { flex: 1; padding: 5px; }
+.big { padding: 5px 30px; }
+
+/* A, B, C: 216.7px, 266.7px, 216.7px. Разница 50px равна разнице горизонтального padding: 60 − 10 */
+```
+
+Смена `box-sizing` на `border-box` результат не меняет, и во Flexbox режим `content-box` вообще не навязан: проверка в браузере даёт те же `216.7px`, `266.7px`, `216.7px` при любом значении `box-sizing`.
+
+Два решения.
+
+<Cols>
+
+```html title="index.html" role="c" cap="Решение 1: карточка внутри flex-элемента"
+<div class="container">
+  <div class="item">Item</div>
+  <div class="item">
+    <div class="card">Item</div>
+  </div>
+  <div class="item">Item</div>
+</div>
+```
+
+```css title="wrap.css" role="b" cap="Padding живёт у карточки, у flex-элемента он общий"
+.container { display: flex; }
+
+.item {
+  flex: 1;      /* у всех item один и тот же padding, поэтому ширины равны */
+  padding: 5px;
+}
+
+.card {
+  padding: 30px; /* внутренний padding не влияет на раздачу места */
+}
+```
+
+</Cols>
+
+В первом решении flex-элементом остаётся `.item` с одинаковым padding, а разный отступ уходит внутрь вложенной карточки. Проверка в браузере: все три колонки по `233.3px`.
+
+Во втором решении раскладка переходит на Grid, где колонки равны по построению.
+
+```css title="grid.css" role="a" cap="Решение 2: Grid с равными колонками"
+.container {
+  display: grid;
+  grid-auto-flow: column;   /* новые элементы идут в новые колонки */
+  grid-auto-columns: 1fr;   /* каждая колонка получает равную долю */
+}
+```
+
+Элемент в сетке растягивается на ширину колонки, и его padding идёт внутрь, поэтому колонки равны при любом padding (в браузере: `233.3px` ×3). Подробнее про `fr` и сетки на странице <PageLink to="html-css/css/grid" />.
+
+## Подводные камни
+
+<Toggles>
+<Toggle title="Элемент не сжимается и вылезает из контейнера" sub="min-width: auto">
+
+У flex-элемента `min-width` по умолчанию `auto`, то есть не меньше `min-content`. Длинное слово или картинка не дают элементу стать уже, и он выходит за контейнер.
+
+```css title="overflow.css" role="d" cap="Контейнер 200px, два элемента с flex: 1"
+.container { display: flex; width: 200px; }
+.item { flex: 1; }
+/* Длинное слово даёт 215px и расталкивает второй элемент до 8px: сумма 223px больше 200px */
+
+.item { flex: 1; min-width: 0; }
+/* 100px и 100px: элемент разрешено сжать меньше содержимого, слово вылезает из своего блока */
+```
+
+Свойство `min-width: 0` разрешает сжатие, а длинный текст дальше решается переносом (`overflow-wrap: anywhere`) или обрезкой (`overflow: hidden`, `text-overflow: ellipsis`).
+
+</Toggle>
+<Toggle title="flex: 1 не даёт равной ширины при разном padding" sub="Раздел «Равные колонки при разных padding»">
+
+Padding и border добавляются к нулевой базе и не делятся. Решения описаны выше: общий padding у flex-элементов или Grid с `grid-auto-columns: 1fr`.
+
+</Toggle>
+<Toggle title="Промежутки между элементами" sub="gap вместо margin">
+
+```css title="gap.css" role="a"
+.row {
+  display: flex;
+  gap: 20px;  /* только между элементами, не у краёв */
+}
+/* Контейнер 300px, три элемента flex: 1 → по 86.7px: (300 − 2 × 20) / 3 */
+```
+
+У `margin` есть побочные эффекты: у первого и последнего элемента лишний отступ у края и сложности при переносе строк. `gap` ставится только между элементами и работает и для строк при `flex-wrap`.
+
+</Toggle>
+<Toggle title="Прижать один элемент к краю" sub="margin: auto">
+
+Автоматический отступ забирает всё свободное место по своей оси раньше, чем `justify-content`.
+
+```css title="margin-auto.css" role="b"
+.row { display: flex; }
+.last { margin-left: auto; } /* все элементы слева, последний отодвинут вправо */
+.center { margin: auto; }    /* центрируется и по главной, и по поперечной оси */
+```
+
+</Toggle>
+<Toggle title="flex-basis: 0 и flex-basis: auto дают разный результат" sub="Раздел «Flex-basis: 0 против auto»">
+
+При `flex-basis: auto` элемент с длинным содержимым получает больше места, и пропорции `flex-grow` не видны. Для равных долей нужен `flex-basis: 0`, то есть `flex: 1`.
+
+</Toggle>
+<Toggle title="Элементы не переносятся на новую строку" sub="flex-wrap: nowrap по умолчанию">
+
+Пока `flex-wrap: nowrap`, все элементы остаются в одной строке и сжимаются. Перенос включается явно: `flex-wrap: wrap`.
+
+</Toggle>
+</Toggles>
+
+## Типичные раскладки
+
+<Toggles>
+<Toggle title="Центрирование по обеим осям" sub="justify-content и align-items">
+
+```css title="center.css" role="a"
+.center {
+  display: flex;
+  justify-content: center; /* по главной оси */
+  align-items: center;     /* по поперечной оси; у контейнера нужна высота */
+  min-height: 100vh;
+}
+```
+
+</Toggle>
+<Toggle title="Навигационная панель" sub="Логотип слева, ссылки справа">
+
+```html title="index.html" role="c"
+<nav class="nav">
+  <a class="logo" href="/">Logo</a>
+  <a href="/docs">Docs</a>
+  <a href="/blog">Blog</a>
+  <a class="login" href="/login">Login</a>
+</nav>
+```
+
+```css title="nav.css" role="a"
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.login { margin-left: auto; } /* уезжает к правому краю */
+```
+
+</Toggle>
+<Toggle title="Карточки с прижатым к низу футером" sub="Колонка внутри карточки">
+
+```html title="index.html" role="c"
+<div class="cards">
+  <article class="card"><h3>Short</h3><p>One line.</p><a href="#">More</a></article>
+  <article class="card"><h3>Long</h3><p>Several lines of text that make this card taller than the neighbours.</p><a href="#">More</a></article>
+</div>
+```
+
+```css title="cards.css" role="b"
+.cards { display: flex; gap: 16px; }        /* align-items: stretch по умолчанию: карточки одной высоты */
+.card { flex: 1; display: flex; flex-direction: column; }
+.card p { flex: 1; }                         /* забирает остаток высоты, ссылка внизу у всех */
+```
+
+</Toggle>
+<Toggle title="Футер страницы внизу окна" sub="Sticky footer">
+
+```css title="sticky-footer.css" role="a"
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+main { flex: 1; } /* main растёт и выталкивает footer вниз, даже если контента мало */
+```
+
+</Toggle>
+</Toggles>
+
+## Видео
+
+<Video url="https://www.youtube.com/watch?v=u044iM9xsWU&ab_channel=KevinPowell" title="Learn flexbox the easy way" channel="Kevin Powell" />
+<Video url="https://www.youtube.com/watch?v=fm3dSg4cxRI&ab_channel=KevinPowell" title="Flexbox is more complicated than you thought" channel="Kevin Powell" />
+
+Справочник свойств: <PageLink to="html-css/css/flexbox/api" />. Живая песочница: <PageLink to="html-css/css/flexbox/storybook" />.
+
+## Итог
+
+<Summary title="Что решает Flexbox">
+<span data-role="a">Flex-контейнер раскладывает детей вдоль главной оси,</span> <span data-role="b">размеры элементов задают `flex-basis`, `flex-grow` и `flex-shrink`,</span> <span data-role="d">а свободное место делится пропорционально `flex-grow`, нехватка пропорционально `flex-shrink`. Если размеры должны быть строго заданными, нужен Grid.</span>
+</Summary>
+
+## Глоссарий
+
+<Glossary>
+<Term name="flex container">An element with <code>display: flex</code> or <code>inline-flex</code>. It lays out its direct children along one axis.</Term>
+<Term name="flex item">A direct child of a flex container. Its size is resolved by <code>flex-basis</code>, <code>flex-grow</code> and <code>flex-shrink</code>.</Term>
+<Term name="main axis">The axis the flex items are laid out along. It is set by <code>flex-direction</code> and <code>writing-mode</code>.</Term>
+<Term name="cross axis">The axis perpendicular to the main axis. Items can be stretched along it but never shrunk.</Term>
+<Term name="flex line">One row (or column) of items. With <code>flex-wrap: wrap</code> a container may have several lines.</Term>
+<Term name="flex-basis">The starting size of an item along the main axis, before free space is distributed.</Term>
+<Term name="free space">The container's main size minus the sum of the items' base sizes. Positive free space is distributed by <code>flex-grow</code>, negative by <code>flex-shrink</code>.</Term>
+<Term name="min-content">The smallest size at which the content does not overflow. For text it is the width of the longest word.</Term>
+<Term name="max-content">The size at which the content takes the least space without wrapping. For text it is the whole text on one line.</Term>
+<Term name="intrinsic size">A size determined by the content of the element.</Term>
+<Term name="extrinsic size">A size set from outside: with <code>width</code>, <code>height</code> or by the parent.</Term>
+</Glossary>

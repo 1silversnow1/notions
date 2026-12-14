@@ -1,0 +1,1001 @@
+---
+title: Основы рендеринга
+icon: 📖
+order: 10
+status: draft
+description: "Как Next.js выбирает, где и когда рендерится каждая часть страницы: от статики до динамики, граница server и client, стриминг, навигация, кеши, PPR и миграция."
+legend:
+  - role: b
+    label: "Сеть, кеш и стриминг: CDN, payload в пути, общее хранилище кеша, PPR"
+  - role: c
+    label: "Сервер: Server Components, Server Actions, серверный код и конфиг"
+  - role: d
+    label: "Браузер: Client Components, клиентская навигация и клиентский кеш"
+  - role: f
+    label: "Общее: настройка, вывод сборки, нейтральные блоки схем"
+---
+
+Страница пересказывает документацию Next.js о рендеринге по порядку: от идеи «статика или динамика» до сборки, деплоя и отказа от сервера. Цвета на схемах и в блоках кода одинаковы по всей странице: сервер, браузер, сеть и кеш, общее. Расшифровка стоит в легенде страницы.
+
+## Философия рендеринга: спектр от статики до динамики
+
+Оригинал в документации: [Rendering Philosophy](https://nextjs.org/docs/app/guides/rendering-philosophy).
+
+Next.js не заставляет выбирать «статический сайт» или «серверный рендер» для всего приложения. Решение принимается на уровне отдельных частей страницы: что можно посчитать заранее, считается заранее, что зависит от запроса, считается на запрос.
+
+### Две крайние точки
+
+<Cols>
+
+**Полностью статично.** HTML готов на сборке и лежит на CDN. Ответ мгновенный, сервер не нужен. Данные устаревают до пересборки или ревалидации.
+
+**Полностью динамично.** Страница считается на каждый запрос. Данные всегда свежие и персональные. Платим временем рендера и нагрузкой на сервер.
+
+</Cols>
+
+Реальные страницы лежат посередине. В карточке товара название, описание и фото одинаковы для всех, а корзина и цена со скидкой зависят от пользователя. Next позволяет сделать статичной большую часть страницы, а динамичной только ту, что действительно зависит от запроса.
+
+<Figure>
+<svg width="720" height="210" viewBox="0 0 720 210" role="img" aria-label="Спектр стратегий от статики к динамике">
+      <defs><marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <line x1="30" y1="60" x2="690" y2="60" marker-end="url(#a0)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <text x="30" y="40" fill="var(--role-f)" font-size="11.5">заранее, на сборке</text>
+      <text x="690" y="40" text-anchor="end" fill="var(--role-f)" font-size="11.5">на каждый запрос</text>
+      <rect x="20" y="90" width="150" height="70" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="95" y="118" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">SSG</text><text x="95" y="138" text-anchor="middle" fill="var(--role-f)" font-size="11.5">вся страница на сборке</text>
+      <rect x="190" y="90" width="150" height="70" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="265" y="118" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">ISR</text><text x="265" y="138" text-anchor="middle" fill="var(--role-f)" font-size="11.5">+ пересчёт в фоне</text>
+      <rect x="360" y="90" width="160" height="70" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="440" y="118" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">PPR</text><text x="440" y="138" text-anchor="middle" fill="var(--role-f)" font-size="11.5">оболочка + дыры</text>
+      <rect x="540" y="90" width="160" height="70" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="620" y="118" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">SSR</text><text x="620" y="138" text-anchor="middle" fill="var(--role-f)" font-size="11.5">вся страница на запрос</text>
+      <text x="360" y="192" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Граница между «заранее» и «на запрос» в PPR проходит по Suspense, а не по странице целиком</text>
+    </svg>
+</Figure>
+
+### Виды рендеринга
+
+Сокращения из схемы выше. Определения нужны до первого использования, короткий справочник на английском стоит в конце страницы.
+
+| Термин | Что это | Где подходит |
+| --- | --- | --- |
+| SSG, Static Site Generation | Статическая генерация. HTML и payload страницы считаются один раз при `next build` и лежат файлами: на диске сервера или на CDN. На запрос файл отдаётся как есть, компоненты не вызываются. Данные берутся на момент сборки. | Документация, лендинги, блоги. |
+| ISR, Incremental Static Regeneration | Инкрементальная регенерация. Это SSG, где готовая страница пересчитывается без пересборки. Устаревшей её делает время (`cacheLife`, `revalidate`) или событие (`revalidateTag`), а пересчёт запускает запрос: он получает старую версию сразу, а новая считается в фоне для следующего запроса. Нет запросов, нет пересчёта. Страницы, которых не было на сборке, генерируются при первом запросе. | Каталоги, статьи, которые иногда меняются. |
+| PPR, Partial Prerendering | Частичный пререндер. Одна страница делится на статическую оболочку, посчитанную на сборке, и динамические «дыры» внутри `Suspense`. Оболочка уходит сразу, дыры рендерятся на запрос и дописываются в тот же ответ. | Карточка товара с персональной корзиной. |
+| SSR, Server-Side Rendering | Рендер на сервере на каждый запрос. Можно читать cookies и заголовки, данные всегда свежие. HTML отдаётся потоком по мере готовности, но первый байт ждёт всех данных вне `Suspense`. | Личный кабинет, поиск, персональная лента. |
+| CSR, Client-Side Rendering | Рендер в браузере после загрузки JS, так работает обычное SPA. В Next.js это клиентские компоненты, которые сами грузят данные, или проект целиком в режиме static export. | Админки и интерфейсы за логином. |
+| Пререндер | Общее слово для «посчитать HTML заранее, до запроса». SSG, ISR и оболочка PPR это виды пререндера. SSR и CSR нет: там рендер происходит в момент запроса или в браузере. | Не отдельная стратегия, а общее название. |
+
+### Что определяет, куда попадёт часть страницы
+
+- **Чтение данных запроса** (`cookies()`, `headers()`, `searchParams`, `connection()`) делает часть динамической: на сборке этих данных нет.
+- **Некешированные данные** тоже динамические. Кешированные (`'use cache'`) можно посчитать заранее.
+- **Граница `Suspense`** отделяет динамическую часть от остальной страницы, чтобы она не делала динамической всю страницу.
+
+<Note title="Как Next это узнаёт">Он не анализирует код, а пытается отрендерить страницу на сборке. Если рендер обратился к данным запроса, эта часть помечается динамической.</Note>
+
+## Server и Client Components
+
+Оригинал в документации: [Server and Client Components](https://nextjs.org/docs/app/getting-started/server-and-client-components).
+
+В App Router все компоненты по умолчанию серверные. Клиентским компонент становится, когда его файл начинается с `'use client'`.
+
+### Когда какой
+
+<Cols>
+
+**Server Component.** Доступ к базе, файлам, секретам. Тяжёлые библиотеки, которые не должны попасть в браузер. Данные, которые ближе к серверу. Нет state, эффектов, обработчиков событий.
+
+**Client Component.** State и эффекты (`useState`, `useEffect`), обработчики (`onClick`), браузерные API (`localStorage`, `window`), кастомные хуки на их основе.
+
+</Cols>
+
+```tsx title="app/page.tsx" role="c" cap="Server Component"
+import LikeButton from './LikeButton';
+import { getPost } from '@/lib/data';
+export default async function Page() {
+  const post = await getPost();                  // прямо в компоненте, без API
+  return (
+    <div>
+      <h1>{post.title}</h1>
+      <LikeButton likes={post.likes} />          {/* клиентский */}
+    </div>
+  );
+}
+```
+
+```tsx title="app/LikeButton.tsx" role="d" cap="Client Component"
+'use client';
+import { useState } from 'react';
+export default function LikeButton({ likes }: { likes: number }) {
+  const [n, setN] = useState(likes);
+  return <button onClick={() => setN(n + 1)}>♥ {n}</button>;
+}
+```
+
+### Как это работает при загрузке страницы
+
+1. На сервере React выполняет Server Components и записывает результат в **RSC Payload**, компактный текстовый формат дерева. В нём: HTML-теги с готовыми значениями, места клиентских компонентов со ссылкой на их JS-файл, и их props.
+2. Из payload и клиентских компонентов сервер делает HTML для быстрого первого показа.
+3. В браузере HTML показывается сразу. Затем React читает payload, сверяет дерево и гидратирует клиентские компоненты: подключает обработчики и state.
+4. При переходах по ссылкам браузер получает только payload, без HTML.
+
+<Figure caption="Код Server Components в браузер не попадает, только результат их выполнения.">
+<svg width="720" height="230" viewBox="0 0 720 230" role="img" aria-label="Server Components дают payload, из которого делается HTML">
+      <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <rect x="10" y="20" width="420" height="190" rx="10" fill="none" stroke="var(--role-f)" stroke-width="1" stroke-dasharray="5 4"/><text x="24" y="42" fill="currentColor" font-size="13" font-weight="700">Сервер</text>
+      <rect x="460" y="20" width="250" height="190" rx="10" fill="none" stroke="var(--role-f)" stroke-width="1" stroke-dasharray="5 4"/><text x="474" y="42" fill="currentColor" font-size="13" font-weight="700">Браузер</text>
+      <rect x="30" y="64" width="170" height="54" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="115" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Server Components</text><text x="115" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">выполняются</text>
+      <rect x="240" y="64" width="170" height="54" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="325" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">RSC Payload</text><text x="325" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">текст: дерево + ссылки</text>
+      <rect x="240" y="142" width="170" height="54" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="325" y="166" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">HTML</text><text x="325" y="184" text-anchor="middle" fill="var(--role-f)" font-size="11.5">для первого показа</text>
+      <rect x="480" y="64" width="210" height="54" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="585" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">React: дерево</text><text x="585" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">из payload + JS клиентских</text>
+      <rect x="480" y="142" width="210" height="54" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="585" y="166" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">DOM</text><text x="585" y="184" text-anchor="middle" fill="var(--role-f)" font-size="11.5">виден сразу, потом гидратация</text>
+      <line x1="200" y1="91" x2="238" y2="91" marker-end="url(#a1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="325" y1="118" x2="325" y2="140" marker-end="url(#a1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="410" y1="91" x2="478" y2="91" marker-end="url(#a1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="410" y1="169" x2="478" y2="169" marker-end="url(#a1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="585" y1="118" x2="585" y2="140" marker-end="url(#a1)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
+    </svg>
+</Figure>
+
+### Чередование: серверное внутри клиентского
+
+Клиентский компонент не может импортировать серверный, но может получить его уже отрендеренный результат через `children` или другой prop.
+
+```tsx title="Modal.tsx" role="d" cap="'use client'"
+export default function Modal({ children }: { children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <>{open && <dialog>{children}</dialog>}<button onClick={() => setOpen(true)}>Открыть</button></>;
+}
+```
+
+```tsx title="page.tsx" role="c" cap="Server Component"
+<Modal>
+  <Cart />   {/* серверный: выполнится на сервере, в Modal придёт результат */}
+</Modal>
+```
+
+### Чего избегать
+
+- **Ставить `'use client'` высоко по дереву.** Директива делает клиентским весь граф импортов файла, поэтому её место на маленьких интерактивных листьях.
+- **Утечка серверного кода.** Модуль с секретами помечается `import 'server-only'`: импорт из клиента станет ошибкой сборки.
+- **Контекст в серверных компонентах.** React Context работает только в клиентских. Провайдер выносится в отдельный клиентский компонент и оборачивает `children`.
+
+## Граница между server и client
+
+Оригинал в документации: [The Server and Client Boundary](https://nextjs.org/docs/app/guides/server-and-client-boundary).
+
+Граница это место в графе импортов, где серверный код передаёт управление клиентскому. Через неё можно передать только то, что сериализуется в текст: props едут внутри RSC Payload.
+
+<Figure>
+<svg width="720" height="250" viewBox="0 0 720 250" role="img" aria-label="Дерево компонентов с границей">
+      <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <rect x="290" y="14" width="140" height="44" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="360" y="41" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">layout</text>
+      <rect x="290" y="88" width="140" height="44" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="360" y="115" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">page</text>
+      <rect x="80" y="170" width="160" height="44" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="160" y="197" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Article</text>
+      <rect x="280" y="170" width="160" height="44" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="360" y="191" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">LikeButton</text><text x="360" y="207" text-anchor="middle" fill="var(--role-f)" font-size="11.5">'use client'</text>
+      <rect x="480" y="170" width="160" height="44" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="560" y="191" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Modal</text><text x="560" y="207" text-anchor="middle" fill="var(--role-f)" font-size="11.5">'use client'</text>
+      <line x1="360" y1="58" x2="360" y2="86" marker-end="url(#a2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M340 132V150H160V168" marker-end="url(#a2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="360" y1="132" x2="360" y2="168" marker-end="url(#a2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M380 132V150H560V168" marker-end="url(#a2)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="40" y1="160" x2="700" y2="160" stroke="var(--role-d)" stroke-opacity="1" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
+      <text x="20" y="40" fill="var(--role-f)" font-size="11.5">пунктир — граница: ниже код едет в браузер</text>
+      <text x="560" y="238" text-anchor="middle" fill="var(--role-f)" font-size="11.5">children = результат серверного Cart</text>
+    </svg>
+</Figure>
+
+### Что можно передать через границу
+
+Props из Server Component в Client Component не передаются в памяти: сервер записывает их текстом в RSC Payload, а браузер собирает из текста новые объекты. Поэтому пройти может только то, что React умеет сериализовать.
+
+```tsx title="page.tsx" role="c" cap="Server Component"
+import Client from './Client';            // 'use client'
+import Badge from './Badge';              // Server Component
+import { savePost } from './actions';     // 'use server'
+
+export default async function Page() {
+  return (
+    <Client
+      // ✅ можно
+      title="Пост"                                  // string
+      count={42}                                    // number
+      big={12345678901234567890n}                   // bigint
+      flag={true} empty={null} nothing={undefined}  // boolean, null, undefined
+      tags={['react', 'next']}                      // массив
+      meta={{ author: 'Ann', views: 10 }}           // обычный объект
+      created={new Date()}                          // Date — в браузере снова Date
+      byId={new Map([[1, 'a']])}                    // Map
+      ids={new Set([1, 2])}                         // Set
+      bytes={new Uint8Array([1, 2, 3])}             // TypedArray, ArrayBuffer
+      kind={Symbol.for('post')}                     // символ из глобального реестра
+      commentsPromise={getComments()}               // Promise — без await
+      badge={<Badge />}                             // JSX — уже отрендеренный Server Component
+      onSave={savePost}                             // Server Action — вызов станет POST-запросом
+
+      // ❌ нельзя — ошибка при рендере на сервере
+      onClick={() => console.log('клик')}          // обычная функция: код не превратить в текст
+      user={new User('Ann')}                        // экземпляр класса: методы и прототип потеряются
+      pattern={/^\d+$/}                             // RegExp — тоже экземпляр класса
+      id={Symbol('id')}                             // локальный символ: в браузере его не воссоздать
+    />
+  );
+}
+```
+
+Как обойти «нельзя»:
+
+```tsx role="f"
+// функция — объявить внутри клиентского компонента, а с сервера передать данные
+<Client postId={post.id} />               // внутри Client: onClick={() => like(postId)}
+
+// класс — передать обычный объект с нужными полями
+<Client user={{ name: user.name, email: user.email }} />
+
+// RegExp — передать строку и собрать в браузере
+<Client pattern="^\\d+$" />                // внутри: new RegExp(pattern)
+```
+
+### Промис через границу
+
+Сервер может не ждать данные, а передать промис в клиентский компонент. Тот читает его через `use()` внутри `Suspense`. Данные придут позже в том же ответе.
+
+```tsx title="page.tsx" role="c" cap="Server Component"
+const commentsPromise = getComments();       // без await
+<Suspense fallback={<Spinner />}>
+  <Comments commentsPromise={commentsPromise} />
+</Suspense>
+```
+
+```tsx title="Comments.tsx" role="d" cap="'use client'"
+const comments = use(commentsPromise);
+```
+
+### Обычный React и связка server + client: что можно в props
+
+В обычном клиентском React родитель и ребёнок живут в одной памяти браузера, и props это просто ссылки на те же объекты. Передать можно что угодно.
+
+```tsx role="d" cap="'use client': всё допустимо"
+'use client';
+
+function Parent() {
+  const [user] = useState(() => new User('Ann'));      // экземпляр класса
+  const inputRef = useRef<HTMLInputElement>(null);     // ref на DOM-узел
+  return (
+    <Child
+      user={user}                                      // ✅ тот же объект, с методами
+      onClick={() => user.like()}                      // ✅ любая функция, замыкание
+      inputRef={inputRef}                              // ✅ ref
+      pattern={/^\d+$/}                                // ✅ RegExp
+      id={Symbol('id')}                                // ✅ любой символ
+    />
+  );
+}
+```
+
+<Cols>
+
+**Client → Client.** Props передаются по ссылке в памяти. Ребёнок получает тот же объект: с прототипом, методами и замыканиями. Вызов функции это обычный локальный вызов.
+
+**Server → Client.** Props проходят через текст payload и сеть. Ребёнок получает копию, собранную заново. Проходит только сериализуемое. Единственные функции это Server Actions, и их вызов это сетевой запрос.
+
+</Cols>
+
+#### Промисы: что общее и что разное
+
+`use(promise)` внутри `Suspense` это возможность самого React 19. Она работает и в чисто клиентском приложении. Разница в том, откуда берётся промис и как доходит его значение.
+
+```tsx role="d" cap="Чисто клиентский React"
+'use client';
+const commentsPromise = fetch('/api/comments').then(r => r.json());   // создан ВНЕ рендера
+
+function Page() {
+  return (
+    <Suspense fallback={<Spinner />}>
+      <Comments commentsPromise={commentsPromise} />   // use() внутри работает
+    </Suspense>
+  );
+}
+
+// ❌ так нельзя: новый промис на каждом рендере → Suspense никогда не закончится
+function Page() {
+  const p = fetch('/api/comments').then(r => r.json());
+  return <Comments commentsPromise={p} />;
+}
+```
+
+```tsx title="page.tsx" role="c" cap="Связка server + client: Server Component рендерится один раз, промис создан один раз"
+const commentsPromise = db.comments.list(id);          // прямо в базу, без API
+<Suspense fallback={<Spinner />}>
+  <Comments commentsPromise={commentsPromise} />
+</Suspense>
+```
+
+```text role="b" cap="Что получает браузер в payload"
+0:["$","$L1",null,{"commentsPromise":"$@2"}]        // «промис, значение в строке 2»
+2:["Отличная статья","Спасибо!"]                   // приходит позже в том же ответе
+```
+
+<Cols>
+
+**Промис в клиентском React.** Создаётся в браузере. Запрос уходит только после загрузки JS. Нужен API-эндпоинт. Промис надо самому держать стабильным между рендерами: создать вне рендера или взять из кеша библиотеки. Значение может быть любым.
+
+**Промис с сервера.** Создаётся на сервере один раз. Запрос в базу идёт сразу, с начала рендера, до загрузки JS. API не нужен. В браузер приходит не промис, а ссылка `"$@2"`: React создаёт свой промис и разрешает его, когда приходит строка 2. Значение должно быть сериализуемым.
+
+</Cols>
+
+### Где что выполняется
+
+- **Server Component** выполняется только на сервере (на запрос или на сборке).
+- **Client Component** при загрузке документа выполняется один раз на сервере, чтобы получить HTML, и затем в браузере. При клиентской навигации только в браузере.
+
+## Директивы `'use client'` и `'use server'`
+
+Оригинал в документации: [use client](https://nextjs.org/docs/app/api-reference/directives/use-client), [use server](https://nextjs.org/docs/app/api-reference/directives/use-server).
+
+Обе директивы это инструкции для бандлера о границе. `'use client'` это точка входа из серверного кода в клиентский. `'use server'` это точка входа из клиентского кода в серверный.
+
+### `'use client'`
+
+- Первая строка файла, до импортов.
+- Помечает модуль: клиентским становится он и всё, что он импортирует.
+- На сервере вместо такого компонента в дерево попадает ссылка с id модуля. Сам компонент сервер выполняет только для HTML, через отдельную копию.
+- Props компонента-входа должны быть сериализуемы.
+
+### `'use server'`
+
+Помечает функции, которые выполняются на сервере, но вызываются из клиента, Server Functions. В клиентский бандл попадает не код, а ссылка с id. Вызов превращается в POST-запрос.
+
+```ts title="actions.ts" role="c"
+'use server';
+export async function addLike(postId: string) {
+  await db.post.update({ where: { id: postId }, data: { likes: { increment: 1 } } });
+  revalidatePath(`/posts/${postId}`);
+}
+```
+
+```tsx title="LikeButton.tsx" role="d" cap="'use client'"
+<button onClick={() => addLike(postId)}>♥</button>
+```
+
+<Note kind="warn" title="Безопасность">Server Function это публичная точка входа по HTTP, даже если кнопка спрятана. Авторизация и аргументы проверяются внутри каждой функции.</Note>
+
+## Загрузка данных
+
+Оригинал в документации: [Fetching Data](https://nextjs.org/docs/app/getting-started/fetching-data).
+
+В Server Components данные загружаются прямо в компоненте: `fetch`, ORM, запрос в базу. Отдельный API-слой для своих страниц не нужен.
+
+```tsx role="c"
+export default async function Page() {
+  const res = await fetch('https://api.example.com/posts');
+  const posts = await res.json();
+  return <ul>{posts.map(p => <li key={p.id}>{p.title}</li>)}</ul>;
+}
+```
+
+### Последовательно или параллельно
+
+Каждый `await` в цепочке ждёт предыдущий. Независимые запросы запускаются вместе:
+
+```tsx role="c"
+// последовательно: 300 + 500 = 800 мс
+const user = await getUser(id);
+const posts = await getPosts(id);
+
+// параллельно: max(300, 500) = 500 мс
+const [user, posts] = await Promise.all([getUser(id), getPosts(id)]);
+```
+
+### Дедупликация
+
+Одинаковые `fetch` внутри одного рендера выполняются один раз. Для запросов не через `fetch` (ORM, SDK) функция оборачивается в `React.cache`: тогда несколько компонентов могут вызвать её независимо, а запрос будет один.
+
+### Стриминг
+
+Медленные данные не должны задерживать всю страницу. Есть два способа показать остальное сразу: файл `loading.tsx` оборачивает всю страницу в `Suspense`, а явный `<Suspense>` оборачивает отдельный блок.
+
+```tsx role="c"
+<h1>{post.title}</h1>                       {/* сразу */}
+<Suspense fallback={<p>Загрузка…</p>}>
+  <Comments postId={post.id} />               {/* догрузится в тот же ответ */}
+</Suspense>
+```
+
+### В клиентских компонентах
+
+Есть два варианта: получить промис из серверного компонента и прочитать через `use()`, или использовать клиентскую библиотеку (SWR, React Query), тогда запрос уходит из браузера после гидратации.
+
+## Стриминг
+
+Оригинал в документации: [Streaming](https://nextjs.org/docs/app/guides/streaming).
+
+Стриминг отдаёт страницу частями в одном HTTP-ответе: сначала всё, что готово, затем блоки, которые ждали данных. Пользователь видит страницу, не дожидаясь самого медленного запроса.
+
+<Figure>
+<svg width="720" height="260" viewBox="0 0 720 260" role="img" aria-label="Один ответ, два куска">
+      <defs><marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <text x="110" y="24" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Браузер</text><text x="390" y="24" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Сервер</text><text x="640" y="24" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">База</text>
+      <line x1="110" y1="34" x2="110" y2="250" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/><line x1="390" y1="34" x2="390" y2="250" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/><line x1="640" y1="34" x2="640" y2="250" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
+      <line x1="110" y1="56" x2="388" y2="56" marker-end="url(#a5)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><text x="250" y="50" text-anchor="middle" fill="var(--role-f)" font-size="11.5">GET /post</text>
+      <line x1="390" y1="80" x2="638" y2="80" marker-end="url(#a5)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><text x="515" y="74" text-anchor="middle" fill="var(--role-f)" font-size="11.5">пост + комментарии</text>
+      <line x1="640" y1="104" x2="392" y2="104" marker-end="url(#a5)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><text x="515" y="98" text-anchor="middle" fill="var(--role-f)" font-size="11.5">пост, 20 мс</text>
+      <line x1="390" y1="134" x2="112" y2="134" marker-end="url(#a5)" stroke="var(--role-b)" stroke-opacity="1" stroke-width="1.4" fill="none"/><text x="250" y="128" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">кусок 1: shell + fallback</text>
+      <rect x="20" y="146" width="180" height="30" rx="6" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="110" y="166" text-anchor="middle" fill="currentColor" font-size="13">пост виден</text>
+      <line x1="640" y1="196" x2="392" y2="196" marker-end="url(#a5)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><text x="515" y="190" text-anchor="middle" fill="var(--role-f)" font-size="11.5">комментарии, 800 мс</text>
+      <line x1="390" y1="222" x2="112" y2="222" marker-end="url(#a5)" stroke="var(--role-b)" stroke-opacity="1" stroke-width="1.4" fill="none"/><text x="250" y="216" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">кусок 2: блок + скрипт замены</text>
+      <text x="400" y="160" fill="var(--role-f)" font-size="11.5">соединение открыто</text>
+    </svg>
+</Figure>
+
+### Что приходит по сети
+
+```html role="b"
+<!-- кусок 1 -->
+<h1>Пост</h1>
+<!--$?--><template id="B:0"></template><p>Загрузка…</p><!--/$-->
+
+<!-- кусок 2, тот же ответ -->
+<div hidden id="S:0"><ul>…комментарии…</ul></div>
+<script>$RC("B:0","S:0")</script>
+```
+
+- Ответ без `Content-Length`: в HTTP/1.1 это `Transfer-Encoding: chunked`, в HTTP/2 кадры одного потока.
+- Первый байт ждёт только данных **вне** `Suspense`. Медленный запрос вне `Suspense` задерживает всю страницу.
+- Статус и заголовки уходят с первым куском, после него HTTP-редирект или смена статуса уже невозможны.
+- Гидратация идёт по границам `Suspense` независимо: готовая часть оживает, не дожидаясь медленной.
+
+### Где стриминг может сломаться
+
+Любой слой, который буферизует ответ целиком, превращает стрим в один кусок в конце: прокси с буферизацией (в Nginx это `proxy_buffering`, отключается заголовком `X-Accel-Buffering: no`), сжатие с накоплением, платформа без потоковых ответов.
+
+## Как избежать мигания до гидратации
+
+Оригинал в документации: [Preventing flash before hydration](https://nextjs.org/docs/app/guides/preventing-flash-before-hydration).
+
+Сервер не знает того, что хранится только в браузере: тему из `localStorage`, часовой пояс, размер окна. Он рендерит значение по умолчанию, браузер показывает его, а после гидратации клиент меняет на правильное, и пользователь видит мигание.
+
+<Figure>
+<svg width="720" height="150" viewBox="0 0 720 150" role="img" aria-label="Мигание и его устранение">
+      <rect x="20" y="20" width="200" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="120" y="42" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">HTML: светлая тема</text><text x="120" y="60" text-anchor="middle" fill="var(--role-f)" font-size="11.5">сервер не знает выбор</text>
+      <rect x="260" y="20" width="200" height="50" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="360" y="42" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">виден белый экран</text><text x="360" y="60" text-anchor="middle" fill="var(--role-f)" font-size="11.5">до загрузки JS</text>
+      <rect x="500" y="20" width="200" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="600" y="42" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">гидратация → тёмная</text><text x="600" y="60" text-anchor="middle" fill="var(--role-f)" font-size="11.5">мигание</text>
+      <rect x="20" y="90" width="320" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="180" y="112" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">inline-скрипт в head</text><text x="180" y="130" text-anchor="middle" fill="var(--role-f)" font-size="11.5">ставит класс темы до первой отрисовки</text>
+      <rect x="380" y="90" width="320" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="540" y="112" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">первый кадр уже правильный</text><text x="540" y="130" text-anchor="middle" fill="var(--role-f)" font-size="11.5">React не трогает атрибут</text>
+    </svg>
+</Figure>
+
+```tsx title="app/layout.tsx" role="c"
+export default function RootLayout({ children }) {
+  return (
+    <html lang="ru" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: `
+          document.documentElement.dataset.theme = localStorage.getItem('theme') || 'light';
+        ` }} />
+      </head>
+      <body>{children}</body>
+    </html>
+  );
+}
+```
+
+- Inline-скрипт выполняется во время парсинга HTML, раньше, чем браузер отрисует первый кадр.
+- `suppressHydrationWarning` говорит React, что атрибут на этом элементе может отличаться от серверного, и это ожидаемо.
+- Если значение можно знать на сервере, например тему в cookie, лучше читать её там. Но тогда страница становится динамической.
+
+## Ссылки и навигация
+
+Оригинал в документации: [Linking and Navigating](https://nextjs.org/docs/app/getting-started/linking-and-navigating).
+
+После первой загрузки Next.js работает как SPA. `<Link>` перехватывает клик и загружает только данные новой страницы, RSC Payload, а не весь документ.
+
+<Figure>
+<svg width="720" height="200" viewBox="0 0 720 200" role="img" aria-label="Цепочка навигации">
+      <defs><marker id="a7" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <rect x="10" y="40" width="130" height="60" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="75" y="66" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Link в зоне</text><text x="75" y="84" text-anchor="middle" fill="var(--role-f)" font-size="11.5">видимости</text>
+      <rect x="170" y="40" width="130" height="60" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="235" y="66" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">prefetch</text><text x="235" y="84" text-anchor="middle" fill="var(--role-f)" font-size="11.5">payload заранее</text>
+      <rect x="330" y="40" width="130" height="60" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="395" y="66" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">клик</text><text x="395" y="84" text-anchor="middle" fill="var(--role-f)" font-size="11.5">кеш или запрос</text>
+      <rect x="490" y="40" width="100" height="60" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="540" y="66" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">рендер</text><text x="540" y="84" text-anchor="middle" fill="var(--role-f)" font-size="11.5">React</text>
+      <rect x="610" y="40" width="100" height="60" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="660" y="66" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">URL</text><text x="660" y="84" text-anchor="middle" fill="var(--role-f)" font-size="11.5">pushState</text>
+      <line x1="140" y1="70" x2="168" y2="70" marker-end="url(#a7)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><line x1="300" y1="70" x2="328" y2="70" marker-end="url(#a7)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><line x1="460" y1="70" x2="488" y2="70" marker-end="url(#a7)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><line x1="590" y1="70" x2="608" y2="70" marker-end="url(#a7)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <text x="360" y="140" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Общий layout не перерисовывается и сохраняет состояние; меняется только сегмент страницы</text>
+      <text x="360" y="162" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Запрос: GET /path с заголовком RSC: 1 → ответ text/x-component</text>
+    </svg>
+</Figure>
+
+### Четыре механизма, которые делают переход быстрым
+
+- **Prefetch.** Ссылки в зоне видимости загружаются заранее (только в production). Статический маршрут целиком, динамический до ближайшего `loading.tsx`.
+- **Стриминг.** Если данные медленные, сервер сразу отдаёт fallback из `loading.tsx`, а содержимое по готовности.
+- **Частичный рендер.** Сервер присылает только изменившиеся сегменты маршрута. Общие layout остаются, их state сохраняется.
+- **Клиентский кеш.** Посещённые и предзагруженные сегменты хранятся в памяти вкладки, «назад» работает без запроса.
+
+### Почему переход может быть медленным
+
+- Динамический маршрут без `loading.tsx`: заранее загрузить нечего, ждём рендер целиком.
+- Динамические сегменты без `generateStaticParams` рендерятся на запрос.
+- Медленная сеть: prefetch не успевает до клика.
+- Большой клиентский JS: новая страница ждёт свой чанк.
+
+## Prefetch: загрузка заранее
+
+Оригинал в документации: [Prefetching](https://nextjs.org/docs/app/guides/prefetching).
+
+Prefetch это загрузка данных маршрута до того, как пользователь по нему перешёл. Это запрос того же RSC Payload, только с заголовком `Next-Router-Prefetch: 1`, результат которого кладётся в клиентский кеш.
+
+### Что загружается
+
+<Cols>
+
+**Статический маршрут.** Payload целиком. Клик показывает страницу мгновенно.
+
+**Динамический маршрут.** Только до ближайшей границы `loading.tsx`: layout и fallback. Остальное после клика.
+
+</Cols>
+
+### Управление
+
+```tsx role="d"
+<Link href="/dashboard" prefetch={false}>   {/* не загружать заранее */}
+<Link href="/dashboard" prefetch={true}>    {/* загрузить целиком, даже динамический */}
+
+// вручную, например по наведению
+const router = useRouter();
+<div onMouseEnter={() => router.prefetch('/dashboard')} />
+```
+
+- Prefetch работает только в production-сборке. В `next dev` его нет, поэтому скорость переходов в dev оценивать не стоит.
+- Длинные списки ссылок порождают много prefetch-запросов. Для них имеет смысл отключить prefetch или включать его по наведению.
+
+## Сохранение состояния UI между переходами
+
+Оригинал в документации: [Preserving UI state](https://nextjs.org/docs/app/guides/preserving-ui-state).
+
+По умолчанию React размонтирует страницу, с которой ушли: состояние форм, позиция прокрутки в списках, раскрытые блоки теряются. При включённых Cache Components Next.js оборачивает маршруты в React-компонент `<Activity>` и не размонтирует ушедшую страницу, а прячет её.
+
+<Figure>
+<svg width="720" height="160" viewBox="0 0 720 160" role="img" aria-label="Activity прячет, а не размонтирует">
+      <rect x="20" y="20" width="320" height="56" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="180" y="44" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Без Activity</text><text x="180" y="62" text-anchor="middle" fill="var(--role-f)" font-size="11.5">/a → /b: страница a размонтирована, state потерян</text>
+      <rect x="380" y="20" width="320" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="540" y="44" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">С Activity</text><text x="540" y="62" text-anchor="middle" fill="var(--role-f)" font-size="11.5">/a → /b: a спрятана (mode="hidden"), state жив</text>
+      <rect x="380" y="92" width="320" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="540" y="116" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Назад на /a</text><text x="540" y="134" text-anchor="middle" fill="var(--role-f)" font-size="11.5">a показана снова — тот же state, без рендера с нуля</text>
+    </svg>
+</Figure>
+
+### Что происходит со спрятанной страницей
+
+- DOM остаётся, но скрыт. State и refs сохраняются.
+- Эффекты при скрытии очищаются (cleanup), при показе запускаются снова. Таймеры и подписки не работают, пока страница скрыта.
+- Скрытые страницы занимают память, поэтому их число ограничено: самые старые всё равно размонтируются.
+
+### Когда сбрасывать состояние явно
+
+Если после возврата форма должна быть пустой, её сбрасывают в эффекте или через `key`. Поведение, которое раньше давало размонтирование, теперь нужно описывать явно.
+
+## Кеширование
+
+Оригинал в документации: [Caching](https://nextjs.org/docs/app/getting-started/caching).
+
+В модели Cache Components (Next.js 16) по умолчанию ничего не кешируется. Кеш включается явно директивой `'use cache'` на функции, компоненте или целой странице.
+
+```ts title="next.config.ts" role="f"
+export default { cacheComponents: true };
+```
+
+```tsx role="b"
+import { cacheLife, cacheTag } from 'next/cache';
+
+async function getProducts() {
+  'use cache';
+  cacheLife('hours');            // сколько хранить
+  cacheTag('products');          // метка для точечного сброса
+  return db.product.findMany();
+}
+```
+
+### Слои кеша и где они живут
+
+<Figure>
+<svg width="720" height="230" viewBox="0 0 720 230" role="img" aria-label="Слои кеша">
+      <defs><marker id="a10" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <rect x="10" y="20" width="200" height="190" rx="10" fill="none" stroke="var(--role-f)" stroke-width="1" stroke-dasharray="5 4"/><text x="24" y="42" fill="currentColor" font-size="13" font-weight="700">Браузер</text>
+      <rect x="250" y="20" width="460" height="190" rx="10" fill="none" stroke="var(--role-f)" stroke-width="1" stroke-dasharray="5 4"/><text x="264" y="42" fill="currentColor" font-size="13" font-weight="700">Сервер / CDN</text>
+      <rect x="26" y="64" width="168" height="62" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="110" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Клиентский кеш</text><text x="110" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">payload сегментов</text>
+      <rect x="266" y="64" width="200" height="62" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="366" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Готовые страницы</text><text x="366" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">HTML + payload</text>
+      <rect x="494" y="64" width="200" height="62" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="594" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Кеш данных</text><text x="594" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">'use cache', fetch</text>
+      <rect x="266" y="142" width="428" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="480" y="164" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Мемоизация одного рендера</text><text x="480" y="182" text-anchor="middle" fill="var(--role-f)" font-size="11.5">одинаковые fetch и React.cache внутри одного запроса</text>
+      <line x1="194" y1="95" x2="264" y2="95" marker-end="url(#a10)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="466" y1="95" x2="492" y2="95" marker-end="url(#a10)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+    </svg>
+</Figure>
+
+- **Ключ кеша** собирается из аргументов функции и замыканий: разные аргументы дают разные записи.
+- Внутри `'use cache'` нельзя читать `cookies()` и `headers()`: результат был бы общим для всех пользователей. Нужные значения передаются аргументами.
+- Всё, что не закешировано и при этом медленное, должно лежать внутри `Suspense`, иначе сборка выдаст ошибку.
+
+## Ревалидация: как обновить кеш
+
+Оригинал в документации: [Revalidating](https://nextjs.org/docs/app/getting-started/revalidating).
+
+Закешированные данные надо когда-то обновлять. Есть два способа: по времени и по событию.
+
+<Cols>
+
+**По времени.** `cacheLife('hours')` или свой профиль. После истечения следующий запрос получит старое значение, а сервер в фоне посчитает новое.
+
+**По событию.** После изменения данных сброс по тегу или по пути. Следующий запрос получит свежие данные.
+
+</Cols>
+
+```ts role="c"
+'use server';
+import { revalidateTag, updateTag, revalidatePath } from 'next/cache';
+
+export async function saveProduct(data) {
+  await db.product.update(data);
+  updateTag('products');            // пользователь сразу увидит своё изменение
+  // revalidateTag('products', 'max') — пометить устаревшим, обновить в фоне
+  // revalidatePath('/products')      — сбросить всё для пути
+}
+```
+
+- **`updateTag`** подходит для Server Actions: сброс сразу, следующий рендер ждёт свежие данные. Это нужно, когда пользователь должен увидеть результат своего действия.
+- **`revalidateTag`** помечает запись устаревшей по схеме stale-while-revalidate: пока считается новое, отдаётся старое.
+- **`revalidatePath`** это грубый инструмент: он сбрасывает всё, что относится к пути.
+
+## Публичные статические страницы
+
+Оригинал в документации: [Building public pages](https://nextjs.org/docs/app/guides/public-static-pages).
+
+Лендинги, каталоги, блоги, новости это страницы с одинаковыми для всех данными. Их выгодно считать заранее и отдавать с CDN: это SSG.
+
+```tsx title="app/blog/[slug]/page.tsx" role="c"
+export async function generateStaticParams() {
+  const posts = await db.post.findMany({ select: { slug: true } });
+  return posts.map(p => ({ slug: p.slug }));     // какие страницы собрать на сборке
+}
+
+export default async function Post({ params }) {
+  'use cache';
+  const { slug } = await params;
+  const post = await db.post.findUnique({ where: { slug } });
+  return <article><h1>{post.title}</h1>…</article>;
+}
+```
+
+- `generateStaticParams` перечисляет значения динамического сегмента. Для каждого Next отрендерит страницу на сборке.
+- Страницы, которых не было в списке, рендерятся при первом запросе и кешируются, поэтому сборку не нужно гонять на 100 000 товаров.
+- Если на странице нужно что-то персональное (корзина, имя пользователя), его выносят в отдельный компонент внутри `Suspense`, а остальная страница остаётся статичной.
+
+## ISR: статика с фоновым обновлением
+
+Оригинал в документации: [ISR](https://nextjs.org/docs/app/guides/incremental-static-regeneration), [ISR с Cache Components](https://nextjs.org/docs/app/guides/incremental-static-regeneration-cache-components).
+
+ISR это SSG, которая обновляется без пересборки. Страница отдаётся из кеша мгновенно, а устаревшая версия пересчитывается в фоне.
+
+<Figure>
+<svg width="720" height="250" viewBox="0 0 720 250" role="img" aria-label="Три случая ISR">
+      <defs><marker id="a13" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <text x="20" y="30" fill="currentColor" font-size="13" font-weight="700">Запрос пришёл. Страница в кеше…</text>
+      <rect x="20" y="50" width="210" height="80" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="125" y="76" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">…и свежая</text><text x="125" y="96" text-anchor="middle" fill="var(--role-f)" font-size="11.5">отдать из кеша</text><text x="125" y="114" text-anchor="middle" fill="var(--role-f)" font-size="11.5">рендера нет</text>
+      <rect x="255" y="50" width="210" height="80" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="360" y="76" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">…но устарела</text><text x="360" y="96" text-anchor="middle" fill="var(--role-f)" font-size="11.5">отдать старую сразу</text><text x="360" y="114" text-anchor="middle" fill="var(--role-f)" font-size="11.5">+ пересчёт в фоне</text>
+      <rect x="490" y="50" width="210" height="80" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="595" y="76" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">…её нет</text><text x="595" y="96" text-anchor="middle" fill="var(--role-f)" font-size="11.5">рендер сейчас</text><text x="595" y="114" text-anchor="middle" fill="var(--role-f)" font-size="11.5">+ положить в кеш</text>
+      <rect x="255" y="170" width="210" height="56" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="360" y="194" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">кеш обновлён</text><text x="360" y="212" text-anchor="middle" fill="var(--role-f)" font-size="11.5">следующий получит новую</text>
+      <line x1="360" y1="130" x2="360" y2="168" marker-end="url(#a13)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
+    </svg>
+</Figure>
+
+```tsx role="b"
+// старая модель (без cacheComponents)
+export const revalidate = 60;              // секунд
+
+// с Cache Components
+async function getPost(slug: string) {
+  'use cache';
+  cacheLife({ revalidate: 60 });
+  cacheTag(`post-${slug}`);
+  return db.post.findUnique({ where: { slug } });
+}
+```
+
+- Первый пользователь после устаревания видит старую версию: это цена мгновенного ответа.
+- Обновление по событию: после правки в CMS вызывается `revalidateTag` из Server Action или route handler, на который ведёт вебхук.
+- ISR требует сервер: статический экспорт без сервера пересчитывать страницы не умеет.
+
+## Как устроена ревалидация
+
+Оригинал в документации: [How revalidation works](https://nextjs.org/docs/app/guides/how-revalidation-works).
+
+Ревалидация это не удаление записей, а пометка. Каждая запись кеша хранит свои теги и время создания. Сброс тега запоминает момент сброса, и при следующем чтении запись, созданная раньше этого момента, считается устаревшей.
+
+<Figure>
+<svg width="720" height="270" viewBox="0 0 720 270" role="img" aria-label="Ревалидация на нескольких инстансах">
+      <defs><marker id="a14" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <rect x="20" y="30" width="170" height="56" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="105" y="54" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Админка</text><text x="105" y="72" text-anchor="middle" fill="var(--role-f)" font-size="11.5">сохранила товар</text>
+      <rect x="250" y="20" width="200" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="350" y="44" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Инстанс A</text><text x="350" y="62" text-anchor="middle" fill="var(--role-f)" font-size="11.5">revalidateTag('products')</text>
+      <rect x="250" y="110" width="200" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="350" y="134" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Инстанс B</text><text x="350" y="152" text-anchor="middle" fill="var(--role-f)" font-size="11.5">читает кеш</text>
+      <rect x="510" y="60" width="190" height="70" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="605" y="86" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Общее хранилище</text><text x="605" y="104" text-anchor="middle" fill="var(--role-f)" font-size="11.5">записи + время сброса</text><text x="605" y="120" text-anchor="middle" fill="var(--role-f)" font-size="11.5">тегов</text>
+      <rect x="250" y="200" width="450" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="475" y="222" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Без общего хранилища каждый инстанс помнит своё</text><text x="475" y="240" text-anchor="middle" fill="var(--role-f)" font-size="11.5">B продолжит отдавать старое — кеш рассогласован</text>
+      <line x1="190" y1="54" x2="248" y2="48" marker-end="url(#a14)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M450 48H480V80H508" marker-end="url(#a14)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M450 138H480V110H508" marker-end="url(#a14)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+    </svg>
+</Figure>
+
+### Что важно для системного дизайна
+
+- **Один инстанс.** Кеш в памяти и на диске работает из коробки.
+- **Несколько инстансов** за балансировщиком. Нужен общий кеш (Redis, S3 и т.п.) через собственный cache handler в `next.config`. Иначе сброс на одном инстансе не виден на других.
+- **CDN перед сервером.** У него свой кеш. Ревалидация в Next не чистит CDN сама: нужны корректные `Cache-Control` и, при необходимости, purge по событию.
+- **Теги дешевле путей.** Тег точно указывает, какие данные поменялись, а сброс по пути трогает всё, что связано с маршрутом.
+
+## Статическая оболочка (PPR)
+
+Оригинал в документации: [Optimizing the static shell](https://nextjs.org/docs/app/guides/optimizing-the-static-shell).
+
+Partial Prerendering соединяет SSG и стриминг в одной странице. Всё, что не зависит от запроса, пререндерится на сборке в оболочку. Динамические части рендерятся на запрос и дописываются в тот же ответ.
+
+<Figure>
+<svg width="720" height="230" viewBox="0 0 720 230" role="img" aria-label="Оболочка и дыры">
+      <rect x="20" y="20" width="400" height="190" rx="10" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/>
+      <text x="36" y="44" fill="currentColor" font-size="13" font-weight="700">Оболочка (на сборке, из кеша)</text>
+      <rect x="40" y="60" width="360" height="34" rx="6" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="220" y="82" text-anchor="middle" fill="currentColor" font-size="13">шапка, навигация</text>
+      <rect x="40" y="104" width="170" height="90" rx="6" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="125" y="146" text-anchor="middle" fill="currentColor" font-size="13">описание товара</text><text x="125" y="164" text-anchor="middle" fill="var(--role-f)" font-size="11.5">'use cache'</text>
+      <rect x="226" y="104" width="174" height="90" rx="6" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" stroke-dasharray="5 4"/><text x="313" y="140" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">дыра: корзина</text><text x="313" y="158" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Suspense + cookies()</text><text x="313" y="176" text-anchor="middle" fill="var(--role-f)" font-size="11.5">в оболочке — skeleton</text>
+      <text x="450" y="60" fill="currentColor" font-size="13" font-weight="700">На запрос</text>
+      <text x="450" y="88" fill="currentColor" font-size="13">1. Оболочка уходит сразу</text>
+      <text x="450" y="112" fill="currentColor" font-size="13">2. Сервер рендерит только дыры</text>
+      <text x="450" y="136" fill="currentColor" font-size="13">3. HTML дыр дописывается</text>
+      <text x="466" y="154" fill="currentColor" font-size="13">в тот же ответ</text>
+      <text x="450" y="182" fill="var(--role-f)" font-size="11.5">TTFB как у статики,</text>
+      <text x="450" y="198" fill="var(--role-f)" font-size="11.5">персональность как у SSR</text>
+    </svg>
+</Figure>
+
+```tsx role="b"
+export default function ProductPage({ params }) {
+  return (
+    <>
+      <ProductInfo params={params} />             {/* 'use cache' → в оболочку */}
+      <Suspense fallback={<CartSkeleton />}>
+        <Cart />                                {/* cookies() → дыра */}
+      </Suspense>
+    </>
+  );
+}
+```
+
+### Как сделать оболочку больше
+
+- Обращения к данным запроса опускают как можно ниже по дереву: `cookies()` читается в маленьком компоненте, а не в странице.
+- `params` и промисы передают вниз, не делая `await` наверху: ожидание в layout делает динамическим всё, что под ним.
+- `Suspense` ставится вокруг самого маленького динамического куска, а fallback делается того же размера, что и содержимое.
+
+## Старая модель кеширования и переход на Cache Components
+
+Оригинал в документации: [Previous Model](https://nextjs.org/docs/app/guides/caching-without-cache-components), [Migrating](https://nextjs.org/docs/app/guides/migrating-to-cache-components).
+
+До Cache Components стратегия выбиралась на уровне маршрута и настраивалась экспортами из файла страницы. Многие проекты живут на этой модели.
+
+<Cols>
+
+**Старая модель.** Маршрут целиком статический или динамический. Одно обращение к `cookies()`, и динамическим становится весь маршрут. Настройка: `export const dynamic`, `revalidate`, опции `fetch`.
+
+**Cache Components.** Граница это `Suspense` внутри страницы. Ничего не кешируется по умолчанию, кеш включается `'use cache'`. Статика и динамика смешиваются в одной странице.
+
+</Cols>
+
+```tsx role="b"
+// старая модель
+export const dynamic = 'force-static';
+export const revalidate = 3600;
+const data = await fetch(url, { next: { revalidate: 3600, tags: ['posts'] } });
+
+// Cache Components
+async function getData() {
+  'use cache';
+  cacheLife('hours');
+  cacheTag('posts');
+  return fetch(url).then(r => r.json());
+}
+```
+
+### Порядок миграции
+
+1. Включить `cacheComponents: true` и запустить сборку: она укажет на данные без кеша вне `Suspense`.
+2. Для каждого такого места решить: закешировать (`'use cache'`) или обернуть в `Suspense`.
+3. Удалить экспорты `dynamic`, `revalidate` и опции кеша у `fetch`: их заменяют `'use cache'`, `cacheLife`, `cacheTag`.
+
+## Мутации и Server Actions
+
+Оригинал в документации: [Mutating Data](https://nextjs.org/docs/app/getting-started/mutating-data), [Server Actions](https://nextjs.org/docs/app/guides/server-actions).
+
+Server Action это серверная функция, которую вызывают из формы или обработчика в браузере. Next превращает вызов в POST-запрос, а ответ содержит и результат, и обновлённый UI за один запрос-ответ.
+
+<Figure>
+<svg width="720" height="230" viewBox="0 0 720 230" role="img" aria-label="Server Action за один запрос">
+      <defs><marker id="a17" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <text x="110" y="24" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Браузер</text><text x="400" y="24" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Сервер</text><text x="640" y="24" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">База</text>
+      <line x1="110" y1="34" x2="110" y2="220" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/><line x1="400" y1="34" x2="400" y2="220" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/><line x1="640" y1="34" x2="640" y2="220" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
+      <line x1="110" y1="60" x2="398" y2="60" marker-end="url(#a17)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><text x="255" y="54" text-anchor="middle" fill="var(--role-f)" font-size="11.5">POST, Next-Action: id, аргументы</text>
+      <line x1="400" y1="88" x2="638" y2="88" marker-end="url(#a17)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><text x="520" y="82" text-anchor="middle" fill="var(--role-f)" font-size="11.5">UPDATE</text>
+      <rect x="300" y="104" width="200" height="40" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="400" y="129" text-anchor="middle" fill="currentColor" font-size="13">updateTag → рендер</text>
+      <line x1="398" y1="170" x2="112" y2="170" marker-end="url(#a17)" stroke="var(--role-b)" stroke-opacity="1" stroke-width="1.4" fill="none"/><text x="255" y="164" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">результат + новый payload</text>
+      <rect x="20" y="184" width="180" height="30" rx="6" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="110" y="204" text-anchor="middle" fill="currentColor" font-size="13">UI обновлён</text>
+    </svg>
+</Figure>
+
+```ts title="actions.ts" role="c"
+'use server';
+export async function createPost(formData: FormData) {
+  const session = await auth();
+  if (!session) throw new Error('Не авторизован');        // проверка внутри каждой функции
+  await db.post.create({ data: { title: String(formData.get('title')) } });
+  updateTag('posts');
+}
+```
+
+```tsx title="page.tsx" role="c" cap="Server Component, работает даже без JS"
+<form action={createPost}>
+  <input name="title" />
+  <button>Создать</button>
+</form>
+```
+
+- **Последовательность.** Server Actions от одного клиента выполняются по очереди. Для параллельного чтения данных они не подходят: для этого есть Server Components и route handlers.
+- **Без JS.** Форма с `action` работает до гидратации как обычная HTML-форма.
+- **Состояние.** `useActionState` даёт результат и флаг ожидания, `useOptimistic` даёт оптимистичное обновление.
+
+## Сборка, бандлы и ленивая загрузка
+
+Оригинал в документации: [Building](https://nextjs.org/docs/app/guides/building), [Package bundling](https://nextjs.org/docs/app/guides/package-bundling), [Lazy loading](https://nextjs.org/docs/app/guides/lazy-loading).
+
+`next build` один раз готовит всё, что нужно рантайму: серверный код, клиентские чанки, справочники между ними и готовые статические страницы.
+
+<Figure>
+<svg width="720" height="250" viewBox="0 0 720 250" role="img" aria-label="Конвейер сборки">
+      <defs><marker id="a18" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <rect x="10" y="90" width="130" height="60" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="75" y="116" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Исходники</text><text x="75" y="134" text-anchor="middle" fill="var(--role-f)" font-size="11.5">app/, components/</text>
+      <rect x="180" y="30" width="170" height="60" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="265" y="56" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Серверный граф</text><text x="265" y="74" text-anchor="middle" fill="var(--role-f)" font-size="11.5">без 'use client'</text>
+      <rect x="180" y="150" width="170" height="60" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="265" y="176" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Клиентский граф</text><text x="265" y="194" text-anchor="middle" fill="var(--role-f)" font-size="11.5">от 'use client'</text>
+      <rect x="400" y="10" width="300" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="550" y="40" text-anchor="middle" fill="currentColor" font-size="13">.next/server — код для Node.js</text>
+      <rect x="400" y="70" width="300" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="550" y="100" text-anchor="middle" fill="currentColor" font-size="13">готовые HTML и payload статики</text>
+      <rect x="400" y="130" width="300" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="550" y="160" text-anchor="middle" fill="currentColor" font-size="13">манифест: компонент → чанк</text>
+      <rect x="400" y="190" width="300" height="50" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="550" y="220" text-anchor="middle" fill="currentColor" font-size="13">.next/static/chunks — JS для CDN</text>
+      <path d="M140 110H160V60H178" marker-end="url(#a18)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><path d="M140 130H160V180H178" marker-end="url(#a18)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M350 50H375V35H398" marker-end="url(#a18)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><path d="M350 70H375V95H398" marker-end="url(#a18)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M350 170H375V155H398" marker-end="url(#a18)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><path d="M350 190H375V215H398" marker-end="url(#a18)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+    </svg>
+</Figure>
+
+### Как читать вывод сборки
+
+```text role="f"
+Route (app)
+┌ ○ /
+├ ● /blog/[slug]
+│   ├ /blog/hello
+│   └ /blog/world
+└ ƒ /dashboard
+
+○  (Static)   prerendered as static content
+●  (SSG)      prerendered as static HTML (uses generateStaticParams)
+ƒ  (Dynamic)  server-rendered on demand
+```
+
+### Как уменьшить клиентский JS
+
+- **Анализатор бандла** показывает, что попало в чанки. Стоит искать крупные библиотеки, затянутые через `'use client'`.
+- **Тяжёлое переносится на сервер.** Markdown-парсер, форматирование дат, подсветка кода в Server Component в браузер не попадают.
+- **Ленивая загрузка.** `next/dynamic` или `import()` выносит модуль в отдельный чанк, который грузится при первом обращении.
+
+```tsx role="d"
+import dynamic from 'next/dynamic';
+const Chart = dynamic(() => import('./Chart'), { loading: () => <p>Загрузка графика…</p> });
+```
+
+## Деплой и инфраструктура
+
+Оригинал в документации: [Self-hosting](https://nextjs.org/docs/app/guides/self-hosting), [Platforms](https://nextjs.org/docs/app/guides/deploying-to-platforms), [CDN](https://nextjs.org/docs/app/guides/cdn-caching), [PPR platform](https://nextjs.org/docs/app/guides/ppr-platform-guide).
+
+Next.js-приложение в продакшене это Node.js-сервер (`next start`), перед которым обычно стоят CDN и балансировщик, а за ним базы данных, API и общее хранилище кеша.
+
+<Figure>
+<svg width="720" height="360" viewBox="0 0 720 360" role="img" aria-label="Инфраструктура вокруг Next.js">
+      <defs><marker id="a19" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
+      <rect x="10" y="140" width="110" height="70" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="65" y="170" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Браузер</text><text x="65" y="188" text-anchor="middle" fill="var(--role-f)" font-size="11.5">показ, гидратация</text>
+      <rect x="145" y="120" width="130" height="110" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="210" y="146" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">CDN</text><text x="210" y="166" text-anchor="middle" fill="var(--role-f)" font-size="11.5">/_next/static</text><text x="210" y="182" text-anchor="middle" fill="var(--role-f)" font-size="11.5">навсегда</text><text x="210" y="198" text-anchor="middle" fill="var(--role-f)" font-size="11.5">статика, оболочки</text><text x="210" y="214" text-anchor="middle" fill="var(--role-f)" font-size="11.5">по Cache-Control</text>
+      <rect x="300" y="140" width="150" height="70" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="375" y="170" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Балансировщик</text><text x="375" y="188" text-anchor="middle" fill="var(--role-f)" font-size="11.5">без буферизации</text>
+      <rect x="480" y="40" width="140" height="60" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="550" y="66" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">next start #1</text><text x="550" y="84" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Node.js</text>
+      <rect x="480" y="145" width="140" height="60" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="550" y="171" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">next start #2</text><text x="550" y="189" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Node.js</text>
+      <rect x="480" y="260" width="140" height="70" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="550" y="286" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Общий кеш</text><text x="550" y="304" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Redis / S3</text><text x="550" y="320" text-anchor="middle" fill="var(--role-f)" font-size="11.5">через cache handler</text>
+      <rect x="640" y="90" width="70" height="70" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="675" y="122" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">БД</text><text x="675" y="140" text-anchor="middle" fill="var(--role-f)" font-size="11.5">API</text>
+      <line x1="120" y1="175" x2="143" y2="175" marker-start="url(#a19)" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <line x1="275" y1="175" x2="298" y2="175" marker-start="url(#a19)" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M450 165H465V70H478" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><path d="M450 185H478" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <path d="M550 100V143" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/><path d="M550 205V258" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
+      <path d="M620 70H660V88" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><path d="M620 175H660V162" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
+      <text x="20" y="40" fill="currentColor" font-size="13" font-weight="700">Что где хранится</text>
+      <text x="20" y="62" fill="var(--role-f)" font-size="11.5">JS-чанки — CDN, кеш навсегда (хеш в имени)</text>
+      <text x="20" y="80" fill="var(--role-f)" font-size="11.5">Готовые страницы и данные 'use cache' — общий кеш</text>
+      <text x="20" y="98" fill="var(--role-f)" font-size="11.5">Динамический рендер — инстансы next start</text>
+    </svg>
+</Figure>
+
+### Требования к окружению
+
+- **Node.js-сервер или Docker.** `output: 'standalone'` собирает минимальную папку с сервером и зависимостями, что удобно для контейнера.
+- **Стриминг.** Прокси и балансировщик не должны буферизовать ответы целиком, иначе `Suspense` и PPR теряют смысл.
+- **Несколько инстансов.** Нужен общий кеш через cache handler, иначе ISR и ревалидация рассогласуются. На всех инстансах должны совпадать build id и ключи шифрования Server Actions.
+- **CDN.** `/_next/static` отдаётся с `immutable`. HTML и payload отдаются по `Cache-Control`, который выставляет Next. Нужен заголовок `Vary: RSC`, чтобы CDN не путал HTML и payload одного URL.
+
+### Что нужно платформе для PPR
+
+1. Отдать закешированную оболочку немедленно: с CDN или из кеша origin.
+2. Параллельно запустить на origin рендер отложенных частей (resume).
+3. Склеить: после оболочки продолжить тот же ответ потоком от origin.
+
+### Какие возможности требуют сервера
+
+<Cols>
+
+**Работает без сервера (static export).** Статические страницы, клиентские компоненты, клиентская навигация, загрузка данных в браузере.
+
+**Нужен сервер.** SSR, ISR и ревалидация, PPR, Server Actions, cookies и headers, middleware и proxy, оптимизация изображений по запросу.
+
+</Cols>
+
+## SPA и статический экспорт
+
+Оригинал в документации: [SPA](https://nextjs.org/docs/app/guides/single-page-applications), [Static Exports](https://nextjs.org/docs/app/guides/static-exports).
+
+Next.js можно использовать без сервера, как генератор статического сайта или как SPA. Тогда результат сборки это папка с HTML, JS и CSS, которую можно положить на любой статический хостинг.
+
+```ts title="next.config.ts" role="f"
+export default { output: 'export' };   // next build → папка out/
+```
+
+<Cols>
+
+**Что остаётся.** Server Components выполняются на сборке. Клиентские компоненты, `<Link>` и клиентская навигация работают. Каждая страница это свой HTML-файл.
+
+**Что теряется.** Всё, что требует запроса: cookies, headers, ISR, Server Actions, динамические маршруты без `generateStaticParams`, ревалидация.
+
+</Cols>
+
+### SPA на Next.js
+
+Если данные целиком клиентские (кабинет за логином), их можно грузить в клиентских компонентах через SWR или React Query, а Next использовать для роутинга, сборки и разбиения кода. Переход от SPA к серверным возможностям потом делается постепенно, страница за страницей.
+
+<Note title="Где искать термины">Если в документации встречается незнакомое слово, его стоит искать в [Next.js Glossary](https://nextjs.org/docs/app/glossary).</Note>
+
+## Итог
+
+<Summary title="От запроса до экрана">
+<span data-role="f">Next.js решает отдельно для каждой части страницы, считать её заранее или на запрос:</span> <span data-role="c">данные запроса и некешированные данные делают часть динамической,</span> <span data-role="b">`'use cache'`, ревалидация и `Suspense` отделяют статическую оболочку от динамических дыр,</span> <span data-role="c">Server Components выполняются на сервере и отдают RSC Payload,</span> <span data-role="d">Client Components гидратируются в браузере, а клиентская навигация и кеш делают переходы быстрыми.</span>
+</Summary>
+
+Версии по тексту документации: Next.js 16 с Cache Components, React 19.
+
+## Глоссарий
+
+<Glossary>
+<Term name="SSG">Static Site Generation. HTML and payload are computed once at `next build` and served as files.</Term>
+<Term name="ISR">Incremental Static Regeneration. A static page that is recomputed in the background without a rebuild, after time or an event makes it stale.</Term>
+<Term name="PPR">Partial Prerendering. One page split into a static shell computed at build time and dynamic holes inside `Suspense` rendered per request.</Term>
+<Term name="SSR">Server-Side Rendering. The page is rendered on the server for every request.</Term>
+<Term name="CSR">Client-Side Rendering. The page is rendered in the browser after JS loads.</Term>
+<Term name="prerender">Computing HTML ahead of the request. SSG, ISR and the PPR shell are prerendering.</Term>
+<Term name="Server Component">A component that runs only on the server. The default in App Router.</Term>
+<Term name="Client Component">A component in a file that starts with `'use client'`. It runs on the server once for HTML and then in the browser.</Term>
+<Term name="RSC Payload">A compact text format of the rendered Server Component tree, with places and props of Client Components.</Term>
+<Term name="hydration">React reads the payload, compares the tree with the HTML and attaches handlers and state to Client Components.</Term>
+<Term name="server-client boundary">The place in the import graph where server code hands control to client code. Only serializable props cross it.</Term>
+<Term name="Server Function">A function marked with `'use server'` that runs on the server and is called from the client as a POST request. Server Action is a Server Function used for mutations.</Term>
+<Term name="streaming">Sending a page in parts within one HTTP response: what is ready first, then blocks that waited for data.</Term>
+<Term name="Suspense">A React boundary that shows a fallback while its content waits for data and separates dynamic parts from the rest of the page.</Term>
+<Term name="prefetch">Loading the RSC Payload of a route before the user navigates to it and storing it in the client cache.</Term>
+<Term name="Activity">A React component that hides a page instead of unmounting it, so state and refs survive navigation.</Term>
+<Term name="Cache Components">The Next.js 16 caching model: nothing is cached by default, caching is enabled with `'use cache'`.</Term>
+<Term name="revalidation">Marking cache entries stale by tag or path instead of deleting them. A stale entry is recomputed on the next read.</Term>
+<Term name="stale-while-revalidate">Serve the old value immediately while the new one is computed in the background.</Term>
+<Term name="static shell">The part of a page prerendered at build time. Dynamic parts are appended to the same response.</Term>
+<Term name="cache handler">A custom module in `next.config` that stores cache entries in a shared store such as Redis or S3 for several instances.</Term>
+<Term name="static export">A build with `output: 'export'` that produces a folder of static files and needs no server.</Term>
+</Glossary>
