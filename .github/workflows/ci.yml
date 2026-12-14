@@ -24,9 +24,20 @@ jobs:
           LEAKCHECK_TERMS: ${{ secrets.LEAKCHECK_TERMS }}
         run: node scripts/leakcheck.mjs --all
 
+  # Проверка слоёв: ui, components, modules, pages зависят только сверху вниз.
+  arch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Architecture check
+        run: node scripts/arch-check.mjs
+
   build:
     runs-on: ubuntu-latest
-    needs: leakcheck
+    needs: [leakcheck, arch]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

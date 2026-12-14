@@ -17,15 +17,29 @@
 - Технические термины английские, проза русская. Глоссарий: технические термины и определения на английском, предметные на языке страницы.
 - Живой образец всех компонентов: `src/content/notes/ru/kit.mdx`, страница `/ru/kit/`.
 
+## Копия в Obsidian vault
+
+Каждый конспект дублируется в Obsidian vault в удобном для ИИ виде: простой Markdown, перекрёстные ссылки, заметки-термины, карты тем. Правила: скилл `vault-sync`. Копию ведёт агент `vault-writer` (Sonnet). После создания или правки конспекта запускается он; `npm run vault:status` показывает, что отстало. Путь к vault лежит в `.notions.local.json` (в git не попадает). Источник правды остаётся MDX, правки в vault не вносятся.
+
 ## Компоненты
 
-Доступны в любом `.mdx` без импортов: `Code` (обычный fenced block с `title`, `role`, `mark`, `cap`), `Cols`, `Tabs`/`Tab`, `Note`, `Toggles`/`Toggle`, `Flow`, `Summary`, `Glossary`/`Term`, `Figure`, `PageLink`. Таблица Markdown оборачивается автоматически.
+Доступны в любом `.mdx` без импортов: `Code` (обычный fenced block с `title`, `role`, `mark`, `cap`), `Cols`, `Tabs`/`Tab`, `Note`, `Toggles`/`Toggle`, `Flow`, `Summary`, `Glossary`/`Term`, `Figure`, `Img`, `Video`, `PageLink`. Таблица Markdown оборачивается автоматически.
 
 Если нужен новый общий компонент, он добавляется в `src/components/content/` и `src/components/content/index.ts`, стили в `src/styles/components/`, пример в `kit.mdx`. Уникальное для одной темы пишется прямо в её `.mdx`.
 
 ## Стили
 
-Нативный CSS: слои `@layer`, `@scope` для компонентов, вложенность, container queries, `light-dark()`. Свои цвета и размеры в компонентах не пишутся, только токены из `src/styles/tokens/`.
+Нативный CSS: слои `@layer`, `@scope` для компонентов, вложенность, container queries, `light-dark()`. Свои цвета и размеры в компонентах не пишутся, только токены из `src/styles/tokens/`. Текст занимает всю ширину колонки: ограничения длины строки в символах (`ch`, `max-width` для абзацев) не вводятся, ширину задаёт только контейнер.
+
+## Архитектура компонентов
+
+Слои зависят только сверху вниз: `pages`, `layouts` → `modules` → `components` → `ui`. Нижний слой не импортирует верхний. Подробности и таблица «куда класть новое» в `docs/architecture.md`.
+
+- `src/modules/<Name>/`: самостоятельная фича со своим сценарием и данными. Публичный вход `index.ts`, снаружи импорт только как `modules/<Name>`, deep import запрещён.
+- `src/components/`: составные переиспользуемые компоненты без своего сценария (`content/` для MDX, `shell/` для оболочки сайта).
+- `src/ui/`: примитивы без знаний о домене (кнопки, переключатели, поля).
+- Общее для всех слоёв: `lib`, `i18n`, `styles`, `scripts`, `plugins`. Роутинг Astro в слои не входит.
+- Правила проверяет `npm run arch`, шаг есть и в CI. Если проверка нашла нарушение, переносится импорт или код, а не правило.
 
 ## Команды
 
@@ -35,5 +49,7 @@ npm run build         # сборка и индекс поиска
 npm run search:dev    # индекс поиска для dev-сервера (один раз)
 npm run check         # типы и проверка Astro
 npm run leakcheck     # проверка утечек проекта
+npm run arch          # проверка слоёв components, modules, ui
+npm run vault:status  # что в Obsidian vault отстало от конспектов
 npm run new -- <путь> --title "Название"
 ```

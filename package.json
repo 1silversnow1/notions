@@ -12,6 +12,8 @@
     "check": "astro check",
     "search:dev": "astro build && pagefind --site dist --output-path public/pagefind",
     "leakcheck": "node scripts/leakcheck.mjs --all",
+    "arch": "node scripts/arch-check.mjs",
+    "vault:status": "node scripts/vault-status.mjs",
     "leakcheck:staged": "node scripts/leakcheck.mjs --staged",
     "new": "node scripts/new-note.mjs",
     "prepare": "simple-git-hooks"
