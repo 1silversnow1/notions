@@ -912,16 +912,16 @@ setOpen(true)
 
 ## Что меняется с PPR
 
-Partial Prerendering соединяет оба мира в одной странице: всё, что не зависит от запроса, сохраняется на сборке как оболочка, а зависящее догружается в тот же ответ.
+Partial Prerendering соединяет оба мира в одной странице: всё, что не зависит от запроса, сохраняется на сборке как оболочка (shell), а зависящее догружается в тот же ответ.
 
 ```ts title="next.config.ts" role="b"
 export default { cacheComponents: true };
 ```
 
-- **Сборка**: рендер останавливается только на ветке с `cookies()`, если она внутри `Suspense`. Шапка, skeleton и всё статичное сохраняются как оболочка.
-- **F5 на `/notes/1`**: оболочка уходит из кеша сразу, без ожидания базы. Сервер дорендеривает отложенные ветки и дописывает их кусками в тот же ответ.
+- **Сборка**: рендер останавливается только на ветке с `cookies()`, если она внутри `Suspense`. Шапка, skeleton и всё статичное сохраняются как shell: готовый HTML без Flight. Рядом хранится postponed state.
+- **F5 на `/notes/1`**: оболочка уходит из кеша сразу, без ожидания базы. На сервере заново проходит RSC pass по всей странице (Flight нужен браузеру целиком), а SSR pass дописывает HTML только для отложенных веток в тот же ответ.
 
-Для этого `cookies()` и запросы в базу должны лежать внутри `Suspense`. Тогда перезагрузка начинается так же быстро, как открытие статической главной. Подробнее про PPR и миграцию на Cache Components: <PageLink to="fullstack/nextjs/rendering-basics" />.
+Для этого `cookies()` и запросы в базу должны лежать внутри `Suspense`. Тогда перезагрузка начинается так же быстро, как открытие статической главной. Подробнее про PPR и миграцию на Cache Components: <PageLink to="fullstack/nextjs/rendering-basics" />. Какие pass выполняются на сборке и на запросе: <PageLink to="fullstack/nextjs/rsc-payload" />.
 
 ## Настоящий запуск
 
@@ -1168,5 +1168,5 @@ $RC=function(a,b){if(b=document.getElementById(b))(a=document.getElementById(a))
 <Term name="hydration">The first render in the browser over existing server HTML: React builds Fiber nodes, links them to existing DOM nodes and attaches event handlers.</Term>
 <Term name="Suspense boundary">A part of the tree that shows a fallback while a child waits for data. In streaming SSR it is a placeholder that is replaced when the content arrives.</Term>
 <Term name="soft navigation">A client-side transition where the router requests only the RSC payload of the new page and React updates the DOM without a document load.</Term>
-<Term name="PPR">Partial Prerendering: a static shell saved at build time, with dynamic branches streamed into the same response.</Term>
+<Term name="PPR">Partial Prerendering: a shell (ready HTML without Flight) saved at build time, with dynamic branches streamed into the same response. On a request the RSC pass runs over the whole page; the SSR pass writes HTML only for the dynamic branches.</Term>
 </Glossary>

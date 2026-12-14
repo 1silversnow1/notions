@@ -57,7 +57,7 @@ Next.js не заставляет выбирать «статический са
 | --- | --- | --- |
 | SSG, Static Site Generation | Статическая генерация. HTML и payload страницы считаются один раз при `next build` и лежат файлами: на диске сервера или на CDN. На запрос файл отдаётся как есть, компоненты не вызываются. Данные берутся на момент сборки. | Документация, лендинги, блоги. |
 | ISR, Incremental Static Regeneration | Инкрементальная регенерация. Это SSG, где готовая страница пересчитывается без пересборки. Устаревшей её делает время (`cacheLife`, `revalidate`) или событие (`revalidateTag`), а пересчёт запускает запрос: он получает старую версию сразу, а новая считается в фоне для следующего запроса. Нет запросов, нет пересчёта. Страницы, которых не было на сборке, генерируются при первом запросе. | Каталоги, статьи, которые иногда меняются. |
-| PPR, Partial Prerendering | Частичный пререндер. Одна страница делится на статическую оболочку, посчитанную на сборке, и динамические «дыры» внутри `Suspense`. Оболочка уходит сразу, дыры рендерятся на запрос и дописываются в тот же ответ. | Карточка товара с персональной корзиной. |
+| PPR, Partial Prerendering | Частичный пререндер. Одна страница делится на shell и динамические «дыры» внутри `Suspense`. Shell это готовый HTML без Flight, его при сборке собирает `react-dom/server` для части страницы, не зависящей от запроса. Shell уходит сразу из файла. На запросе заново проходит RSC pass по всей странице, а HTML дыр дописывается в тот же ответ. | Карточка товара с персональной корзиной. |
 | SSR, Server-Side Rendering | Рендер на сервере на каждый запрос. Можно читать cookies и заголовки, данные всегда свежие. HTML отдаётся потоком по мере готовности, но первый байт ждёт всех данных вне `Suspense`. | Личный кабинет, поиск, персональная лента. |
 | CSR, Client-Side Rendering | Рендер в браузере после загрузки JS, так работает обычное SPA. В Next.js это клиентские компоненты, которые сами грузят данные, или проект целиком в режиме static export. | Админки и интерфейсы за логином. |
 | Пререндер | Общее слово для «посчитать HTML заранее, до запроса». SSG, ISR и оболочка PPR это виды пререндера. SSR и CSR нет: там рендер происходит в момент запроса или в браузере. | Не отдельная стратегия, а общее название. |
@@ -729,7 +729,7 @@ async function getPost(slug: string) {
 
 Оригинал в документации: [Optimizing the static shell](https://nextjs.org/docs/app/guides/optimizing-the-static-shell).
 
-Partial Prerendering соединяет SSG и стриминг в одной странице. Всё, что не зависит от запроса, пререндерится на сборке в оболочку. Динамические части рендерятся на запрос и дописываются в тот же ответ.
+Partial Prerendering соединяет SSG и стриминг в одной странице. Всё, что не зависит от запроса, пререндерится на сборке в оболочку (shell): это готовый HTML без Flight. Рядом хранится postponed state (в `.meta`): состояние `react-dom/server` для продолжения и кеш `'use cache'`. Динамические части считаются на запросе, а их HTML дописывается в тот же ответ. Какие pass выполняются на сборке и на запросе, разобрано на странице <PageLink to="fullstack/nextjs/rsc-payload" />.
 
 <Figure>
 <svg width="720" height="230" viewBox="0 0 720 230" role="img" aria-label="Оболочка и дыры">
@@ -740,8 +740,8 @@ Partial Prerendering соединяет SSG и стриминг в одной с
       <rect x="226" y="104" width="174" height="90" rx="6" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" stroke-dasharray="5 4"/><text x="313" y="140" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">дыра: корзина</text><text x="313" y="158" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Suspense + cookies()</text><text x="313" y="176" text-anchor="middle" fill="var(--role-f)" font-size="11.5">в оболочке — skeleton</text>
       <text x="450" y="60" fill="currentColor" font-size="13" font-weight="700">На запрос</text>
       <text x="450" y="88" fill="currentColor" font-size="13">1. Оболочка уходит сразу</text>
-      <text x="450" y="112" fill="currentColor" font-size="13">2. Сервер рендерит только дыры</text>
-      <text x="450" y="136" fill="currentColor" font-size="13">3. HTML дыр дописывается</text>
+      <text x="450" y="112" fill="currentColor" font-size="13">2. RSC pass: вся страница</text>
+      <text x="450" y="136" fill="currentColor" font-size="13">3. SSR pass: HTML дыр дописывается</text>
       <text x="466" y="154" fill="currentColor" font-size="13">в тот же ответ</text>
       <text x="450" y="182" fill="var(--role-f)" font-size="11.5">TTFB как у статики,</text>
       <text x="450" y="198" fill="var(--role-f)" font-size="11.5">персональность как у SSR</text>
@@ -928,7 +928,7 @@ Next.js-приложение в продакшене это Node.js-сервер
 ### Что нужно платформе для PPR
 
 1. Отдать закешированную оболочку немедленно: с CDN или из кеша origin.
-2. Параллельно запустить на origin рендер отложенных частей (resume).
+2. Параллельно запустить на origin RSC pass для всей страницы с postponed state и кешем `'use cache'`, а затем продолжить SSR pass с места в postponed state (resume). Подробности в <PageLink to="fullstack/nextjs/rsc-payload" />.
 3. Склеить: после оболочки продолжить тот же ответ потоком от origin.
 
 ### Какие возможности требуют сервера
@@ -978,7 +978,7 @@ export default { output: 'export' };   // next build → папка out/
 <Glossary>
 <Term name="SSG">Static Site Generation. HTML and payload are computed once at `next build` and served as files.</Term>
 <Term name="ISR">Incremental Static Regeneration. A static page that is recomputed in the background without a rebuild, after time or an event makes it stale.</Term>
-<Term name="PPR">Partial Prerendering. One page split into a static shell computed at build time and dynamic holes inside `Suspense` rendered per request.</Term>
+<Term name="PPR">Partial Prerendering. One page split into a shell (ready HTML without Flight, built at build time) and dynamic holes inside `Suspense`. On a request the RSC pass runs over the whole page and the SSR pass writes HTML only for the holes.</Term>
 <Term name="SSR">Server-Side Rendering. The page is rendered on the server for every request.</Term>
 <Term name="CSR">Client-Side Rendering. The page is rendered in the browser after JS loads.</Term>
 <Term name="prerender">Computing HTML ahead of the request. SSG, ISR and the PPR shell are prerendering.</Term>
@@ -995,7 +995,7 @@ export default { output: 'export' };   // next build → папка out/
 <Term name="Cache Components">The Next.js 16 caching model: nothing is cached by default, caching is enabled with `'use cache'`.</Term>
 <Term name="revalidation">Marking cache entries stale by tag or path instead of deleting them. A stale entry is recomputed on the next read.</Term>
 <Term name="stale-while-revalidate">Serve the old value immediately while the new one is computed in the background.</Term>
-<Term name="static shell">The part of a page prerendered at build time. Dynamic parts are appended to the same response.</Term>
+<Term name="static shell">Ready HTML without Flight, built by <code>react-dom/server</code> at build time for the part of a page that does not depend on the request. It is stored next to a postponed state in <code>.meta</code>. Dynamic parts are appended to the same response.</Term>
 <Term name="cache handler">A custom module in `next.config` that stores cache entries in a shared store such as Redis or S3 for several instances.</Term>
 <Term name="static export">A build with `output: 'export'` that produces a folder of static files and needs no server.</Term>
 </Glossary>
