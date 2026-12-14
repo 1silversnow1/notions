@@ -120,6 +120,16 @@ export async function localesOf(slug: string): Promise<Locale[]> {
   return found
 }
 
+/** Языки, на которых у страницы есть настоящий текст (не заглушка). Нужны сообщению «страница не переведена». */
+export async function contentLocalesOf(slug: string): Promise<Locale[]> {
+  const found: Locale[] = []
+  for (const locale of locales) {
+    const node = await findNode(locale, slug)
+    if (node?.entry?.body?.trim()) found.push(locale)
+  }
+  return found
+}
+
 /** Цепочка от группы до узла для хлебных крошек. */
 export const trail = (node: NoteNode): NoteNode[] => {
   const chain: NoteNode[] = []
