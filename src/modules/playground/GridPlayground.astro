@@ -1,0 +1,20 @@
+---
+/**
+ * Песочница CSS Grid: сцена с контролами, оверлей линий и размеров треков, вывод CSS и HTML.
+ * Всё строится в браузере по описаниям из grid/, разметка страницы только каркас.
+ * demo выбирает стартовую демо-сцену по id (например `template-areas`).
+ */
+interface Props {
+  demo?: string
+}
+const { demo } = Astro.props
+---
+
+<div class="playground" data-playground="grid" data-demo={demo} data-pagefind-ignore>
+  <noscript><p class="playground__nojs">Песочница работает только с включённым JavaScript.</p></noscript>
+</div>
+
+<script>
+  import { mountGridPlayground } from './grid/mount'
+  document.querySelectorAll<HTMLElement>('[data-playground="grid"]').forEach(mountGridPlayground)
+</script>

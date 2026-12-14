@@ -2,6 +2,7 @@
 @layer components {
   @scope (.tabs) {
     :scope {
+      margin-block: var(--block-gap);
       min-inline-size: 0;
     }
 

@@ -12,10 +12,13 @@ import Figure from './Figure.astro'
 import Table from './Table.astro'
 import PageLink from './PageLink.astro'
 import Flow from './Flow.astro'
+import Img from './Img.astro'
+import Video from './Video.astro'
 
 /**
  * Компоненты, доступные в любом .mdx без импортов.
- * Страница передаёт их в <Content components={mdxComponents} />.
+ * Здесь только компоненты слоя components. Компоненты модулей добавляет src/layouts/mdx-components.ts:
+ * слой components не импортирует модули. Страница передаёт итоговую карту в <Content components={...} />.
  * Новый компонент для конспектов добавляется здесь, стили в src/styles/components/.
  */
 export const mdxComponents = {
@@ -33,6 +36,8 @@ export const mdxComponents = {
   Figure,
   PageLink,
   Flow,
+  Img,
+  Video,
   // Подмена HTML-элементов из Markdown
   table: Table,
 }

@@ -1,0 +1,29 @@
+---
+/**
+ * Картинка из public/ с рамкой и подписью: <Img src="/img/css/flexbox/flex-grow.png" alt="..." width="28rem" caption="..." />.
+ * src это путь от public/ (с base), внешние https:// остаются как есть.
+ * width это максимальная ширина: меньше контейнера не растягивается, больше сжимается до него.
+ * Клик открывает оригинал в новой вкладке.
+ */
+import { withBase } from '../../lib/url'
+
+interface Props {
+  src: string
+  alt: string
+  width?: string
+  caption?: string
+}
+const { src, alt, width = '28rem', caption } = Astro.props
+
+if (!alt || !alt.trim()) {
+  throw new Error(`Img: у картинки «${src}» нет alt. Опиши, что на ней изображено, в атрибуте alt.`)
+}
+const href = /^https?:\/\//.test(src) ? src : withBase(src)
+---
+
+<figure class="img" style={`--img-width: ${width}`}>
+  <a class="img__link" href={href} target="_blank" rel="noopener">
+    <img class="img__pic" src={href} alt={alt} loading="lazy" decoding="async" />
+  </a>
+  {caption && <figcaption class="img__cap">{caption}</figcaption>}
+</figure>

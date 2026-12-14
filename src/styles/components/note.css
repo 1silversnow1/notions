@@ -2,13 +2,13 @@
 @layer components {
   @scope (.note) {
     :scope {
+      margin-block: var(--block-gap);
       --tone: var(--accent);
-      padding: var(--space-3) var(--space-4);
+      padding: var(--pad-box-y) var(--pad-box-x);
       border: 1px solid color-mix(in oklab, var(--tone) 35%, var(--border));
       border-inline-start: 4px solid var(--tone);
       border-radius: var(--radius-m);
       background: color-mix(in oklab, var(--tone) 8%, var(--surface));
-      max-inline-size: var(--prose-max);
 
       &[data-kind='warn'] { --tone: var(--warn); }
       &[data-kind='bad'] { --tone: var(--bad); }

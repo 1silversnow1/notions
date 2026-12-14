@@ -1,20 +1,20 @@
 ---
 import { trail, type NoteNode } from '../../lib/notes'
 import { noteUrl } from '../../lib/url'
+import { t } from '../../i18n/ui'
+import type { Locale } from '../../i18n/config'
 
 interface Props {
   node?: NoteNode
+  locale: Locale
 }
-const { node } = Astro.props
+const { node, locale } = Astro.props
 const items = node ? trail(node) : []
 ---
 
-{
-  items.length > 0 && (
-    <ol class="crumbs">
-      {items.map((item, i) => (
-        <li>{i === items.length - 1 ? item.title : <a href={noteUrl(item.locale, item.slug)}>{item.title}</a>}</li>
-      ))}
-    </ol>
-  )
-}
+<ol class="crumbs">
+  <li>{items.length === 0 ? t(locale, 'site.title') : <a href={noteUrl(locale)}>{t(locale, 'site.title')}</a>}</li>
+  {items.map((item, i) => (
+    <li>{i === items.length - 1 ? item.title : <a href={noteUrl(item.locale, item.slug)}>{item.title}</a>}</li>
+  ))}
+</ol>

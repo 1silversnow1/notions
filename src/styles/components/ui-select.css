@@ -1,0 +1,30 @@
+/* Список с подписью. Сам select родной, поэтому выбор работает с клавиатуры и в мобильных пикерах. */
+@layer components {
+  @scope (.ui-select) {
+    :scope {
+      display: grid;
+      gap: var(--space-1);
+      min-inline-size: 0;
+    }
+
+    .ui-select__label {
+      font: var(--weight-regular) var(--text-xs) / var(--leading-snug) var(--font-mono);
+      color: var(--text);
+    }
+
+    .ui-select__input {
+      inline-size: 100%;
+      box-sizing: border-box;
+      min-block-size: var(--size-control-s);
+      padding: var(--space-1) var(--space-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-s);
+      background: var(--surface-2);
+      color: var(--text);
+      font: var(--weight-regular) var(--text-s) / var(--leading-snug) var(--font-mono);
+
+      &:hover { border-color: var(--border-strong); }
+      &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    }
+  }
+}

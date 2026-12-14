@@ -1,0 +1,53 @@
+/* Общие стили схем css-visuals. Только токены проекта. */
+  @layer components {
+    @scope (.css-vis) {
+      :scope {
+        margin-block: var(--block-gap);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-m);
+        background: var(--surface);
+        padding: var(--space-4);
+      }
+      .css-vis__controls {
+        display: grid;
+        gap: var(--space-2) var(--space-6);
+        grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+      }
+      .css-vis__ctl {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        gap: var(--space-1) var(--space-3);
+        align-items: center;
+        font-size: var(--text-s);
+      }
+      .css-vis__ctl input { grid-column: 1 / -1; grid-row: 2; width: 100%; accent-color: var(--accent); }
+      .css-vis__val { font-family: var(--font-mono); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+      .css-vis__stage { overflow-x: auto; margin-block-start: var(--space-3); }
+      .css-vis__stage svg { display: block; width: 100%; min-width: 34rem; height: auto; }
+      .css-vis__read {
+        display: grid;
+        gap: var(--space-1);
+        margin: var(--space-3) 0 0;
+        font-size: var(--text-s);
+        color: var(--text-muted);
+      }
+      .css-vis__read span { font-family: var(--font-mono); }
+
+      .t { fill: currentColor; font-size: 14px; font-family: var(--font-sans); }
+      .t--muted { fill: var(--text-muted); font-size: 13px; }
+      .t--warn { fill: var(--warn); }
+      .t--bad { fill: var(--bad); }
+      .box { fill: none; stroke: var(--border-strong); stroke-width: 1.5; stroke-dasharray: 5 4; }
+      .item { stroke-width: 1.5; }
+      .item--0 { fill: var(--role-a-bg); stroke: var(--role-a); }
+      .item--1 { fill: var(--role-d-bg); stroke: var(--role-d); }
+      .gain { fill: color-mix(in oklab, var(--good) 30%, transparent); stroke: var(--good); stroke-width: 1.5; }
+      .free { stroke: var(--warn); stroke-width: 1; }
+      .empty { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 3 3; }
+      .t--code { font-family: var(--font-mono); fill: currentColor; }
+      .over { stroke: var(--bad); stroke-width: 1; }
+      .hatch { stroke-width: 2; }
+      .hatch--warn { stroke: color-mix(in oklab, var(--warn) 45%, transparent); }
+      .hatch--bad { stroke: color-mix(in oklab, var(--bad) 45%, transparent); }
+    }
+  }

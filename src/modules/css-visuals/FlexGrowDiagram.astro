@@ -1,0 +1,135 @@
+---
+/**
+ * Интерактивная схема «Как работает flex-grow».
+ * Ползунки меняют ширину контейнера и flex-grow двух секций. Раскладку считает flex-grow.ts
+ * по формулам CSS, а на SVG рисуется результат: свободное место и то, как оно делится.
+ */
+interface Props {
+  /** Ширины двух элементов (width при flex-basis: auto). */
+  widths?: [number, number]
+  /** Стартовые flex-grow двух элементов. */
+  grow?: [number, number]
+  /** Стартовая ширина контейнера. */
+  container?: number
+}
+import './vis.css'
+const { widths = [100, 300], grow = [2, 1], container = 700 } = Astro.props
+const MAX = 900
+---
+
+<div class="css-vis" data-flex-grow data-widths={widths.join(',')} data-max={MAX}>
+  <div class="css-vis__controls">
+    <label class="css-vis__ctl">
+      <span class="css-vis__name">Ширина контейнера</span>
+      <input type="range" min="200" max={MAX} step="10" value={container} data-ctl="container" />
+      <output class="css-vis__val" data-out="container">{container}px</output>
+    </label>
+    <label class="css-vis__ctl">
+      <span class="css-vis__name"><code>section</code> flex-grow</span>
+      <input type="range" min="0" max="5" step="0.5" value={grow[0]} data-ctl="grow0" />
+      <output class="css-vis__val" data-out="grow0">{grow[0]}</output>
+    </label>
+    <label class="css-vis__ctl">
+      <span class="css-vis__name"><code>aside</code> flex-grow</span>
+      <input type="range" min="0" max="5" step="0.5" value={grow[1]} data-ctl="grow1" />
+      <output class="css-vis__val" data-out="grow1">{grow[1]}</output>
+    </label>
+  </div>
+  <div class="css-vis__stage">
+    <svg viewBox="0 0 940 230" role="img" aria-label="Схема раздачи свободного места между flex-элементами" data-svg></svg>
+  </div>
+  <p class="css-vis__read" data-read aria-live="polite"></p>
+</div>
+
+<script>
+  import { resolveFlex } from './flex-grow'
+
+  const fmt = (n: number) => String(Math.round(n * 10) / 10)
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-flex-grow]')) {
+    const widths = (root.dataset.widths ?? '100,300').split(',').map(Number)
+    const svg = root.querySelector<SVGSVGElement>('[data-svg]')!
+    const read = root.querySelector<HTMLElement>('[data-read]')!
+    const ctl = (name: string) => root.querySelector<HTMLInputElement>(`[data-ctl="${name}"]`)!
+    const out = (name: string) => root.querySelector<HTMLElement>(`[data-out="${name}"]`)!
+    const names = ['section', 'aside']
+    const X = 20
+
+    function draw() {
+      const container = Number(ctl('container').value)
+      const grows = [Number(ctl('grow0').value), Number(ctl('grow1').value)]
+      out('container').textContent = `${container}px`
+      out('grow0').textContent = String(grows[0])
+      out('grow1').textContent = String(grows[1])
+
+      const items = widths.map((w, i) => ({ basis: w, grow: grows[i], shrink: 1 }))
+      const r = resolveFlex(items, container)
+      const sumBasis = widths.reduce((a, b) => a + b, 0)
+
+      let s = ''
+      const H = 56
+      // Строка 1: размеры до раздачи
+      s += `<text class="t t--muted" x="${X}" y="22">До раздачи: width у каждого, flex-basis: auto</text>`
+      s += `<rect class="box" x="${X}" y="32" width="${container}" height="${H}" rx="6"/>`
+      let x = X
+      widths.forEach((w, i) => {
+        s += `<rect class="item item--${i}" x="${x}" y="36" width="${w}" height="${H - 8}" rx="4"/>`
+        s += `<text class="t" x="${x + w / 2}" y="${36 + (H - 8) / 2 + 5}" text-anchor="middle">${names[i]} ${w}px</text>`
+        x += w
+      })
+      if (r.free > 0) {
+        s += `<rect class="free" x="${X + sumBasis}" y="36" width="${r.free}" height="${H - 8}" rx="4" fill="url(#hatch-warn)"/>`
+        s += `<text class="t t--warn" x="${X + sumBasis + r.free / 2}" y="${36 + (H - 8) / 2 + 5}" text-anchor="middle">${r.free >= 90 ? `свободно ${fmt(r.free)}px` : fmt(r.free)}</text>`
+      } else if (r.free < 0) {
+        s += `<rect class="over" x="${X + container}" y="36" width="${-r.free}" height="${H - 8}" rx="4" fill="url(#hatch-bad)"/>`
+        s += `<text class="t t--bad" x="${X + container + 6}" y="${36 + H + 14}">не помещается ${fmt(-r.free)}px</text>`
+      }
+
+      // Строка 2: итог
+      const y2 = 140
+      s += `<text class="t t--muted" x="${X}" y="${y2 - 10}">После: ${r.mode === 'grow' ? 'flex-grow делит свободное место' : r.mode === 'shrink' ? 'flex-shrink отнимает нехватку' : 'ничего не меняется'}</text>`
+      s += `<rect class="box" x="${X}" y="${y2}" width="${container}" height="${H}" rx="6"/>`
+      x = X
+      r.sizes.forEach((w, i) => {
+        const base = Math.min(w, widths[i])
+        s += `<rect class="item item--${i}" x="${x}" y="${y2 + 4}" width="${w}" height="${H - 8}" rx="4"/>`
+        if (r.delta[i] > 0) {
+          s += `<rect class="gain" x="${x + widths[i]}" y="${y2 + 4}" width="${r.delta[i]}" height="${H - 8}" rx="4"/>`
+        }
+        const sign = r.delta[i] > 0 ? '+' : r.delta[i] < 0 ? '' : ''
+        const extra = r.delta[i] === 0 ? '' : ` (${sign}${fmt(r.delta[i])})`
+        const cx = r.delta[i] > 0 ? (r.delta[i] >= widths[i] ? x + widths[i] + r.delta[i] / 2 : x + widths[i] / 2) : x + w / 2
+        const room = r.delta[i] > 0 ? Math.max(r.delta[i], widths[i]) : w
+        s += `<text class="t" x="${cx}" y="${y2 + 4 + (H - 8) / 2 + 5}" text-anchor="middle">${room >= 140 ? `${names[i]} ${fmt(w)}px${extra}` : fmt(w)}</text>`
+        x += w
+        void base
+      })
+      svg.innerHTML =
+        `<defs><pattern id="hatch-warn" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" class="hatch hatch--warn"/></pattern>` +
+        `<pattern id="hatch-bad" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" class="hatch hatch--bad"/></pattern></defs>` +
+        s
+
+      // Текстовая раскладка расчёта
+      const lines: string[] = []
+      lines.push(`Свободное место: ${container} − (${widths.join(' + ')}) = ${fmt(r.free)}px.`)
+      if (r.mode === 'grow') {
+        const sum = grows[0] + grows[1]
+        const share = sum < 1 ? `${fmt(r.free)} × ${sum}` : fmt(r.free)
+        names.forEach((n, i) => {
+          lines.push(`${n}: ${share} × ${grows[i]}/${sum} = ${fmt(r.delta[i])}px, итог ${fmt(r.sizes[i])}px.`)
+        })
+      } else if (r.mode === 'shrink') {
+        lines.push(`Места не хватает, поэтому работает flex-shrink: нехватка делится пропорционально ширине, умноженной на flex-shrink (в схеме он равен 1).`)
+        names.forEach((n, i) => lines.push(`${n}: ${fmt(r.delta[i])}px, итог ${fmt(r.sizes[i])}px.`))
+      } else if (r.free > 0) {
+        lines.push('У обоих flex-grow равен 0, поэтому элементы остаются при своей ширине, а свободное место пустует.')
+      } else {
+        lines.push('Места ровно столько, сколько занимают элементы, делить нечего.')
+      }
+      read.innerHTML = lines.map((l) => `<span>${l}</span>`).join('')
+    }
+
+    root.querySelectorAll('input').forEach((i) => i.addEventListener('input', draw))
+    draw()
+  }
+</script>

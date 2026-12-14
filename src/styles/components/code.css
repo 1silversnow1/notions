@@ -5,6 +5,7 @@
 @layer components {
   @scope (.code-wrap) {
     :scope {
+      margin-block: var(--block-gap);
       min-inline-size: 0;
     }
 
@@ -41,7 +42,7 @@
       padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
       border-block-end: 1px solid var(--border);
       background: var(--surface-2);
-      min-block-size: 2.1rem;
+      min-block-size: var(--size-control-s);
     }
 
     .code__title {
@@ -55,7 +56,7 @@
 
     .code__copy {
       margin-inline-start: auto;
-      padding: 0.15rem 0.55rem;
+      padding: var(--space-1) var(--space-2);
       border-radius: var(--radius-s);
       font-size: var(--text-xs);
       color: var(--text-muted);

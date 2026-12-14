@@ -1,0 +1,32 @@
+---
+/**
+ * Карточка-ссылка на видео: <Video url="https://www.youtube.com/watch?v=..." title="Название" channel="Автор" />.
+ * Это не плеер и не iframe: страница не делает запросов к внешним сайтам, ролик открывается в новой вкладке.
+ * Параметры в url (t=, ab_channel и другие) остаются в ссылке как есть.
+ */
+interface Props {
+  url: string
+  title: string
+  channel?: string
+}
+const { url, title, channel } = Astro.props
+
+if (!title || !title.trim()) {
+  throw new Error(`Video: у ролика «${url}» нет title. Укажи название ролика в атрибуте title.`)
+}
+if (!url || !/^https?:\/\//.test(url)) {
+  throw new Error(`Video: url «${url}» должен быть полным адресом, который начинается с https://.`)
+}
+const host = new URL(url).hostname.replace(/^www\./, '')
+const source = /(^|\.)(youtube\.com|youtu\.be)$/.test(host) ? 'YouTube' : host
+---
+
+<a class="video" href={url} target="_blank" rel="noopener">
+  <span class="video__icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="16" height="16"><path d="M8 5.5v13l11-6.5z" fill="currentColor" /></svg>
+  </span>
+  <span class="video__text">
+    <span class="video__title">{title}</span>
+    <span class="video__meta">{channel ? `${channel} · ${source}` : source}</span>
+  </span>
+</a>

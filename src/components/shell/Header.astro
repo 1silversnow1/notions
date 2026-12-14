@@ -17,14 +17,16 @@ const { locale, node, slug } = Astro.props
   <button class="header__menu" type="button" data-sidebar-toggle aria-label={t(locale, 'menu.open')}>
     <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14" /></svg>
   </button>
-  <div class="header__crumbs"><Breadcrumbs node={node} /></div>
+  <div class="header__crumbs"><Breadcrumbs node={node} locale={locale} /></div>
   <div class="header__actions">
     <button class="header__search" type="button" data-search-open>
       <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5" /><path d="m13 13 4 4" /></svg>
-      <span>{t(locale, 'search.open')}</span>
+      <span class="header__search-label">{t(locale, 'search.open')}</span>
       <kbd class="header__kbd">⌘K</kbd>
     </button>
     <LangSwitch locale={locale} slug={slug} />
-    <button class="header__btn" type="button" data-theme-toggle aria-label={t(locale, 'theme.toggle')} title={t(locale, 'theme.toggle')}>◐</button>
+    <button class="header__btn" type="button" data-theme-toggle aria-label={t(locale, 'theme.toggle')} title={t(locale, 'theme.toggle')}>
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10" cy="10" r="7" /><path d="M10 3a7 7 0 0 1 0 14Z" fill="currentColor" /></svg>
+    </button>
   </div>
 </header>

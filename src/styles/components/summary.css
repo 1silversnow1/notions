@@ -2,7 +2,8 @@
 @layer components {
   @scope (.summary) {
     :scope {
-      padding: var(--space-4) var(--space-5);
+      margin-block: var(--block-gap);
+      padding: var(--space-4) var(--pad-panel);
       border: 1px solid var(--border-strong);
       border-radius: var(--radius-l);
       background: var(--surface);
