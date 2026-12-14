@@ -28,3 +28,6 @@ public/pagefind/
 
 # local-only leak check terms (never commit)
 .leakcheck.local.json
+
+# local path to the Obsidian vault (never commit)
+.notions.local.json
