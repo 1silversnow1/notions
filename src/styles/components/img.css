@@ -1,0 +1,31 @@
+/* Картинка с рамкой и подписью. Прижата к левому краю колонки, шире width и шире контейнера не бывает. */
+@layer components {
+  @scope (.img) {
+    :scope {
+      margin-block: var(--block-gap);
+      margin-inline: 0;
+      inline-size: fit-content;
+      max-inline-size: min(100%, var(--img-width, 28rem));
+    }
+
+    .img__link {
+      display: block;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-m);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .img__pic {
+      display: block;
+      max-inline-size: 100%;
+      block-size: auto;
+    }
+
+    .img__cap {
+      margin-block-start: var(--space-3);
+      font-size: var(--text-s);
+      color: var(--text-muted);
+    }
+  }
+}

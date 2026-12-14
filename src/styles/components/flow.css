@@ -5,6 +5,7 @@
 @layer components {
   @scope (.flow) {
     :scope {
+      margin-block: var(--block-gap);
       border: 1px solid var(--border);
       border-radius: var(--radius-l);
       background: var(--surface);
@@ -52,7 +53,7 @@
       border: 1px dashed color-mix(in oklab, var(--c) 40%, var(--border));
       border-radius: var(--radius-m);
       background: color-mix(in oklab, var(--c) 5%, transparent);
-      margin-block: 0.2rem;
+      margin-block: var(--space-1);
       padding: var(--space-1) var(--space-3);
       font-size: var(--text-xs);
       color: var(--text-muted);
@@ -92,7 +93,7 @@
       z-index: 1;
       align-self: end;
       justify-self: center;
-      margin-block-end: 0.7rem;
+      margin-block-end: var(--space-3);
       min-inline-size: 5.5rem;
       max-inline-size: 100%;
       padding: var(--space-2) var(--space-3);
@@ -123,7 +124,7 @@
     .flow__panel {
       display: grid;
       gap: var(--space-3);
-      padding: var(--space-4) var(--space-5);
+      padding: var(--space-4) var(--pad-panel);
       border-block-start: 1px solid var(--border);
       background: var(--surface-2);
     }
@@ -142,7 +143,6 @@
     }
 
     .flow__text {
-      max-inline-size: var(--prose-max);
 
       & code {
         font-size: 0.88em;
@@ -160,19 +160,46 @@
       flex-wrap: wrap;
     }
 
-    .flow__btn {
-      padding: var(--space-2) var(--space-4);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius-m);
-      background: var(--surface);
+    /*
+     * Кнопки навигации и кружки шагов: общая основа (высота, граница, hover, focus),
+     * различаются только формой и акцентом на текущем состоянии.
+     */
+    .flow__btn,
+    .flow__dot {
+      --ctl-bg: var(--surface);
+      --ctl-fg: var(--text);
+      --ctl-border: var(--border-strong);
+      display: inline-grid;
+      place-items: center;
+      block-size: var(--size-control-m);
+      border: 1px solid var(--ctl-border);
+      background: var(--ctl-bg);
+      color: var(--ctl-fg);
       font-weight: var(--weight-medium);
+      transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
 
-      &:hover:not(:disabled) { background: var(--surface-hover); }
+      &:hover:not(:disabled, [aria-current], [data-primary]) {
+        --ctl-bg: var(--surface-hover);
+        --ctl-border: var(--text-muted);
+      }
+      &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       &:disabled { opacity: 0.45; cursor: default; }
+    }
+
+    .flow__btn {
+      padding-inline: var(--space-4);
+      border-radius: var(--radius-m);
+
       &[data-primary] {
-        background: var(--text);
-        color: var(--bg);
-        border-color: var(--text);
+        --ctl-bg: var(--text);
+        --ctl-fg: var(--bg);
+        --ctl-border: var(--text);
+
+        /* При наведении кнопка чуть светлеет, текст остаётся читаемым */
+        &:hover:not(:disabled) {
+          --ctl-bg: color-mix(in oklab, var(--text) 82%, var(--bg));
+          --ctl-border: color-mix(in oklab, var(--text) 82%, var(--bg));
+        }
       }
     }
 
@@ -184,17 +211,15 @@
     }
 
     .flow__dot {
-      inline-size: 1.7rem;
-      block-size: 1.7rem;
+      inline-size: var(--size-control-m);
       border-radius: 50%;
-      border: 1px solid var(--border-strong);
       font-size: var(--text-xs);
-      color: var(--text-muted);
+      --ctl-fg: var(--text-muted);
 
       &[aria-current='step'] {
-        background: var(--text);
-        color: var(--bg);
-        border-color: var(--text);
+        --ctl-bg: var(--text);
+        --ctl-fg: var(--bg);
+        --ctl-border: var(--text);
       }
     }
   }

@@ -1,0 +1,20 @@
+---
+/**
+ * Песочница CSS Flexbox: сцена с контролами, оверлей осей и размеров, вывод CSS и HTML.
+ * Всё строится в браузере по описаниям из flex/, разметка страницы только каркас.
+ * demo выбирает стартовую демо-сцену по id (например `justify-content`).
+ */
+interface Props {
+  demo?: string
+}
+const { demo } = Astro.props
+---
+
+<div class="playground" data-playground="flex" data-demo={demo} data-pagefind-ignore>
+  <noscript><p class="playground__nojs">Песочница работает только с включённым JavaScript.</p></noscript>
+</div>
+
+<script>
+  import { mountFlexPlayground } from './flex/mount'
+  document.querySelectorAll<HTMLElement>('[data-playground="flex"]').forEach(mountFlexPlayground)
+</script>

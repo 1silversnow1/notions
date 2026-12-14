@@ -13,10 +13,12 @@ const { nodes } = Astro.props
     {nodes.map((node) => (
       <li>
         <a class="card" href={noteUrl(node.locale, node.slug)} data-stub={node.status === 'stub' ? '' : undefined}>
-          <span class="card__icon" aria-hidden="true">{node.icon ?? '📄'}</span>
-          <span class="card__title">{node.title}</span>
-          {node.description && <span class="card__meta">{node.description}</span>}
-          {node.children.length > 0 && <span class="card__meta">{node.children.length}</span>}
+          <span class="card__head">
+            <span class="card__icon" aria-hidden="true">{node.icon ?? '📄'}</span>
+            <span class="card__title">{node.title}</span>
+            {node.children.length > 0 && <span class="card__count" title={String(node.children.length)}>{node.children.length}</span>}
+          </span>
+          {node.description && <span class="card__desc">{node.description}</span>}
         </a>
       </li>
     ))}

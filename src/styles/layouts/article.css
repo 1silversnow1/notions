@@ -3,11 +3,9 @@
   .page {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-6);
-    padding-inline: var(--gutter);
-    padding-block: var(--space-6) var(--space-8);
-    max-inline-size: var(--content-max);
-    margin-inline: auto;
+    gap: var(--gap-columns);
+    padding-inline: var(--pad-page-x);
+    padding-block: var(--pad-page-top) var(--pad-page-bottom);
   }
 
   @media (min-width: 82rem) {
@@ -17,14 +15,16 @@
     }
   }
 
+  /* Статья прижата к началу (flex-start), оглавление остаётся у правого края окна */
   .article {
     min-inline-size: 0;
+    max-inline-size: var(--article-max);
   }
 
   .article__head {
     display: grid;
     gap: var(--space-3);
-    margin-block-end: var(--space-5);
+    margin-block-end: var(--stack-l);
   }
 
   .article__title {
@@ -37,19 +37,19 @@
   .article__description {
     color: var(--text-muted);
     font-size: var(--text-l);
-    max-inline-size: var(--prose-max);
   }
 
   .article__empty {
-    padding: var(--space-6);
+    padding: var(--space-8);
     border: 1px dashed var(--border-strong);
     border-radius: var(--radius-l);
     color: var(--text-muted);
     text-align: center;
   }
 
+  /* Переходы внутрь страницы стоят в начале, сразу под заголовком */
   .article__children {
-    margin-block-start: var(--space-7);
+    margin-block-end: var(--space-8);
   }
 
   .article__children-title {

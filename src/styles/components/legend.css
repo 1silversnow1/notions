@@ -4,7 +4,7 @@
     :scope {
       display: flex;
       flex-wrap: wrap;
-      gap: var(--space-2) var(--space-5);
+      gap: var(--space-2) var(--space-6);
       list-style: none;
       padding: 0;
       font-size: var(--text-s);
@@ -19,8 +19,8 @@
 
     .legend__swatch {
       --c: var(--role-f);
-      inline-size: 0.8rem;
-      block-size: 0.8rem;
+      inline-size: var(--space-3);
+      block-size: var(--space-3);
       border-radius: 0.2rem;
       border: 1.5px solid var(--c);
       background: color-mix(in oklab, var(--c) 18%, transparent);

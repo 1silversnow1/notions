@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 240" width="480" height="240">
+  <rect width="480" height="240" fill="#f4f5f8"/>
+  <g font-family="sans-serif" font-size="14" text-anchor="middle" fill="#2b2f3a">
+    <rect x="30" y="85" width="110" height="70" rx="10" fill="#dbe4ff" stroke="#4c6ef5" stroke-width="2"/>
+    <text x="85" y="125">Client</text>
+    <rect x="185" y="85" width="110" height="70" rx="10" fill="#d3f9d8" stroke="#2f9e44" stroke-width="2"/>
+    <text x="240" y="125">Cache</text>
+    <rect x="340" y="85" width="110" height="70" rx="10" fill="#ffe8cc" stroke="#e8590c" stroke-width="2"/>
+    <text x="395" y="125">Server</text>
+    <path d="M140 120h45M295 120h45" stroke="#2b2f3a" stroke-width="2" fill="none"/>
+    <path d="M178 114l7 6-7 6M333 114l7 6-7 6" stroke="#2b2f3a" stroke-width="2" fill="none"/>
+    <text x="240" y="35" font-size="16" font-weight="600">Пример схемы</text>
+  </g>
+</svg>

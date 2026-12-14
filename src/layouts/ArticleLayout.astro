@@ -35,20 +35,21 @@ const groupTitle = node.group?.title ?? node.title
         {legend && <Legend items={legend} />}
       </header>
 
+      {
+        node.children.length > 0 && (
+          <nav class="article__children" aria-label={t(locale, 'children.title')}>
+            <h2 class="article__children-title">{t(locale, 'children.title')}</h2>
+            <Cards nodes={node.children} />
+          </nav>
+        )
+      }
+
       <div class="prose">
         <slot />
       </div>
 
       {!hasContent && node.children.length === 0 && <p class="article__empty">{t(locale, 'page.stub')}</p>}
 
-      {
-        node.children.length > 0 && (
-          <section class="article__children">
-            <h2 class="article__children-title">{t(locale, 'children.title')}</h2>
-            <Cards nodes={node.children} />
-          </section>
-        )
-      }
     </article>
     {showToc && <Toc locale={locale} headings={headings} />}
   </div>

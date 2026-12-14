@@ -2,6 +2,7 @@
 @layer components {
   @scope (.figure) {
     :scope {
+      margin-block: var(--block-gap);
       border: 1px solid var(--border);
       border-radius: var(--radius-m);
       background: var(--surface);

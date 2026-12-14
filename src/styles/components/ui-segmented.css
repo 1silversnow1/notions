@@ -1,0 +1,45 @@
+/* Сегментированный переключатель: один вариант из нескольких, все видны сразу. */
+@layer components {
+  @scope (.ui-seg) {
+    :scope {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--space-1);
+      min-inline-size: 0;
+    }
+
+    button {
+      padding: var(--space-1) var(--space-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-s);
+      background: var(--surface-2);
+      color: var(--text);
+      font: var(--weight-regular) var(--text-xs) / var(--leading-snug) var(--font-mono);
+      cursor: pointer;
+      text-align: start;
+      transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
+
+      &:hover { border-color: var(--accent); color: var(--accent); }
+      &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+      &[aria-checked='true'] {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--surface);
+      }
+    }
+
+    /* Компактный вариант для пресетов рядом с подписью: выбранный отмечен мягким фоном */
+    &[data-size='s'] button {
+      padding: 0 var(--space-2);
+      background: var(--surface);
+      color: var(--text-muted);
+
+      &[aria-checked='true'] {
+        background: var(--accent-soft);
+        border-color: var(--accent);
+        color: var(--accent);
+      }
+    }
+  }
+}

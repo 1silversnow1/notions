@@ -6,7 +6,7 @@ export type NoteEntry = CollectionEntry<'notes'>
 /**
  * Узел дерева конспектов. Дерево строится из структуры папок:
  *
- *   src/content/notes/ru/frontend/index.mdx              группа «Фронтенд»
+ *   src/content/notes/ru/frontend/index.mdx              группа «Frontend»
  *   src/content/notes/ru/frontend/redux/index.mdx        страница «Redux», у неё есть дочерние
  *   src/content/notes/ru/frontend/redux/redux-toolkit.mdx   вложенная страница
  *

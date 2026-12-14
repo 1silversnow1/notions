@@ -35,6 +35,8 @@
 @import './components/glossary.css';
 @import './components/table.css';
 @import './components/figure.css';
+@import './components/img.css';
+@import './components/video.css';
 @import './components/page-link.css';
 @import './components/legend.css';
 @import './components/sidebar.css';
@@ -42,3 +44,11 @@
 @import './components/toc.css';
 @import './components/search.css';
 @import './components/cards.css';
+@import './components/ui-segmented.css';
+@import './components/ui-select.css';
+@import './components/ui-range.css';
+@import './components/ui-toggle.css';
+@import './components/ui-text-field.css';
+@import './components/ui-button.css';
+@import './components/ui-tabs.css';
+@import './components/playground.css';

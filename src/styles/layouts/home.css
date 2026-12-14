@@ -1,12 +1,12 @@
 /* Главная страница: приветствие и сетка групп. */
 @layer layouts {
   .home {
-    padding-inline: var(--gutter);
-    padding-block: var(--space-7) var(--space-8);
+    padding-inline: var(--pad-page-x);
+    padding-block: var(--pad-page-top) var(--pad-page-bottom);
     max-inline-size: var(--content-max);
     margin-inline: auto;
     display: grid;
-    gap: var(--space-6);
+    gap: var(--space-8);
   }
 
   .home__title {
@@ -19,6 +19,5 @@
   .home__lead {
     color: var(--text-muted);
     font-size: var(--text-l);
-    max-inline-size: 60ch;
   }
 }
