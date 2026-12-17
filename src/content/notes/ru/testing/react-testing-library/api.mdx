@@ -1,0 +1,349 @@
+---
+title: API
+icon: 📖
+order: 10
+status: draft
+description: "Справочник React Testing Library, user-event и jest-dom: функции, запросы, опции и матчеры с описанием и значениями по умолчанию."
+legend:
+  - role: a
+    label: "Импорты и render"
+  - role: b
+    label: "Запросы"
+  - role: c
+    label: "userEvent"
+  - role: d
+    label: "Матчеры jest-dom"
+  - role: e
+    label: "Асинхронность"
+  - role: f
+    label: "Общее"
+---
+
+Справочник собран по трём пакетам. Колонка «По умолчанию» отмечает значение, которое действует, пока опция не задана. Идеи и приёмы с примерами лежат в конспекте <PageLink to="testing/react-testing-library" />, а то, что тестировать на каком уровне, описано в <PageLink to="testing/react-app" />.
+
+## Импорты
+
+```jsx title="imports" role="a"
+import {
+  render, screen, within, renderHook, act, cleanup, configure,
+  fireEvent, waitFor, waitForElementToBeRemoved,
+  prettyDOM, logRoles, isInaccessible, buildQueries, queries,
+} from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import '@testing-library/jest-dom'; // матчеры попадают в expect, импорта имён нет
+```
+
+`@testing-library/react` повторно экспортирует всё из `@testing-library/dom` (запросы, `waitFor`, `fireEvent`, `screen`, `within`) и добавляет `render`, `renderHook`, `act`, `cleanup`, `configure`. Для версии 16 пакет `@testing-library/dom` ставится отдельно.
+
+## render
+
+```jsx role="a"
+const { container, baseElement, rerender, unmount, asFragment, debug } = render(<App />, {
+  wrapper: Providers,
+  container: document.body.appendChild(document.createElement('div')),
+});
+```
+
+### Опции render
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `wrapper` | Компонент-обёртка: `Providers({ children })`. Получает тестируемый UI как `children`. Остаётся при `rerender` | Нет |
+| `container` | DOM-элемент, в который React монтирует UI. Нужен для `table`, `svg` и других мест, где `div` недопустим | Новый `div` в `document.body` |
+| `baseElement` | Элемент, к которому привязаны запросы результата и вывод `debug` | `document.body`, а если задан `container`, то он |
+| `hydrate` | Гидрирует готовую разметку (`hydrateRoot`) вместо обычного рендера | `false` |
+| `legacyRoot` | Использует `ReactDOM.render` вместо `createRoot`. Работает только в React 18 | `false` |
+| `queries` | Дополнительные запросы, которые попадут в результат `render` | Стандартные |
+| `reactStrictMode` | Оборачивает UI в `StrictMode` (опция есть и в `configure`) | `false` |
+| `onCaughtError`, `onUncaughtError`, `onRecoverableError` | Колбэки ошибок корня React 19. Нужны, чтобы проверить Error Boundary | Стандартные |
+
+### Результат render
+
+| Поле | Тип | Что это |
+| --- | --- | --- |
+| `container` | `HTMLElement` | Элемент, в который смонтирован UI |
+| `baseElement` | `HTMLElement` | Корень для запросов результата |
+| `rerender(ui)` | функция | Рисует новый UI в тот же корень. `wrapper` применяется заново |
+| `unmount()` | функция | Размонтирует UI, срабатывают cleanup эффектов |
+| `asFragment()` | функция | Копия DOM как `DocumentFragment`, для snapshot |
+| `debug(el?, maxLength?, options?)` | функция | Печатает DOM в консоль. Лимит вывода по умолчанию 7000 символов (переменная `DEBUG_PRINT_LIMIT`) |
+| `getBy*`, `queryBy*`, `findBy*` и `*AllBy*` | функции | Все запросы, привязанные к `baseElement`. Обычно вместо них берётся `screen` |
+
+## Утилиты
+
+| Функция | Что делает | Пример |
+| --- | --- | --- |
+| `screen` | Запросы, привязанные к `document.body`. Дополнительно `screen.debug()` и `screen.logTestingPlaygroundURL()` | `screen.getByRole('button')` |
+| `within(el)` | Те же запросы, но только внутри `el`. `screen` это `within(document.body)` | `within(row).getByRole('checkbox')` |
+| `renderHook(callback, options)` | Рендерит хук в невидимом компоненте. Возвращает `{ result, rerender, unmount }` | `renderHook(() => useCounter(5))` |
+| `act(callback)` | Выполняет обновления React до возврата. Асинхронный вариант нужно ожидать через `await` | `act(() => result.current.increment())` |
+| `cleanup()` | Размонтирует всё, что отрисовано `render`, и убирает контейнеры. Вызывается сам в `afterEach`, если у раннера есть глобальный `afterEach` | Нужен вручную, если сброшен `RTL_SKIP_AUTO_CLEANUP` |
+| `configure(config)` | Меняет глобальную конфигурацию библиотеки (таблица ниже) | `configure({ asyncUtilTimeout: 3000 })` |
+| `prettyDOM(el, maxLength?, options?)` | Возвращает DOM как строку с подсветкой | `console.log(prettyDOM(container))` |
+| `logRoles(el)` | Печатает роли и имена всех элементов внутри. Помогает подобрать `getByRole` | `logRoles(container)` |
+| `isInaccessible(el)` | `true`, если элемент скрыт от дерева доступности (`hidden`, `aria-hidden`, `display: none`) | `isInaccessible(button)` |
+| `fireEvent` | Отправляет одно DOM-событие. Для `userEvent` нет замены у `scroll`, `load`, `copy` с нестандартными данными | `fireEvent.scroll(list, { target: { scrollTop: 100 } })` |
+| `buildQueries(query, getMultipleError, getMissingError)` | Собирает набор `getBy`, `queryBy`, `findBy` из своей функции поиска | Свой запрос по `data-qa` |
+
+`fireEvent` содержит вызов для каждого типа события: `click`, `change`, `input`, `submit`, `keyDown`, `keyUp`, `focus`, `blur`, `mouseEnter`, `mouseDown`, `pointerDown`, `scroll`, `drop`, `paste` и другие. Синтаксис: `fireEvent.change(input, { target: { value: 'abc' } })`. Событие `mouseEnter` библиотека отправляет через `mouseOver`, иначе React его не увидит.
+
+### configure
+
+```jsx title="jest.setup.js" role="a"
+import { configure } from '@testing-library/react';
+
+configure({ testIdAttribute: 'data-qa', asyncUtilTimeout: 3000 });
+```
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `testIdAttribute` | Атрибут, по которому ищет `ByTestId` | `data-testid` |
+| `asyncUtilTimeout` | Таймаут `findBy`, `waitFor`, `waitForElementToBeRemoved`, мс | `1000` |
+| `defaultHidden` | Учитывать ли скрытые элементы в `ByRole` | `false` |
+| `defaultIgnore` | Селектор элементов, которые `ByText` пропускает | `script, style` |
+| `throwSuggestions` | Бросать ошибку, если можно написать запрос с более высоким приоритетом | `false` |
+| `showOriginalStackTrace` | Полный stack trace вместо обрезанного | `false` |
+| `getElementError(message, container)` | Строит текст ошибки запроса | Сообщение с деревом ролей |
+| `reactStrictMode` | Рендерить всё внутри `StrictMode` | `false` |
+| `eventWrapper`, `asyncWrapper` | Обёртки вызова события и асинхронных функций. RTL подставляет в них `act`. Свои не нужны | `act` |
+
+## Запросы
+
+У каждого запроса имя состоит из префикса и суффикса. Префикс определяет, что произойдёт, если элемента нет или он не один. Суффикс определяет, по какому признаку искать.
+
+### Префиксы
+
+| Префикс | Нет совпадений | Одно | Несколько | Асинхронный |
+| --- | --- | --- | --- | --- |
+| `getBy` | Ошибка | Элемент | Ошибка | Нет |
+| `getAllBy` | Ошибка | Массив | Массив | Нет |
+| `queryBy` | `null` | Элемент | Ошибка | Нет |
+| `queryAllBy` | `[]` | Массив | Массив | Нет |
+| `findBy` | Ждёт до таймаута, потом ошибка | Элемент | Ошибка | Да, Promise |
+| `findAllBy` | Ждёт до таймаута, потом ошибка | Массив | Массив | Да, Promise |
+
+`findBy` это `waitFor` вокруг `getBy`. Он принимает вторым аргументом опции запроса, третьим опции `waitFor`: `findByText('Ann', {}, { timeout: 3000 })`.
+
+### Суффиксы
+
+| Суффикс | Находит | Сигнатура | Приоритет |
+| --- | --- | --- | --- |
+| `ByRole` | Элементы с ARIA-ролью, явной (`role="dialog"`) или неявной (`button` для `<button>`) | `ByRole(role, options?)` | 1 |
+| `ByLabelText` | Поле формы по тексту его `label`, `aria-label` или `aria-labelledby` | `ByLabelText(text, options?)` | 2 |
+| `ByPlaceholderText` | Поле по атрибуту `placeholder` | `ByPlaceholderText(text, options?)` | 3 |
+| `ByText` | Элемент по собственному тексту (текст детей не считается) | `ByText(text, options?)` | 4 |
+| `ByDisplayValue` | `input`, `textarea`, `select` по текущему значению | `ByDisplayValue(value, options?)` | 5 |
+| `ByAltText` | Элемент по атрибуту `alt`: `img`, `area`, `input` | `ByAltText(text, options?)` | 6 |
+| `ByTitle` | Элемент по атрибуту `title` и SVG-элемент `title` | `ByTitle(text, options?)` | 6 |
+| `ByTestId` | Элемент по `data-testid` (атрибут настраивается) | `ByTestId(id, options?)` | 7 |
+
+### Как задаётся текст
+
+Первый аргумент всех суффиксов, кроме `ByRole`, это matcher. Он бывает трёх видов.
+
+| Вид | Пример | Как сравнивается |
+| --- | --- | --- |
+| Строка | `getByText('Save')` | Полное совпадение, регистр важен, пробелы по краям и повторы схлопываются |
+| Regex | `getByText(/save/i)` | Любое совпадение с выражением |
+| Функция | `getByText((content, el) => el.tagName === 'SPAN' && content.startsWith('Hi'))` | Вызывается для каждого элемента, возвращает `true` или `false` |
+
+### Опции текстовых запросов
+
+Подходят для `ByText`, `ByLabelText`, `ByPlaceholderText`, `ByDisplayValue`, `ByAltText`, `ByTitle`, `ByTestId`.
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `exact` | `true`: строка совпадает целиком с учётом регистра. `false`: подстрока без учёта регистра | `true` |
+| `normalizer` | Функция, которая приводит текст к общему виду перед сравнением | Убирает пробелы по краям и схлопывает повторы |
+| `selector` | CSS-селектор для `ByLabelText` и `ByText`: ищет только среди таких элементов | `*` |
+| `ignore` | CSS-селектор элементов, которые `ByText` пропускает | `script, style` |
+
+Своя нормализация собирается через `getDefaultNormalizer({ trim, collapseWhitespace })`.
+
+### Опции ByRole
+
+```jsx role="b"
+screen.getByRole('button', { name: /save/i, pressed: false });
+screen.getByRole('heading', { level: 2 });
+screen.getByRole('checkbox', { name: 'Remember me', checked: true });
+```
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `name` | Доступное имя: строка, regex или функция | Не проверяется |
+| `description` | Доступное описание (`aria-describedby`) | Не проверяется |
+| `hidden` | `true`: учитывать и элементы, скрытые от дерева доступности | `false` |
+| `level` | Уровень заголовка: `1` для `h1` | Не проверяется |
+| `checked` | Состояние `checkbox`, `radio`, `switch` | Не проверяется |
+| `pressed` | Состояние кнопки-переключателя (`aria-pressed`) | Не проверяется |
+| `selected` | Состояние `option`, `tab`, `row` (`aria-selected`) | Не проверяется |
+| `expanded` | Развёрнутость (`aria-expanded`) | Не проверяется |
+| `current` | `aria-current`: `true`, `false` или значение (`page`, `step`) | Не проверяется |
+| `busy` | `aria-busy` | Не проверяется |
+| `value` | Значение `slider`, `spinbutton` и подобных: `{ now, min, max, text }` | Не проверяется |
+| `queryFallbacks` | Учитывать запасные роли из `role="primary secondary"` | `false` |
+
+### Основные роли
+
+Неявная роль берётся из тега, явная пишется в `role`. Чтобы увидеть роли на странице, вызывается `logRoles(container)`.
+
+| Роль | Элемент |
+| --- | --- |
+| `button` | `button`, `input type="button"`, `submit`, `reset` |
+| `link` | `a href` |
+| `heading` | `h1` — `h6` |
+| `textbox` | `input` (`text`, `email`, `url`, `tel`), `textarea` |
+| `checkbox`, `radio` | `input type="checkbox"` и `radio` |
+| `combobox` | `select` без `multiple`, `input` с `list` |
+| `listbox`, `option` | `select multiple`, `option` |
+| `list`, `listitem` | `ul`, `ol` и `li` |
+| `table`, `row`, `cell`, `columnheader` | `table`, `tr`, `td`, `th` |
+| `img` | `img` с непустым `alt` |
+| `dialog`, `alertdialog` | `dialog` и `role="dialog"` |
+| `alert`, `status` | `role="alert"` и `role="status"` (и `output` для `status`) |
+| `navigation`, `main`, `banner`, `contentinfo`, `form`, `region` | `nav`, `main`, `header`, `footer`, `form` и `section` с именем |
+| `progressbar`, `tab`, `tabpanel`, `menu`, `menuitem`, `tooltip` | Соответствующий `role` |
+
+## userEvent
+
+`userEvent.setup()` создаёт экземпляр. Каждый метод экземпляра возвращает Promise, поэтому перед вызовом стоит `await`. Метод без `setup` (`userEvent.click(el)`) создаёт временный экземпляр на один вызов, а состояние клавиатуры не сохраняется.
+
+```jsx title="user.test.jsx" role="c"
+const user = userEvent.setup({ delay: null, pointerEventsCheck: 0 });
+await user.type(screen.getByLabelText('Email'), 'ann@example.com{Enter}');
+```
+
+### Опции setup
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `delay` | Пауза между действиями в мс. `null` отключает паузу и не использует таймеры | `0` |
+| `advanceTimers` | Функция, которая двигает fake timers: `jest.advanceTimersByTime`. Нужна при `jest.useFakeTimers()` | Нет |
+| `pointerEventsCheck` | Проверка `pointer-events: none` перед действием мышью: `0` не проверять, `1` один раз на цель, `2` один раз на вызов метода, `4` перед каждым событием. Те же значения у `PointerEventsCheckLevel` | `2`, один раз на вызов метода |
+| `skipClick` | `type` не кликает по элементу перед вводом | `false` |
+| `skipHover` | `click` не наводит курсор перед нажатием | `false` |
+| `skipAutoClose` | Не отпускать нажатые клавиши и кнопки мыши в конце вызова | `false` |
+| `applyAccept` | Учитывать атрибут `accept` у `input type="file"` в `upload` | `true` |
+| `autoModify` | Значение поля меняется само при вводе. `false` отдаёт изменение вам | `true` |
+| `writeToClipboard` | `copy` и `cut` записывают текст в настоящий clipboard | `false` |
+| `document` | Документ, с которым работает экземпляр | `document` элемента |
+| `keyboardMap`, `pointerMap` | Свои раскладки клавиш и кнопок указателя | Стандартные |
+
+### Методы
+
+| Метод | Что делает | Пример |
+| --- | --- | --- |
+| `click(el)` | Наводит указатель, нажимает и отпускает левую кнопку | `await user.click(button)` |
+| `dblClick(el)` | Два быстрых клика | `await user.dblClick(item)` |
+| `tripleClick(el)` | Три быстрых клика, выделяет строку | `await user.tripleClick(paragraph)` |
+| `hover(el)` | Наводит указатель | `await user.hover(button)` |
+| `unhover(el)` | Уводит указатель | `await user.unhover(button)` |
+| `type(el, text, options?)` | Кликает по элементу и печатает текст. Понимает `{Enter}` и `[KeyA]` | `await user.type(input, 'ann{Enter}')` |
+| `clear(el)` | Выделяет содержимое поля и удаляет его | `await user.clear(input)` |
+| `keyboard(text)` | Печатает в активный элемент. Для спецклавиш: `{Enter}`, `{Shift>}A{/Shift}` | `await user.keyboard('hello{Enter}')` |
+| `tab(options?)` | Переводит фокус вперёд, `{ shift: true }` назад | `await user.tab({ shift: true })` |
+| `selectOptions(select, values)` | Выбирает `option` по значению или по элементу. Принимает массив | `await user.selectOptions(select, ['de', 'fr'])` |
+| `deselectOptions(select, values)` | Снимает выбор в `select multiple` | `await user.deselectOptions(select, 'de')` |
+| `upload(input, files)` | Кладёт один или несколько `File` в `input type="file"` | `await user.upload(input, file)` |
+| `pointer(actions)` | Низкоуровневые действия указателя: `[{ keys: '[MouseLeft>]', target }, { keys: '[/MouseLeft]' }]` | Перетаскивание |
+| `copy()`, `cut()`, `paste(text?)` | Операции с clipboard выделенного текста | `await user.paste('Hello')` |
+
+Опции `type`: `skipClick`, `skipAutoClose`, `initialSelectionStart`, `initialSelectionEnd`.
+
+Спецсимволы в `keyboard` и `type`: `{Enter}`, `{Escape}`, `{Backspace}`, `{Delete}`, `{ArrowLeft}`, `{Tab}`, `{Shift>}` (зажать), `{/Shift}` (отпустить), `{{` — буква `{`, `[[` — буква `[`.
+
+## Асинхронные утилиты
+
+```jsx title="async.test.jsx" role="e"
+await waitFor(() => expect(handler).toHaveBeenCalledTimes(1), { timeout: 2000 });
+await waitForElementToBeRemoved(() => screen.queryByRole('status'));
+```
+
+### waitFor
+
+`waitFor(callback, options)` вызывает `callback`, пока он бросает ошибку. Когда он перестал бросать, возвращается его результат. Когда время вышло, бросается последняя ошибка.
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `timeout` | Сколько ждать, мс | `1000` |
+| `interval` | Как часто повторять проверку, мс. Проверка запускается и при каждом изменении DOM | `50` |
+| `onTimeout` | Функция, которая принимает ошибку и возвращает свою, например с дампом DOM | Ошибка как есть, с DOM |
+| `mutationObserverOptions` | Параметры наблюдения за DOM | `{ subtree: true, childList: true, attributes: true, characterData: true }` |
+| `container` | Элемент, за которым наблюдают | `document` |
+
+### waitForElementToBeRemoved
+
+| Аргумент | Что делает |
+| --- | --- |
+| Колбэк, возвращающий элемент или массив: `() => screen.queryByRole('status')` | Ждёт, пока колбэк вернёт `null` или пустой массив. Если элемента нет уже в начале, бросает ошибку |
+| Элемент или массив элементов | Ждёт, пока элемент уйдёт из документа |
+| Второй аргумент `options` | Те же опции, что у `waitFor` |
+
+### findBy
+
+`findBy*` и `findAllBy*` принимают `(matcher, queryOptions, waitForOptions)`. Для `ByRole` это `findByRole('alert', { name: 'Error' }, { timeout: 3000 })`.
+
+## Матчеры jest-dom
+
+Подключаются импортом `@testing-library/jest-dom` (для Jest) или `@testing-library/jest-dom/vitest`. Если `expect` берётся из `@jest/globals`, нужен импорт `@testing-library/jest-dom/jest-globals`. Типы TypeScript подключаются тем же импортом.
+
+### Присутствие и видимость
+
+| Матчер | Проверяет | Пример |
+| --- | --- | --- |
+| `toBeInTheDocument()` | Элемент находится в документе | `expect(el).toBeInTheDocument()` |
+| `toBeVisible()` | Элемент в документе, без `display: none`, `visibility: hidden`, `hidden`, `opacity: 0` у себя и предков | `expect(el).toBeVisible()` |
+| `toBeEmptyDOMElement()` | У элемента нет детей, кроме комментариев | `expect(alert).toBeEmptyDOMElement()` |
+| `toContainElement(el)` | Один элемент содержит другой | `expect(list).toContainElement(item)` |
+| `toContainHTML(html)` | В HTML элемента есть такая строка | `expect(el).toContainHTML('<b>hi</b>')` |
+
+### Состояние форм
+
+| Матчер | Проверяет | Пример |
+| --- | --- | --- |
+| `toBeDisabled()` | Элемент отключён (сам или через `fieldset`) | `expect(button).toBeDisabled()` |
+| `toBeEnabled()` | Элемент включён | `expect(button).toBeEnabled()` |
+| `toBeRequired()` | Поле обязательное: `required` или `aria-required` | `expect(input).toBeRequired()` |
+| `toBeValid()` | Поле валидно: нет `aria-invalid` и проходит `checkValidity` | `expect(input).toBeValid()` |
+| `toBeInvalid()` | Поле невалидно: `aria-invalid` или не проходит `checkValidity` | `expect(input).toBeInvalid()` |
+| `toBeChecked()` | Отмечены `checkbox`, `radio`, `switch` (и роли с `aria-checked`) | `expect(box).toBeChecked()` |
+| `toBePartiallyChecked()` | Неопределённое состояние: `indeterminate` или `aria-checked="mixed"` | `expect(box).toBePartiallyChecked()` |
+| `toHaveValue(value?)` | Значение `input`, `textarea`, `select` (для `number` число, для `multiple` массив) | `expect(input).toHaveValue('abc')` |
+| `toHaveDisplayValue(value)` | Показанный текст (у `select` это текст `option`). Принимает строку, regex или массив | `expect(select).toHaveDisplayValue('Germany')` |
+| `toHaveFormValues(values)` | Значения полей формы по именам | `expect(form).toHaveFormValues({ email: 'ann@example.com' })` |
+| `toHaveFocus()` | Элемент в фокусе | `expect(input).toHaveFocus()` |
+| `toHaveSelection(text?)` | Выделен такой текст внутри поля или документа | `expect(input).toHaveSelection('ab')` |
+
+### Содержимое и атрибуты
+
+| Матчер | Проверяет | Пример |
+| --- | --- | --- |
+| `toHaveTextContent(text, { normalizeWhitespace })` | Текст элемента вместе с детьми. Строка ищется как подстрока, regex как выражение | `expect(el).toHaveTextContent(/hello/i)` |
+| `toHaveAttribute(name, value?)` | Есть атрибут (и значение, строка или `expect.stringContaining`) | `expect(link).toHaveAttribute('href', '/home')` |
+| `toHaveClass(...names, { exact })` | Есть все классы. `{ exact: true }` значит, что других классов нет | `expect(el).toHaveClass('btn primary')` |
+| `toHaveStyle(css)` | Вычисленные стили: объект или строка | `expect(el).toHaveStyle({ display: 'none' })` |
+
+### Доступность
+
+| Матчер | Проверяет | Пример |
+| --- | --- | --- |
+| `toHaveRole(role)` | Роль элемента (явная или неявная) | `expect(el).toHaveRole('button')` |
+| `toHaveAccessibleName(name?)` | Доступное имя | `expect(button).toHaveAccessibleName('Save')` |
+| `toHaveAccessibleDescription(text?)` | Доступное описание (`aria-describedby`, `title`) | `expect(el).toHaveAccessibleDescription('details')` |
+| `toHaveAccessibleErrorMessage(text?)` | Сообщение об ошибке из `aria-errormessage`, если поле `aria-invalid` | `expect(input).toHaveAccessibleErrorMessage('Required')` |
+| `toBePressed()` и `toBePartiallyPressed()` | Кнопка-переключатель нажата (`aria-pressed="true"` и `"mixed"`) | `expect(button).toBePressed()` |
+
+Матчеры `toHaveErrorMessage`, `toHaveDescription`, `toBeEmpty` и `toBeInTheDOM` отмечены в библиотеке как устаревшие. Вместо них берутся `toHaveAccessibleErrorMessage`, `toHaveAccessibleDescription`, `toBeEmptyDOMElement` и `toBeInTheDocument`.
+
+Любой матчер принимает отрицание: `expect(el).not.toBeDisabled()`.
+
+## Ошибки в чужих примерах
+
+Некоторые имена из материалов о RTL не существуют. Вот их замены.
+
+| Встречается | На самом деле |
+| --- | --- |
+| `toBeSelected()` для `option` | Такого матчера нет. Значение `select` проверяет `toHaveValue`, а у `option` читается свойство `selected` |
+| `toHaveHTML(html)` | Такого матчера нет. Используется `toContainHTML` |
+| `toBeInTheDOM()` | Устарел, вместо него `toBeInTheDocument()` |
+| `userEvent.type(...)` без `setup` и без `await` | Метод асинхронный: нужен `await`, а `setup` сохраняет состояние клавиатуры между вызовами |

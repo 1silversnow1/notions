@@ -1,0 +1,569 @@
+---
+title: Теория
+icon: 📐
+order: 10
+status: draft
+description: "Что и зачем тестируют, чем различаются виды тестов, какую форму набора тестов выбрать (пирамида, trophy, honeycomb), как устроен хороший тест, что обманывает в coverage и что запускать в CI."
+legend:
+  - role: a
+    label: "Код под тестом"
+  - role: b
+    label: "Тест"
+  - role: d
+    label: "Вывод запуска"
+  - role: f
+    label: "Общее и справка"
+---
+
+## Что и зачем тестируют
+
+Тест запускает код на заранее выбранных входных данных и сверяет результат с ожидаемым. Он показывает, что в этих случаях ошибки нет. Что ошибок нет совсем, он не доказывает: об этом говорил ещё Эдсгер Дейкстра. Поэтому о наборе тестов говорят так: код «достаточно корректен для наших целей».
+
+<Cols>
+
+```ts cap="Три теста: ошибки не найдено" role="b"
+test('accepts 50', () => expect(validateValue(50)).toBe(true))
+test('rejects -50', () => expect(validateValue(-50)).toBe(false))
+test('rejects 150', () => expect(validateValue(150)).toBe(false))
+```
+
+```ts cap="Код, который эти тесты пропустят" role="a"
+// Граница 100 допустима, но здесь отвергается
+const validateValue = (value: number) => value >= 0 && value < 100
+```
+
+</Cols>
+
+Зачем тогда тесты:
+
+- **Обратная связь.** Тест за секунды показывает, что сломалось после правки.
+- **Защита от регрессий.** Код меняется постоянно: новые функции, исправления, обновления зависимостей. Тесты повторно проверяют то, что уже работало.
+- **Свобода рефакторинга.** Внутреннее устройство можно переписать, пока тесты проверяют поведение и остаются зелёными.
+- **Документация.** Хорошее имя теста описывает правило, а тело показывает пример вызова. Такая документация не устаревает молча: устаревший тест падает.
+
+<Note title="Регрессия это цель, а не вид теста">Regression testing означает повторный запуск тестов после изменений, чтобы убедиться, что прежнее поведение не сломано. Любой вид теста из таблицы ниже может быть регрессионным.</Note>
+
+## Виды тестов
+
+Тесты различаются по двум осям. По первой видно, что именно проверяется. По второй видно, насколько большой кусок системы участвует в проверке.
+
+Первая ось делит тесты на functional и non-functional:
+
+- **Functional** проверяют, что система делает: возвращает правильные данные, выполняет действие после ввода.
+- **Non-functional** проверяют, как система это делает: быстро ли, безопасно ли, доступно ли.
+
+Вторая ось даёт знакомые уровни. Чем больше участников, тем реалистичнее тест, но тем медленнее он идёт, тем дороже обходится и тем чаще падает без причины в коде.
+
+| Вид | Что проверяет | Скорость | Хрупкость | Что ловит |
+| --- | --- | --- | --- | --- |
+| Unit | Одну функцию, класс или модуль | Миллисекунды | Низкая | Ошибки логики, граничные значения |
+| Component | Один UI-компонент вместе с его children в jsdom или браузере | Десятки миллисекунд | Средняя | Рендер по props, реакцию на ввод, состояния загрузки и ошибки |
+| Integration | Несколько модулей вместе. Внешняя граница подменена или тестовая | Сотни миллисекунд | Средняя | Ошибки на стыках: формат данных, SQL, порядок вызовов |
+| Contract | Что потребитель и поставщик API одинаково понимают запрос и ответ | Секунды | Низкая | Молчаливое расхождение API между командами |
+| E2E | Всё приложение в браузере с настоящим бэкендом или стендом | Секунды и минуты | Высокая | Сломанные пользовательские сценарии, ошибки окружения |
+| Visual regression | Скриншот страницы против эталона | Секунды | Высокая (шрифты, анимации) | Поехавшую вёрстку, которую не видят assertions |
+| Snapshot | Вывод функции или компонента против сохранённого текста | Миллисекунды | Средняя (шум в диффах) | Непреднамеренное изменение формата вывода |
+| Performance | Время ответа и ресурсы под нагрузкой (load, stress, soak) | Минуты и часы | Высокая | Деградацию скорости, утечки памяти |
+| Accessibility | Роли, имена, контраст, работу с клавиатуры | Быстро | Низкая | Кнопку без имени, поле без label. Часть проблем автоматика не видит |
+| Smoke | Что после сборки или деплоя приложение вообще живо | Секунды | Низкая | Пустую страницу, сломанный деплой |
+| Security | Доступы, инъекции, утечки данных | По-разному | Средняя | Уязвимости, которые не видны по поведению |
+
+Load testing в старых текстах называют отдельным видом рядом с performance. Точнее, load, stress и soak это варианты performance testing: ровная нагрузка, нагрузка сверх предела и долгая нагрузка.
+
+### Unit, component и integration
+
+Граница между unit и integration определяется не размером кода, а тем, какие соседи участвуют в тесте. Здесь две школы, и обе встречаются в реальных проектах. Мартин Фаулер называет их solitary и sociable unit tests.
+
+| | Solitary | Sociable |
+| --- | --- | --- |
+| Соседи модуля | Заменены на test doubles | Настоящие, если они быстрые и без побочных эффектов |
+| Что считается «unit» | Один класс или функция | Небольшой кластер связанного кода |
+| Когда тест падает | Виноват проверяемый модуль | Виноват модуль или кто-то из его соседей |
+| Цена | Тест знает, как модуль вызывает соседей, поэтому ломается при рефакторинге | Тест проверяет итог и переживает перестановку внутри кластера |
+
+Одну и ту же функцию `checkout` можно проверить обоими способами. Полные тесты и запуск на сломанном коде разобраны в <PageLink to="testing/mocking" />.
+
+<Cols>
+
+```ts cap="Solitary: расчёт суммы подменён" role="b"
+jest.mock('./orders') // calcTotal и applyDiscount заменены
+
+calcTotal.mockReturnValue(100)
+applyDiscount.mockReturnValue(90)
+```
+
+```ts cap="Sociable: подменена только граница" role="b"
+const gateway = makeGateway() // платёжный шлюз
+
+const items = [{ price: 50, qty: 2 }, { price: 20, qty: 1 }]
+await checkout(items, 'u1', gateway, 'SAVE10')
+```
+
+</Cols>
+
+Component tests устроены так же. В component unit test дочерние компоненты подменены. В component integration test рендерится настоящее дерево вместе с провайдерами состояния и роутером. Какой уровень выбрать, зависит от того, что ломается чаще: сам компонент или его связи. Инструменты для таких тестов описаны в <PageLink to="testing/react-testing-library" />.
+
+<Note title="Уровень задаёт зависимость, а не библиотека">Один и тот же тест формы можно сделать unit-тестом или integration-тестом, не меняя ни строки в самом тесте. Достаточно передать в форму вместо `jest.fn()` настоящий сервис. Название уровня определяют по тому, что в тесте настоящее.</Note>
+
+## Модели набора тестов
+
+Модель показывает, в какой пропорции распределять усилия между видами тестов. Три модели отвечают на один вопрос по-разному. Переключатель ниже показывает каждую из них.
+
+<Tabs>
+<Tab label="Пирамида">
+
+<Figure caption="Пирамида: ширина слоя означает долю тестов. Чем выше слой, тем реже тесты и тем они дороже">
+<svg viewBox="0 0 480 250" width="480" height="250" role="img" aria-label="Пирамида тестирования: внизу много unit, выше integration, на вершине мало E2E">
+  <polygon points="240,20 306.7,90 173.3,90" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="2" />
+  <text x="240" y="76" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">E2E</text>
+  <polygon points="173.3,90 306.7,90 373,160 107,160" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="240" y="130" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Integration</text>
+  <polygon points="107,160 373,160 440,230 40,230" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="240" y="200" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Unit</text>
+  <text x="240" y="244" text-anchor="middle" font-size="11" fill="currentColor" fill-opacity="0.7">быстро, дёшево, точно показывает место ошибки</text>
+</svg>
+</Figure>
+
+</Tab>
+<Tab label="Trophy">
+
+<Figure caption="Trophy: ширина полосы означает долю усилий. Больше всего integration, внизу статический анализ">
+<svg viewBox="0 0 480 250" width="480" height="250" role="img" aria-label="Trophy: E2E мало, больше всего integration, затем unit, в основе static">
+  <rect x="185" y="10" width="110" height="46" rx="8" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="2" />
+  <text x="240" y="38" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">E2E</text>
+  <rect x="90" y="64" width="300" height="56" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2.5" />
+  <text x="240" y="98" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Integration</text>
+  <rect x="140" y="128" width="200" height="46" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="240" y="156" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Unit</text>
+  <rect x="115" y="182" width="250" height="46" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="2" />
+  <text x="240" y="210" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Static: TypeScript, ESLint</text>
+</svg>
+</Figure>
+
+</Tab>
+<Tab label="Honeycomb">
+
+<Figure caption="Honeycomb для микросервисов: размер ячейки означает долю тестов сервиса">
+<svg viewBox="0 0 480 260" width="480" height="260" role="img" aria-label="Honeycomb: мало implementation detail, много integration, мало integrated">
+  <polygon points="270,35 255,61 225,61 210,35 225,9 255,9" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="300" y="39" font-size="13" font-weight="600" fill="currentColor">Implementation detail</text>
+  <text x="300" y="56" font-size="11" fill="currentColor" fill-opacity="0.75">мало: внутренняя логика</text>
+  <polygon points="305,130 272.5,186.3 207.5,186.3 175,130 207.5,73.7 272.5,73.7" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2.5" />
+  <text x="240" y="134" text-anchor="middle" font-size="14" font-weight="600" fill="currentColor">Integration</text>
+  <text x="322" y="128" font-size="11" fill="currentColor" fill-opacity="0.75">основная масса:</text>
+  <text x="322" y="144" font-size="11" fill="currentColor" fill-opacity="0.75">сервис, соседи подменены</text>
+  <polygon points="270,225 255,251 225,251 210,225 225,199 255,199" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="2" />
+  <text x="300" y="222" font-size="13" font-weight="600" fill="currentColor">Integrated</text>
+  <text x="300" y="239" font-size="11" fill="currentColor" fill-opacity="0.75">мало: с настоящими соседями</text>
+</svg>
+</Figure>
+
+</Tab>
+</Tabs>
+
+| Модель | Откуда | Главная идея | Когда подходит |
+| --- | --- | --- | --- |
+| Пирамида | Майк Кон; Google называет ориентиром примерно 70 процентов unit, 20 integration, 10 E2E | Чем выше уровень, тем тесты медленнее и дороже, поэтому их мало | Библиотеки и бэкенд с богатой бизнес-логикой |
+| Trophy | Кент Си Доддс | Уверенность даёт большая доля integration, а статический анализ бесплатно убирает целый класс ошибок | Frontend-приложения, где логики мало, а ошибки возникают на стыках компонентов |
+| Honeycomb | Spotify | Внутри микросервиса мало логики, поэтому главная ценность в проверке сервиса целиком с подменёнными соседями | Микросервисы: логики мало, связей много |
+
+Четвёртая форма встречается как анти-пример: ice cream cone. В ней много ручных и E2E-проверок, а unit-тестов почти нет. Такой набор медленно запускается и часто падает без причины.
+
+<Note title="Как выбирать">Модель задаёт пропорцию, но не правило. Вопрос для выбора такой: на каком уровне ошибка этого модуля находится дешевле всего и точнее всего. Логику с ветвлениями дешевле поймать unit-тестом. Ошибку в связи формы со store и API поймает только integration-тест. Ошибку конфигурации деплоя поймает только E2E или smoke.</Note>
+
+## Классы эквивалентности и граничные значения
+
+Входные значения делятся на классы. Внутри класса код ведёт себя одинаково, поэтому достаточно одного представителя. Ошибки скапливаются на границах между классами, поэтому границы проверяют отдельно с обеих сторон.
+
+<Figure caption="Функция принимает числа от 0 до 100. Три класса и пять значений, которые стоит проверить">
+<svg viewBox="0 0 480 170" width="480" height="170" role="img" aria-label="Числовая ось: ниже 0 недопустимо, от 0 до 100 допустимо, выше 100 недопустимо. Отмечены значения -1, 0, 100, 101">
+  <rect x="20" y="60" width="130" height="50" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="1.5" />
+  <rect x="150" y="60" width="180" height="50" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <rect x="330" y="60" width="130" height="50" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="1.5" />
+  <text x="85" y="90" text-anchor="middle" font-size="13" fill="currentColor">меньше 0</text>
+  <text x="240" y="90" text-anchor="middle" font-size="13" fill="currentColor">от 0 до 100</text>
+  <text x="395" y="90" text-anchor="middle" font-size="13" fill="currentColor">больше 100</text>
+  <text x="85" y="128" text-anchor="middle" font-size="12" fill="currentColor" fill-opacity="0.75">false</text>
+  <text x="240" y="128" text-anchor="middle" font-size="12" fill="currentColor" fill-opacity="0.75">true</text>
+  <text x="395" y="128" text-anchor="middle" font-size="12" fill="currentColor" fill-opacity="0.75">false</text>
+  <g fill="currentColor" font-size="12" text-anchor="middle" font-weight="600">
+    <text x="50" y="52">-50</text>
+    <text x="240" y="52">50</text>
+    <text x="430" y="52">150</text>
+    <text x="136" y="30" fill="var(--role-b)">-1</text>
+    <text x="164" y="30" fill="var(--role-b)">0</text>
+    <text x="316" y="30" fill="var(--role-b)">100</text>
+    <text x="344" y="30" fill="var(--role-b)">101</text>
+  </g>
+  <g stroke="var(--role-b)" stroke-width="2"><line x1="150" y1="36" x2="150" y2="110" /><line x1="330" y1="36" x2="330" y2="110" /></g>
+  <text x="240" y="154" text-anchor="middle" font-size="11" fill="currentColor" fill-opacity="0.7">внизу по одному значению из класса, вверху обе стороны каждой границы</text>
+</svg>
+</Figure>
+
+Классы и границы превращаются в таблицу значений. Один тест проходит по всей таблице, а в выводе каждая строка видна отдельно.
+
+```ts title="validate.test.ts" role="b"
+import { validateValue } from './validate'
+
+test.each([
+  [-50, false], [50, true], [150, false],      // по одному значению из каждого класса
+  [-1, false], [0, true], [100, true], [101, false], // обе стороны каждой границы
+])('validateValue(%i) is %s', (value, expected) => {
+  expect(validateValue(value)).toBe(expected)
+})
+```
+
+## Test doubles
+
+Test double это любой объект, который в тесте занимает место настоящей зависимости. Слово взято из кино: double заменяет актёра в опасной сцене. Классификацию дал Джерард Месарош, Фаулер её пересказал.
+
+<Figure caption="Пять видов test doubles. Слева ответы проверяются по состоянию, справа проверяется само взаимодействие">
+<svg viewBox="0 0 480 230" width="480" height="230" role="img" aria-label="Stub и fake проверяют состояние, spy и mock проверяют поведение, dummy заполняет параметр">
+  <text x="125" y="18" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor" fill-opacity="0.8">Проверка состояния и результата</text>
+  <text x="360" y="18" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor" fill-opacity="0.8">Проверка взаимодействия</text>
+  <rect x="10" y="28" width="230" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="24" y="49" font-size="14" font-weight="600" fill="currentColor">Stub</text>
+  <text x="24" y="68" font-size="12" fill="currentColor" fill-opacity="0.75">возвращает заготовленный ответ</text>
+  <rect x="10" y="86" width="230" height="50" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="24" y="107" font-size="14" font-weight="600" fill="currentColor">Fake</text>
+  <text x="24" y="126" font-size="12" fill="currentColor" fill-opacity="0.75">рабочая упрощённая реализация</text>
+  <rect x="250" y="28" width="220" height="50" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" />
+  <text x="264" y="49" font-size="14" font-weight="600" fill="currentColor">Spy</text>
+  <text x="264" y="68" font-size="12" fill="currentColor" fill-opacity="0.75">записывает вызовы, логика настоящая</text>
+  <rect x="250" y="86" width="220" height="50" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" />
+  <text x="264" y="107" font-size="14" font-weight="600" fill="currentColor">Mock</text>
+  <text x="264" y="126" font-size="12" fill="currentColor" fill-opacity="0.75">заранее заданные ожидания о вызовах</text>
+  <rect x="10" y="150" width="460" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="171" font-size="14" font-weight="600" fill="currentColor">Dummy</text>
+  <text x="24" y="190" font-size="12" fill="currentColor" fill-opacity="0.75">заполняет параметр и не вызывается</text>
+</svg>
+</Figure>
+
+| Вид | Что делает | Как проверяется результат | Пример |
+| --- | --- | --- | --- |
+| Dummy | Заполняет обязательный параметр. Его никогда не вызывают | Никак | `{}` вместо логгера |
+| Stub | Отдаёт заготовленные ответы | По состоянию: что вернул тестируемый код | `getBalance` всегда возвращает 100 |
+| Spy | Stub, который ещё записывает вызовы | По состоянию и по записи вызовов | Письмо отправлено один раз |
+| Mock | Знает заранее, какие вызовы должны прийти, и сам падает при отклонении | По поведению | `charge` вызвали с `('u1', 50)` |
+| Fake | Настоящая рабочая реализация, но упрощённая | По состоянию fake | In-memory репозиторий вместо базы |
+
+Jest называет mock любую функцию из `jest.fn()`. Такая функция может играть роль stub, spy или mock в зависимости от того, как её настроили и что с ней проверяют. Определения из таблицы это словарь Месароша: он нужен, чтобы точно назвать, что именно делает double в конкретном тесте. Варианты кода для каждого вида и правила выбора разобраны в <PageLink to="testing/mocking" />.
+
+## Структура и свойства хорошего теста
+
+Хороший тест читается как короткий рассказ: что дано, что делаем, что получили.
+
+```ts title="cart.test.ts" role="b"
+import { createCart } from './cart'
+
+test('applies a valid discount code to the total', () => {
+  // Arrange: корзина с двумя единицами товара по 40
+  const cart = createCart([{ price: 40, qty: 2 }])
+
+  // Act: одно действие, ради которого написан тест
+  cart.applyCode('SAVE10')
+
+  // Assert: наблюдаемый результат, а не внутреннее поле discount
+  expect(cart.total()).toBe(72)
+})
+```
+
+Три блока называют Arrange, Act, Assert (AAA). Пустая строка между блоками важнее комментариев. Если в Act больше одного действия, в тесте скрыто два теста.
+
+Свойства теста описывает аббревиатура FIRST:
+
+| Буква | Свойство | Что значит на практике |
+| --- | --- | --- |
+| F | Fast | Весь unit-набор идёт секунды. Медленный набор перестают запускать |
+| I | Isolated | Тест не зависит от порядка и не оставляет следов для соседей |
+| R | Repeatable | На любой машине и в любое время суток результат один |
+| S | Self-validating | Тест сам говорит «прошёл» или «упал», вывод глазами не читают |
+| T | Timely | Тест написан вовремя: рядом с кодом, а не через полгода |
+
+## Flaky tests
+
+Flaky test иногда проходит и иногда падает на одном и том же коде. Он хуже упавшего: команда привыкает, что красное можно перезапустить, и перестаёт доверять набору.
+
+Причин мало, и почти у каждой есть известное лекарство:
+
+| Причина | Пример | Лекарство |
+| --- | --- | --- |
+| Общее состояние | Тест читает то, что записал предыдущий | Чистое состояние в `beforeEach`, `jest --randomize` |
+| Время | Сравнение с `Date.now()`, таймеры | Fake timers, часы как параметр |
+| Случайность | `Math.random()`, `uuid` | Seed или генератор id как параметр |
+| Сеть | Настоящий запрос к чужому сервису | Подмена на границе сети |
+| Гонки | `sleep(500)` вместо ожидания условия | Ждать событие, а не время |
+| Окружение | Порядок файлов, порты, часовой пояс | Фиксировать окружение в конфиге |
+
+Вот как выглядит зависимость от порядка и как её находит `--randomize`:
+
+```ts title="order.test.ts" role="b"
+// Общее состояние на уровне файла: тесты зависят от порядка
+const users = new Map<string, string>()
+
+test('stores a user', () => {
+  users.set('u1', 'Ann')
+  expect(users.size).toBe(1)
+})
+
+test('reads the stored user', () => {
+  expect(users.get('u1')).toBe('Ann') // проходит, только если тест выше уже выполнился
+})
+```
+
+```bash cap="Обычный порядок и порядок с seed 2" role="d"
+$ jest order.test.ts
+Tests:       2 passed, 2 total
+
+$ jest order.test.ts --randomize --seed=2
+Tests:       1 failed, 1 passed, 2 total
+```
+
+Флаг `--randomize` перемешивает тесты внутри файла, а `--seed` делает перемешивание повторяемым. Упавший прогон можно воспроизвести с тем же seed.
+
+## Coverage и mutation testing
+
+Coverage считает, какая доля строк, веток и функций выполнилась во время тестов. Он отвечает на вопрос «что тесты запустили». На вопрос «что тесты проверили» он не отвечает.
+
+Набор из трёх тестов в начале страницы даёт стопроцентное покрытие функции `validateValue`: каждая строка и каждая ветка выполнена. При этом граница 100 не проверена.
+
+Проверить качество самих тестов помогает mutation testing. Инструмент вносит в код мелкую поломку (мутанта): заменяет `<=` на `<`, `+` на `-`, убирает вызов. Потом запускает тесты. Если тесты упали, мутант убит. Если все зелёные, мутант выжил: тесты не заметили поломку. Для JavaScript этим занимается Stryker.
+
+Вручную то же самое выглядит так. Мутант лежит в отдельном модуле, в котором `<=` заменён на `<`. Тест подставляет его вместо настоящего модуля и запускает те же проверки.
+
+```ts title="mutation.test.ts" role="b"
+jest.mock('./validate', () => jest.requireActual('./validate.mutant'))
+import { validateValue } from './validate'
+
+test('accepts 50', () => expect(validateValue(50)).toBe(true))
+test('rejects -50', () => expect(validateValue(-50)).toBe(false))
+test('rejects 150', () => expect(validateValue(150)).toBe(false))
+test('accepts boundary 100', () => expect(validateValue(100)).toBe(true))
+```
+
+```bash cap="Три первые проверки пропустили мутанта, четвёртая на границе его убила" role="d"
+$ jest mutation.test.ts
+  ● accepts boundary 100
+    Expected: true
+    Received: false
+Tests:       1 failed, 3 passed, 4 total
+
+$ jest weak.test.ts --coverage   # только первые три проверки на настоящей функции
+validate.ts | % Stmts 100 | % Branch 100 | % Funcs 100 | % Lines 100
+Tests:       3 passed, 3 total
+```
+
+<Note kind="warn" title="Как использовать coverage">Низкое покрытие честно говорит, что часть кода не проверяется вовсе. Высокое покрытие ничего не гарантирует. Поэтому покрытие используют как поиск дыр, а не как цель с процентом в отчёте.</Note>
+
+## TDD и BDD
+
+TDD (test-driven development) это способ проектировать код через тесты. Цикл состоит из трёх шагов:
+
+1. **Red.** Написать тест для кода, которого ещё нет. Он падает, и по нему уже видна форма API.
+2. **Green.** Написать минимальный код, который проходит тест.
+3. **Refactor.** Упростить код. Тест остаётся спецификацией и страхует правку.
+
+BDD (behavior-driven development) растёт из той же идеи, но смотрит на поведение системы глазами пользователя или бизнеса. Сценарии записывают в формате Given, When, Then: дано начальное состояние, происходит действие, ожидается результат. Такой сценарий читают разработчик, тестировщик и продакт.
+
+Обе практики это методики, а не уровни тестов. TDD чаще применяют на unit-уровне, BDD чаще на уровне приёмки и E2E, но жёсткой привязки нет: BDD-сценарий можно написать для integration-теста, а TDD годится и для integration.
+
+## Тесты в CI
+
+В CI (continuous integration) тесты запускаются автоматически на каждое изменение. Главное правило: чем быстрее проверка, тем чаще её запускают, а дорогие проверки выносят на реже срабатывающие события.
+
+| Когда | Что запускается | Зачем |
+| --- | --- | --- |
+| Перед коммитом | Статический анализ, unit-тесты изменённых файлов (`jest --onlyChanged`) | Поймать очевидное за секунды |
+| На каждый commit в pull request | Типы, lint, unit, component, integration, небольшой набор E2E на главных сценариях | Не пустить регрессию в main |
+| После merge в main | Полный E2E, visual regression, проверка контрактов | Проверить то, что слишком долго для каждого commit |
+| По расписанию (ночью) | E2E на всех браузерах, performance, mutation testing, проверка зависимостей | Найти медленно накапливающиеся проблемы |
+| После деплоя | Smoke на staging или production | Убедиться, что релиз жив |
+
+Бюджеты времени зависят от команды. Практический ориентир: проверка pull request занимает минуты, а не десятки минут. Flaky test в блокирующем наборе выносят в карантин: отключают на время и заводят задачу на исправление, иначе набор перестаёт быть сигналом.
+
+## Что тестировать
+
+Тесты стоят времени на написание и поддержку. Поэтому решение принимают по риску: вероятность поломки умножается на цену поломки.
+
+| Стоит проверять | Обычно не стоит проверять |
+| --- | --- |
+| Бизнес-правила и ветвления | Код чужих библиотек: React, lodash |
+| Границы и обработку ошибок | Тривиальные геттеры и проброс значений |
+| Преобразования данных со сложной логикой | Приватные методы и детали реализации |
+| Сценарии, где ошибка стоит денег или данных | Стили и вёрстку по отдельным assertions (для этого visual regression) |
+| Стыки: API, база, формы со store | Код, который проще удалить, чем покрыть |
+
+Название теста описывает поведение, а не метод: `rejects an order when the balance is negative`, а не `test checkout 2`. Тогда список имён читается как спецификация, и упавший тест сам называет, какое правило нарушено.
+
+## Практики и антипаттерны
+
+<Toggles>
+<Toggle title="Один тест проверяет одно поведение" sub="Практика">
+
+Тест с несколькими независимыми assertions падает на первом из них и скрывает остальные. Разные правила разносят по разным тестам, а проверки одного правила собирают в один.
+
+</Toggle>
+<Toggle title="Тест проходит и падает в любом порядке" sub="Практика">
+
+Каждый тест строит своё состояние сам, а не наследует его от соседа. Проверка: `jest --randomize`.
+
+</Toggle>
+<Toggle title="Тестовые данные собираются фабрикой" sub="Практика">
+
+```ts role="b"
+const makeOrder = (overrides: Partial<Order> = {}): Order =>
+  ({ id: 'o1', userId: 'u1', amount: 50, ...overrides })
+
+const bigOrder = makeOrder({ amount: 10_000 }) // видно только то, что важно для теста
+```
+
+Фабрика прячет обязательные поля, которые тесту безразличны, и выделяет те, что определяют сценарий.
+
+</Toggle>
+<Toggle title="Тест без assertion или с бесполезным assertion" sub="Антипаттерн">
+
+```ts role="b"
+test('processes order', async () => {
+  await processOrder(order) // тест зелёный, даже если функция ничего не сделала
+})
+```
+
+Тест без `expect` проверяет только отсутствие исключения. Покрытие при этом растёт, а защиты нет.
+
+</Toggle>
+<Toggle title="Ожидаемое значение считается той же формулой" sub="Антипаттерн">
+
+```ts role="b"
+expect(total).toBe(items.reduce((s, i) => s + i.price * i.qty, 0)) // ошибка в формуле повторится в обеих частях
+expect(total).toBe(120) // ожидание записано числом
+```
+
+Логика в тесте делает тест таким же уязвимым, как код. Ожидание записывают конкретным значением.
+
+</Toggle>
+<Toggle title="Ожидание времени через sleep" sub="Антипаттерн">
+
+```ts role="b"
+await sleep(500) // на медленной машине не хватит, на быстрой лишнее
+await screen.findByText('Saved') // ждёт условие и идёт дальше сразу, как оно выполнено
+```
+
+</Toggle>
+<Toggle title="Тест проверяет подмену, а не код" sub="Антипаттерн">
+
+Если почти всё вокруг проверяемой функции заменено на `jest.fn()`, тест сверяет, что мок вернул заготовленное. Примеры и способ найти такой тест разобраны в <PageLink to="testing/mocking" />.
+
+</Toggle>
+<Toggle title="Snapshot на всю страницу" sub="Антипаттерн">
+
+Большой снимок никто не читает, при изменении его обновляют не глядя. Снимок оставляют для маленьких стабильных кусков вывода. Поведение проверяют явными assertions по ролям и тексту, так тест называет, что именно важно.
+
+</Toggle>
+<Toggle title="Гонка за процентом coverage" sub="Антипаттерн">
+
+Когда процент становится целью, появляются тесты без assertions, которые лишь проходят по строкам. Покрытие нужно для поиска непроверенного кода, а качество тестов проверяет mutation testing.
+
+</Toggle>
+</Toggles>
+
+## Итог
+
+<Summary title="Что нужно помнить">
+
+- Тест показывает наличие ошибок, но не их отсутствие. Набор тестов даёт уверенность «достаточно корректно».
+- Виды тестов отличаются тем, сколько частей системы в них участвует. Чем больше частей, тем реалистичнее тест, медленнее он, дороже и хрупче.
+- Пирамида, trophy и honeycomb описывают пропорцию, а не закон. Выбирают по месту, где ошибка находится дешевле всего.
+- Уровень теста определяется тем, что в нём настоящее: solitary и sociable unit tests обе допустимы.
+- Test doubles делятся на dummy, stub, spy, mock и fake. Jest называет mock всё, что создано через `jest.fn()`.
+- Хороший тест подчиняется AAA и FIRST и называется по поведению.
+- Flaky tests имеют ограниченный набор причин: общее состояние, время, случайность, сеть, гонки, окружение.
+- Coverage показывает, что запущено. Что проверено, показывает mutation testing.
+- В CI быстрое идёт на каждый commit, дорогое запускается реже.
+- Решение, что тестировать, принимается по риску.
+
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="«Если покрытие 100 процентов, код протестирован»">
+
+На самом деле: покрытие считает выполненные строки. Тест `validateValue(50)` покрывает функцию целиком, но не заметит ошибку на границе.
+
+</Toggle>
+<Toggle title="«Unit-тест это всегда тест одной функции, у которой все зависимости подменены»">
+
+На самом деле: так устроены solitary tests. В sociable tests настоящие соседи остаются, если они быстрые и без побочных эффектов.
+
+</Toggle>
+<Toggle title="«Чем больше тестов, тем надёжнее»">
+
+На самом деле: тесты стоят времени запуска и поддержки. Тесты, привязанные к деталям реализации, ломаются при каждом рефакторинге и приносят только шум.
+
+</Toggle>
+<Toggle title="«Пирамида тестирования это закон, и integration-тесты всегда хуже unit»">
+
+На самом деле: пирамида это эвристика про стоимость. Для frontend и микросервисов широко используют trophy и honeycomb, где основная доля у integration.
+
+</Toggle>
+<Toggle title="«Mock это stub плюс spy»">
+
+На самом деле: так работает `jest.fn()`, но в словаре Месароша mock отличается тем, что заранее знает ожидаемые вызовы и проверяет поведение. Stub и spy проверяют результат и запись вызовов.
+
+</Toggle>
+<Toggle title="«TDD это просто писать больше тестов, а BDD это E2E»">
+
+На самом деле: TDD это способ проектирования через цикл red, green, refactor. BDD это описание поведения примерами Given, When, Then. Оба применимы на разных уровнях.
+
+</Toggle>
+<Toggle title="«Нестабильный тест достаточно перезапустить»">
+
+На самом деле: перезапуск скрывает причину. Тест, который иногда падает без причины в коде, лишает красный статус смысла. Его чинят или выводят в карантин.
+
+</Toggle>
+<Toggle title="«E2E-тесты могут заменить остальные»">
+
+На самом деле: E2E показывает, что сценарий сломан, но не говорит где. Он медленный и хрупкий. Логику и стыки дешевле ловить на нижних уровнях.
+
+</Toggle>
+</Toggles>
+
+## Источники и версии
+
+Классификацию test doubles и solitary и sociable tests описывает Мартин Фаулер (страницы TestDouble, UnitTest и Mocks Aren't Stubs). Пирамиду описывают Майк Кон и Фаулер, соотношение 70, 20 и 10 приводит Google Testing Blog. Trophy описывает Кент Си Доддс, honeycomb описал Spotify. Примеры запускались на Jest 30.5, Node 26 и Babel с preset-env и preset-typescript.
+
+## Глоссарий
+
+<Glossary>
+<Term name="Test">A program that runs code on chosen input and compares the result with an expected one.</Term>
+<Term name="Regression">A change that breaks behavior that worked before.</Term>
+<Term name="Unit test">A test of one module or a small cluster of closely related code.</Term>
+<Term name="Solitary unit test">A unit test where the neighbors of the module are replaced with test doubles.</Term>
+<Term name="Sociable unit test">A unit test where the module runs with its real neighbors, as long as they are fast and have no side effects.</Term>
+<Term name="Component test">A test of one UI component together with its children, run in jsdom or a browser.</Term>
+<Term name="Integration test">A test of several modules working together, with the external boundary replaced or test-grade.</Term>
+<Term name="Contract test">A test that checks that a consumer and a provider of an API agree on the format of requests and responses.</Term>
+<Term name="E2E test">A test of the whole application through its UI in a real browser.</Term>
+<Term name="Visual regression test">A test that compares a screenshot with an approved reference.</Term>
+<Term name="Snapshot test">A test that compares an output with a saved text reference.</Term>
+<Term name="Smoke test">A minimal check that a build or deploy is alive.</Term>
+<Term name="Test pyramid">A model where many fast low-level tests sit under fewer slow high-level ones.</Term>
+<Term name="Testing trophy">A model where integration tests make the largest share and static analysis is the base.</Term>
+<Term name="Testing honeycomb">A model for microservices where integration tests of a single service dominate.</Term>
+<Term name="Equivalence partitioning">Splitting inputs into classes inside which the code behaves the same, and testing one value per class.</Term>
+<Term name="Boundary value analysis">Testing values on both sides of the edge between two classes.</Term>
+<Term name="Test double">An object that replaces a real dependency in a test.</Term>
+<Term name="Dummy">A test double that only fills a required parameter and is never used.</Term>
+<Term name="Stub">A test double that returns prepared answers.</Term>
+<Term name="Spy">A test double that records how it was called.</Term>
+<Term name="Mock">A test double with expectations about calls that verifies behavior. In Jest, any function made with <code>jest.fn()</code>.</Term>
+<Term name="Fake">A working but simplified implementation, such as an in-memory repository.</Term>
+<Term name="AAA">Arrange, Act, Assert: the three parts of a test.</Term>
+<Term name="FIRST">Fast, Isolated, Repeatable, Self-validating, Timely: properties of a good test.</Term>
+<Term name="Flaky test">A test that sometimes passes and sometimes fails on the same code.</Term>
+<Term name="Code coverage">The share of lines, branches and functions that ran during tests.</Term>
+<Term name="Mutation testing">Injecting small faults (mutants) into code and checking that tests fail.</Term>
+<Term name="TDD">Test-driven development: write a failing test, make it pass, refactor.</Term>
+<Term name="BDD">Behavior-driven development: describe behavior with scenarios in the form Given, When, Then.</Term>
+<Term name="CI">Continuous integration: automatic checks on every change.</Term>
+</Glossary>

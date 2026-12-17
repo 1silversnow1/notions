@@ -1,0 +1,479 @@
+---
+title: API
+description: "Справочник Jest 30: expect и matchers, test и describe, hooks, объект jest, mock functions, опции конфига и флаги CLI."
+icon: 📖
+order: 10
+status: draft
+legend:
+  - role: a
+    label: Конфиг и CLI
+  - role: b
+    label: Тест и expect
+  - role: d
+    label: Моки и таймеры
+  - role: f
+    label: Общее
+---
+
+Страница описывает Jest 30. Объяснение того, как устроены эти сущности, с примерами и схемами лежит в конспекте <PageLink to="testing/jest" />. Колонка «По умолчанию» отмечает значение, которое действует, пока опция не задана. Mock functions, spies и mock modules разобраны с точки зрения «что и когда подменять» на странице <PageLink to="testing/mocking" />.
+
+## expect
+
+`expect(received)` принимает полученное значение и возвращает объект с matchers. Перед matcher можно поставить один из трёх модификаторов.
+
+```js title="expect.test.js" role="b"
+expect(2 + 2).toBe(4);                                         // обычная проверка
+expect(2 + 2).not.toBe(5);                                     // отрицание
+await expect(Promise.resolve('ok')).resolves.toBe('ok');       // значение, с которым Promise выполнился
+await expect(Promise.reject(new Error('x'))).rejects.toThrow('x'); // ошибка, с которой Promise отклонился
+```
+
+| Значение | Что делает |
+| --- | --- |
+| `.not` | Меняет результат следующего matcher на противоположный |
+| `.resolves` | Ждёт, пока Promise выполнится, и применяет matcher к его значению. Перед `expect` нужен `await` или `return` |
+| `.rejects` | Ждёт, пока Promise отклонится, и применяет matcher к причине отказа. Если Promise выполнился, тест падает |
+
+### Равенство
+
+| Matcher | Что делает | Пример |
+| --- | --- | --- |
+| `toBe(value)` | Сравнивает через `Object.is`: примитивы по значению, объекты по ссылке | `expect(NaN).toBe(NaN)` |
+| `toEqual(value)` | Сравнивает структуры рекурсивно, игнорирует `undefined`-поля, пропуски в массивах и тип объекта | `expect({ a: 1, b: undefined }).toEqual({ a: 1 })` |
+| `toStrictEqual(value)` | Как `toEqual`, но учитывает `undefined`-поля, пропуски в массивах и класс объекта | `expect({ a: 1, b: undefined }).not.toStrictEqual({ a: 1 })` |
+| `toMatchObject(object)` | Проверяет, что у полученного объекта есть все поля ожидаемого, лишние поля разрешены | `expect(user).toMatchObject({ name: 'Ann' })` |
+| `toBeInstanceOf(Class)` | Проверяет `instanceof` | `expect(err).toBeInstanceOf(TypeError)` |
+
+### Истинность и сравнение чисел
+
+| Matcher | Что делает | Пример |
+| --- | --- | --- |
+| `toBeTruthy()`, `toBeFalsy()` | Значение truthy или falsy | `expect(0).toBeFalsy()` |
+| `toBeNull()` | Значение равно `null` | `expect(null).toBeNull()` |
+| `toBeUndefined()`, `toBeDefined()` | Значение равно `undefined` или не равно | `expect(x).toBeDefined()` |
+| `toBeNaN()` | Значение равно `NaN` | `expect(NaN).toBeNaN()` |
+| `toBeGreaterThan(n)`, `toBeGreaterThanOrEqual(n)` | Больше или больше либо равно | `expect(5).toBeGreaterThan(4)` |
+| `toBeLessThan(n)`, `toBeLessThanOrEqual(n)` | Меньше или меньше либо равно | `expect(5).toBeLessThanOrEqual(5)` |
+| `toBeCloseTo(n, digits)` | Сравнивает числа с плавающей точкой с точностью до `digits` знаков после запятой (по умолчанию 2) | `expect(0.1 + 0.2).toBeCloseTo(0.3)` |
+
+### Строки, массивы и объекты
+
+| Matcher | Что делает | Пример |
+| --- | --- | --- |
+| `toMatch(regexp или string)` | Строка совпадает с регулярным выражением или содержит подстроку | `expect('hello world').toMatch(/wor/)` |
+| `toContain(item)` | Массив содержит элемент (по `===`) или строка содержит подстроку | `expect([1, 2, 3]).toContain(2)` |
+| `toContainEqual(item)` | Массив содержит элемент, равный по `toEqual` | `expect([{ a: 1 }]).toContainEqual({ a: 1 })` |
+| `toHaveLength(n)` | У значения свойство `length` равно `n` | `expect([1, 2, 3]).toHaveLength(3)` |
+| `toHaveProperty(path, value)` | Есть свойство по пути, и при втором аргументе его значение равно `value`. Путь строкой (`'a.b[1].c'`) или массивом ключей (`['a.b']`) | `expect(o).toHaveProperty('a.b[1].c', 2)` |
+
+### Исключения
+
+`toThrow` получает функцию, а не результат её вызова: `expect(() => boom()).toThrow()`.
+
+| Аргумент `toThrow` | Что проверяет |
+| --- | --- |
+| Без аргумента | Функция бросила любое исключение |
+| `'bad'` | Сообщение ошибки содержит подстроку |
+| `/input$/` | Сообщение ошибки подходит под регулярное выражение |
+| `TypeError` | Ошибка является экземпляром класса |
+| `new TypeError('bad input')` | Сообщение ошибки равно сообщению объекта |
+| `expect.objectContaining({ message: 'x' })` | Ошибка подходит под asymmetric matcher |
+
+### Mock functions
+
+Matchers для mock functions и spies. Старые псевдонимы (`toBeCalled`, `lastCalledWith`, `toReturn` и другие) в Jest 30 удалены.
+
+| Matcher | Что делает |
+| --- | --- |
+| `toHaveBeenCalled()` | Функцию вызывали хотя бы раз |
+| `toHaveBeenCalledTimes(n)` | Функцию вызвали ровно `n` раз |
+| `toHaveBeenCalledWith(...args)` | Хотя бы один вызов был с такими аргументами (сравнение как у `toEqual`) |
+| `toHaveBeenLastCalledWith(...args)` | Последний вызов был с такими аргументами |
+| `toHaveBeenNthCalledWith(n, ...args)` | Вызов номер `n` (с единицы) был с такими аргументами |
+| `toHaveReturned()` | Функция хотя бы раз вернула значение без исключения |
+| `toHaveReturnedTimes(n)` | Функция вернула значение ровно `n` раз |
+| `toHaveReturnedWith(value)` | Хотя бы один вызов вернул это значение |
+| `toHaveLastReturnedWith(value)` | Последний вызов вернул это значение |
+| `toHaveNthReturnedWith(n, value)` | Вызов номер `n` вернул это значение |
+
+### Snapshots
+
+| Matcher | Что делает |
+| --- | --- |
+| `toMatchSnapshot(propertyMatchers, hint)` | Сравнивает значение с эталоном в файле `.snap`. `propertyMatchers` задаёт asymmetric matchers для нестабильных полей |
+| `toMatchInlineSnapshot(snapshot)` | То же, но эталон хранится строкой в исходнике теста, Jest впишет его сам |
+| `toThrowErrorMatchingSnapshot()` | Сообщение брошенной ошибки сравнивается с эталоном в файле `.snap` |
+| `toThrowErrorMatchingInlineSnapshot()` | То же, эталон внутри исходника |
+
+### Asymmetric matchers
+
+Asymmetric matcher описывает значение приблизительно и стоит внутри ожидаемого значения других matchers.
+
+```js title="asymmetric.test.js" role="b"
+const user = { id: 7, name: 'Ann', tags: ['a', 'b'], meta: { ok: true } };
+expect(user).toEqual({
+  id: expect.any(Number),
+  name: expect.stringContaining('An'),
+  tags: expect.arrayContaining(['b']),
+  meta: expect.objectContaining({ ok: true }),
+});
+```
+
+| Значение | Что делает |
+| --- | --- |
+| `expect.any(Constructor)` | Подходит любое значение этого типа: `Number`, `String`, `Date`, `Error`, свой класс |
+| `expect.anything()` | Подходит всё, кроме `null` и `undefined` |
+| `expect.arrayContaining(array)` | Массив содержит все указанные элементы, порядок и лишние элементы не важны |
+| `expect.objectContaining(object)` | У объекта есть все указанные поля, лишние разрешены |
+| `expect.stringContaining(string)` | Строка содержит подстроку |
+| `expect.stringMatching(regexp или string)` | Строка подходит под выражение |
+| `expect.closeTo(number, digits)` | Число равно ожидаемому с точностью до `digits` знаков |
+| `expect.not.arrayContaining(array)` | Массив не содержит ни одного из указанных элементов |
+| `expect.not.objectContaining(object)` | У объекта нет указанных полей с такими значениями |
+| `expect.not.stringContaining(string)`, `expect.not.stringMatching(regexp)` | Строка не содержит подстроку или не подходит под выражение |
+
+### Статические методы expect
+
+| Значение | Что делает |
+| --- | --- |
+| `expect.assertions(n)` | Тест падает, если во время него выполнено не `n` проверок. Страхует проверки внутри `catch` и callbacks |
+| `expect.hasAssertions()` | Тест падает, если не выполнено ни одной проверки |
+| `expect.extend(matchers)` | Добавляет свои matchers. Matcher получает полученное значение и возвращает `pass` и `message` |
+| `expect.addSnapshotSerializer(serializer)` | Добавляет свой формат записи значений в snapshots |
+| `expect.addEqualityTesters(testers)` | Добавляет свои функции сравнения для `toEqual` и родственных matchers |
+
+```js title="jest.setup.js" role="a"
+expect.extend({
+  toBeEven(received) {
+    const pass = received % 2 === 0;
+    return { pass, message: () => `expected ${received} ${pass ? 'not ' : ''}to be even` };
+  },
+});
+// в тесте: expect(4).toBeEven()
+```
+
+## test и describe
+
+`test(name, fn, timeout)` описывает тест, `it` — его синоним. `describe(name, fn)` группирует тесты и hooks. Третий аргумент `test` задаёт таймаут в миллисекундах, по умолчанию 5000.
+
+| Значение | Что делает |
+| --- | --- |
+| `test.only(name, fn)` | В файле выполняются только тесты с `.only`, остальные пропускаются |
+| `test.skip(name, fn)` | Тест не запускается и в отчёте помечается как пропущенный |
+| `test.todo(name)` | Запись о тесте, который ещё не написан. Функция не передаётся |
+| `test.each(table)(name, fn)` | Один тест на каждую строку таблицы |
+| `test.concurrent(name, fn)` | Асинхронные тесты с этим модификатором в одном файле запускаются одновременно |
+| `test.failing(name, fn)` | Тест считается пройденным, если он падает. Нужен для известного бага |
+| `describe.only`, `describe.skip` | То же для всей группы |
+| `describe.each(table)(name, fn)` | Одна группа на каждую строку таблицы |
+| `fit`, `xit`, `xtest`, `fdescribe`, `xdescribe` | Короткие записи для `.only` и `.skip` |
+
+Модификаторы комбинируются: `test.only.each`, `test.skip.each`, `test.concurrent.each`, `test.failing.each`.
+
+### Таблицы для each
+
+Таблицу можно записать тремя способами. Заголовок теста подставляет значения из строки.
+
+```js title="each.test.js" role="b"
+test.each([[1, 1, 2], [2, 3, 5]])('add(%i, %i) = %i', (a, b, sum) => {   // массив массивов
+  expect(a + b).toBe(sum);
+});
+test.each([{ a: 1, b: 1, sum: 2 }])('objects: $a + $b = $sum', ({ a, b, sum }) => {  // массив объектов
+  expect(a + b).toBe(sum);
+});
+test.each`
+  a    | b    | sum
+  ${1} | ${2} | ${3}
+`('table: $a + $b = $sum', ({ a, b, sum }) => {                          // tagged template
+  expect(a + b).toBe(sum);
+});
+```
+
+```text title="Названия тестов из этого запуска" role="f"
+add(1, 1) = 2
+add(2, 3) = 5
+objects: 1 + 1 = 2
+table: 1 + 2 = 3
+```
+
+| Подстановка | Что вставляет |
+| --- | --- |
+| `%p` | Значение в формате `pretty-format` |
+| `%s` | Строку |
+| `%d`, `%i` | Число, целое число |
+| `%f` | Число с плавающей точкой |
+| `%j` | JSON |
+| `%o` | Объект |
+| `%#` | Индекс строки таблицы |
+| `%$` | Число строк в таблице |
+| `%%` | Знак процента |
+| `$name` | Поле объекта строки (для массива объектов и tagged template), вложенное поле: `$user.name` |
+
+## Hooks
+
+Hooks принимают функцию и необязательный таймаут. Функция может вернуть Promise или принять `done`.
+
+| Значение | Когда вызывается |
+| --- | --- |
+| `beforeAll(fn, timeout)` | Один раз перед первым тестом своей области (файла или `describe`) |
+| `afterAll(fn, timeout)` | Один раз после последнего теста области |
+| `beforeEach(fn, timeout)` | Перед каждым тестом области |
+| `afterEach(fn, timeout)` | После каждого теста области |
+
+Порядок вызова: `before*` идут от внешней области к вложенной, `after*` от вложенной к внешней, hooks одного уровня в порядке объявления.
+
+## Объект jest
+
+`jest` доступен в каждом test file как global. Если установлен `injectGlobals: false`, его импортируют: `import { jest } from '@jest/globals'`.
+
+### Создание mock functions
+
+| Значение | Что делает |
+| --- | --- |
+| `jest.fn(implementation)` | Создаёт mock function. Без аргумента она возвращает `undefined` |
+| `jest.spyOn(object, 'method', accessType)` | Оборачивает существующий метод, вызов по умолчанию уходит в оригинал. Третий аргумент `'get'` или `'set'` подменяет getter или setter |
+| `jest.replaceProperty(object, 'prop', value)` | Временно заменяет значение свойства, `mockRestore()` его возвращает |
+| `jest.isMockFunction(fn)` | Проверяет, что функция создана `jest.fn` или `jest.spyOn` |
+| `jest.mocked(value)` | Подсказка для TypeScript: значение считается mock function. В рантайме ничего не меняет |
+| `jest.clearAllMocks()` | Вызывает `mockClear()` у всех mock functions |
+| `jest.resetAllMocks()` | Вызывает `mockReset()` у всех mock functions |
+| `jest.restoreAllMocks()` | Возвращает оригиналы у всех spies от `jest.spyOn`. Обычные `jest.fn` не сбрасывает |
+
+### Модули
+
+| Значение | Что делает |
+| --- | --- |
+| `jest.mock(path, factory, options)` | Подменяет модуль в этом test file. Вызов поднимается наверх файла (hoisting). Без `factory` работает manual mock из `__mocks__` или automock. `options.virtual: true` разрешает подменить модуль, которого нет на диске |
+| `jest.unmock(path)` | Отменяет подмену, тоже поднимается наверх |
+| `jest.doMock(path, factory, options)` | Как `jest.mock`, но не поднимается: действует на `require`, выполненные после него |
+| `jest.dontMock(path)` | Отмена подмены, не поднимается |
+| `jest.deepUnmock(path)` | Отменяет подмену модуля и его зависимостей |
+| `jest.requireActual(path)` | Возвращает настоящий модуль в обход подмены |
+| `jest.requireMock(path)` | Возвращает подменённый модуль |
+| `jest.createMockFromModule(path)` | Создаёт automock модуля и возвращает его, подмену не регистрирует (замена `genMockFromModule`, который в Jest 30 удалён) |
+| `jest.setMock(path, exports)` | Задаёт готовый экспорт подмены |
+| `jest.resetModules()` | Очищает module registry: следующий `require` создаёт модуль заново |
+| `jest.isolateModules(fn)` | Выполняет `fn` с отдельным module registry |
+| `jest.isolateModulesAsync(fn)` | То же для асинхронного `fn` |
+| `jest.enableAutomock()`, `jest.disableAutomock()` | Включают и выключают automock для следующих `require` |
+| `jest.unstable_mockModule(path, factory)` | Аналог `jest.mock` для нативных ES modules, модуль подключается через динамический `import()` |
+
+Фабрика `jest.mock` может ссылаться только на globals и на переменные с префиксом `mock`. Любая другая внешняя переменная ломает трансформацию с ошибкой «not allowed to reference any out-of-scope variables».
+
+### Таймеры
+
+Подмену включает `jest.useFakeTimers()`, и после неё методы ниже управляют временем.
+
+| Значение | Что делает |
+| --- | --- |
+| `jest.useFakeTimers(config)` | Заменяет таймеры и `Date` на управляемые часы |
+| `jest.useRealTimers()` | Возвращает настоящие часы |
+| `jest.advanceTimersByTime(ms)` | Сдвигает время на `ms` и запускает всё, что в него попало |
+| `jest.advanceTimersByTimeAsync(ms)` | То же, но между таймерами выполняет Promise callbacks |
+| `jest.advanceTimersToNextTimer(steps)` | Сдвигает время до ближайшего таймера и запускает его (повторяется `steps` раз) |
+| `jest.advanceTimersToNextTimerAsync(steps)` | Асинхронный вариант |
+| `jest.advanceTimersToNextFrame()` | Сдвигает время до следующего кадра `requestAnimationFrame` |
+| `jest.runAllTimers()` | Запускает таймеры, пока очередь не опустеет. Бесконечный `setInterval` его зациклит |
+| `jest.runAllTimersAsync()` | Асинхронный вариант |
+| `jest.runOnlyPendingTimers()` | Запускает только таймеры, которые стоят в очереди сейчас |
+| `jest.runOnlyPendingTimersAsync()` | Асинхронный вариант |
+| `jest.runAllTicks()` | Запускает все колбэки `process.nextTick` |
+| `jest.clearAllTimers()` | Удаляет все ожидающие таймеры |
+| `jest.getTimerCount()` | Возвращает число ожидающих таймеров |
+| `jest.setSystemTime(date)` | Задаёт текущее время для `Date.now()` и `new Date()`, таймеры не запускает |
+| `jest.getRealSystemTime()` | Возвращает настоящее время, даже когда часы подменены |
+| `jest.now()` | Возвращает текущее время подменённых часов |
+
+Опции `jest.useFakeTimers(config)`:
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `now` | Время, с которого стартуют часы: число или `Date` | Настоящее время |
+| `doNotFake` | Список того, что подменять не нужно: `'Date'`, `'setTimeout'`, `'setInterval'`, `'nextTick'`, `'performance'`, `'queueMicrotask'`, `'requestAnimationFrame'` и другие | `[]` |
+| `advanceTimers` | `true` двигает часы вместе с настоящим временем, число задаёт шаг в миллисекундах | `false` |
+| `timerLimit` | Сколько таймеров может выполнить `runAllTimers`, прежде чем бросить ошибку | `100000` |
+| `legacyFakeTimers` | Включает старую реализацию часов | `false` |
+
+### Прочее
+
+| Значение | Что делает |
+| --- | --- |
+| `jest.setTimeout(ms)` | Меняет таймаут тестов в этом файле |
+| `jest.retryTimes(n, options)` | Повторяет упавший тест до `n` раз. `options.logErrorsBeforeRetry: true` печатает ошибки каждой попытки |
+| `jest.getSeed()` | Возвращает seed текущего запуска (число) |
+| `jest.isEnvironmentTornDown()` | Проверяет, что test environment уже закрыт |
+
+## Методы и свойства mock function
+
+Метод вызывают на значении, которое вернули `jest.fn()` или `jest.spyOn()`. Большинство методов возвращает саму mock function, поэтому их соединяют в цепочку.
+
+```js title="chain.test.js" role="d"
+const f = jest.fn().mockReturnValueOnce(1).mockReturnValueOnce(2).mockReturnValue(0);
+expect([f(), f(), f(), f()]).toEqual([1, 2, 0, 0]);
+```
+
+| Значение | Что делает |
+| --- | --- |
+| `mockReturnValue(value)` | Функция всегда возвращает это значение |
+| `mockReturnValueOnce(value)` | Следующий вызов вернёт это значение, потом очередь идёт дальше |
+| `mockResolvedValue(value)` | Функция возвращает `Promise.resolve(value)` |
+| `mockResolvedValueOnce(value)` | То же для одного следующего вызова |
+| `mockRejectedValue(error)` | Функция возвращает `Promise.reject(error)` |
+| `mockRejectedValueOnce(error)` | То же для одного следующего вызова |
+| `mockImplementation(fn)` | Задаёт реализацию. Запись `jest.fn(fn)` делает то же |
+| `mockImplementationOnce(fn)` | Реализация для одного следующего вызова |
+| `mockReturnThis()` | Функция возвращает свой `this` |
+| `withImplementation(fn, callback)` | Временно подменяет реализацию на время `callback` |
+| `getMockImplementation()` | Возвращает текущую реализацию |
+| `mockName(name)`, `getMockName()` | Задаёт и возвращает имя, которое видно в сообщениях об ошибках |
+| `mockClear()` | Стирает `mock.calls`, `mock.results` и остальную историю. Реализация остаётся |
+| `mockReset()` | Делает всё, что `mockClear()`, и стирает реализацию: функция возвращает `undefined` |
+| `mockRestore()` | Делает всё, что `mockReset()`, и возвращает оригинал у spy |
+
+Историю вызовов хранит свойство `mock`:
+
+| Свойство | Что содержит |
+| --- | --- |
+| `mock.calls` | Массив вызовов, каждый вызов — массив аргументов |
+| `mock.results` | Массив результатов: `{ type: 'return', value }` или `{ type: 'throw', value }` |
+| `mock.contexts` | Значение `this` для каждого вызова |
+| `mock.instances` | Объекты, созданные вызовом через `new` |
+| `mock.lastCall` | Аргументы последнего вызова |
+| `mock.invocationCallOrder` | Порядковые номера вызовов относительно всех mock functions файла |
+
+## Опции конфига
+
+Конфиг лежит в `jest.config.js` (`.ts`, `.mjs`, `.cjs`, `.json`) или в ключе `jest` файла `package.json`. Пути в значениях пишут с `<rootDir>`: это каталог с конфигом.
+
+```js title="jest.config.js" role="a"
+module.exports = {
+  testEnvironment: 'jsdom',
+  setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
+  clearMocks: true,
+  collectCoverageFrom: ['src/**/*.js'],
+};
+```
+
+### Поиск тестов
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `rootDir` | Каталог, от которого считаются пути | Каталог с конфигом |
+| `roots` | Каталоги, в которых Jest ищет тесты и модули | `["<rootDir>"]` |
+| `testMatch` | Шаблоны путей test files | Файлы `*.test.*`, `*.spec.*` и всё в `__tests__` |
+| `testRegex` | То же регулярным выражением, вместо `testMatch` | Не задано |
+| `testPathIgnorePatterns` | Пути, которые не искать | `["/node_modules/"]` |
+| `projects` | Список конфигов или папок: Jest запускает каждый как отдельный проект | Не задано |
+| `displayName` | Имя проекта в отчёте | Не задано |
+| `preset` | Готовый набор опций | Не задано |
+
+### Окружение и подготовка
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `testEnvironment` | Окружение test files: `node`, `jsdom` (нужен пакет `jest-environment-jsdom`) или путь к своему. Для одного файла: комментарий `@jest-environment jsdom` в начале | `node` |
+| `testEnvironmentOptions` | Опции окружения, например `url` у `jsdom` | `{}` |
+| `setupFiles` | Файлы, которые выполняются перед каждым test file до установки test framework: `expect` в них нет | `[]` |
+| `setupFilesAfterEnv` | Файлы, которые выполняются перед каждым test file, когда `expect` и `jest` уже есть | `[]` |
+| `globalSetup` | Модуль, который один раз выполняется перед всеми тестами | Не задано |
+| `globalTeardown` | Модуль, который один раз выполняется после всех тестов | Не задано |
+| `injectGlobals` | Делает `describe`, `test`, `expect`, `jest` globals. При `false` их импортируют из `@jest/globals` | `true` |
+
+### Модули и трансформация
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `transform` | Какой transformer обрабатывает какие файлы: объект «регулярное выражение → transformer». Пустой объект отключает трансформацию | `babel-jest` для `.js`, `.jsx`, `.ts`, `.tsx` |
+| `transformIgnorePatterns` | Пути, которые не трансформируются | `["/node_modules/"]` |
+| `moduleNameMapper` | Регулярное выражение пути импорта → другой путь. Берётся первое подошедшее правило | `{}` |
+| `moduleDirectories` | Каталоги, в которых ищут модули по имени | `["node_modules"]` |
+| `modulePaths` | Дополнительные каталоги для поиска модулей | `[]` |
+| `moduleFileExtensions` | Расширения, которые подставляются при импорте без расширения | `js`, `mjs`, `cjs`, `jsx`, `ts`, `tsx`, `json`, `node` |
+| `resolver` | Путь к своему resolver модулей | Не задано |
+| `automock` | Подменять автоматически все импортируемые модули | `false` |
+
+### Mocks и таймеры
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `clearMocks` | Вызывает `jest.clearAllMocks()` перед каждым тестом | `false` |
+| `resetMocks` | Вызывает `jest.resetAllMocks()` перед каждым тестом | `false` |
+| `restoreMocks` | Вызывает `jest.restoreAllMocks()` перед каждым тестом | `false` |
+| `fakeTimers` | Объект опций `useFakeTimers`. `{ enableGlobally: true }` включает fake timers во всех тестах | `{ enableGlobally: false }` |
+| `testTimeout` | Таймаут одного теста в миллисекундах | `5000` |
+
+### Coverage
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `collectCoverage` | Собирать coverage в каждом запуске | `false` |
+| `collectCoverageFrom` | Шаблоны файлов, которые учитывать, даже если их никто не импортировал | Не задано |
+| `coverageDirectory` | Куда писать отчёты | `coverage` в `rootDir` |
+| `coverageProvider` | Чем считать: `babel` или `v8` | `babel` |
+| `coverageReporters` | Форматы отчёта | `["clover", "json", "lcov", "text"]` |
+| `coveragePathIgnorePatterns` | Пути, исключённые из coverage | `["/node_modules/"]` |
+| `coverageThreshold` | Минимальные проценты: ниже порога Jest завершается с ошибкой | Не задано |
+
+### Запуск и вывод
+
+| Опция | Что делает | По умолчанию |
+| --- | --- | --- |
+| `maxWorkers` | Число workers: число или процент от ядер, например `"50%"` | Ядра минус один |
+| `bail` | Остановиться после `n` упавших test files | `0` |
+| `verbose` | Печатать результат каждого теста | `false`, при одном test file `true` |
+| `silent` | Не печатать `console.log` из тестов | `false` |
+| `reporters` | Список reporters | `["default"]` |
+| `randomize` | Запускать тесты в случайном порядке, seed печатается в начале | `false` |
+| `slowTestThreshold` | Сколько секунд test file считается медленным | `5` |
+| `workerIdleMemoryLimit` | Лимит памяти worker, после которого его перезапускают | Не задано |
+| `errorOnDeprecated` | Бросать ошибку при вызове устаревшего API | `false` |
+| `snapshotFormat` | Формат записи snapshots | `escapeString: false`, `printBasicPrototype: false` |
+| `snapshotSerializers` | Модули с форматами записи значений в snapshots | `[]` |
+| `watchPlugins` | Плагины watch mode | `[]` |
+
+<Note kind="warn" title="Названия, которые не работают в Jest 30">Опции `setupFilesAfterEach` не существует: нужная называется `setupFilesAfterEnv`. Опция `setupTestFrameworkScriptFile` удалена, флаг `--testPathPattern` заменён на `--testPathPatterns`, а `jest.genMockFromModule` на `jest.createMockFromModule`.</Note>
+
+## Флаги CLI
+
+Флаги пишут после команды `jest` (`npx jest --coverage`). Значения без флага считаются шаблоном пути test files.
+
+| Значение | Что делает |
+| --- | --- |
+| `jest path/to/file` | Запускает test files, в пути которых есть строка |
+| `-t 'name'`, `--testNamePattern` | Запускает только тесты, в имени которых есть строка или выражение. Остальные считаются пропущенными |
+| `--testPathPatterns` | Выражения для путей test files |
+| `--findRelatedTests file`, `-o` | Запускает тесты, которые импортируют указанные файлы. `-o` (`--onlyChanged`) берёт изменённые файлы из git |
+| `--changedSince ref`, `--lastCommit` | Запускает тесты для файлов, изменённых с коммита или в последнем коммите |
+| `-f`, `--onlyFailures` | Запускает только тесты, которые упали в прошлый раз |
+| `--watch` | Следит за файлами, запускает связанные с изменёнными (нужен git или Mercurial) |
+| `--watchAll` | Следит за файлами и перезапускает все тесты |
+| `--coverage` | Собирает coverage |
+| `--collectCoverageFrom` | Шаблон файлов для coverage |
+| `-u`, `--updateSnapshot` | Перезаписывает snapshots, которые разошлись с результатом |
+| `--ci` | Режим CI: новые snapshots не пишутся, тест с `toMatchSnapshot` без эталона падает |
+| `--bail[=n]` | Останавливается после `n` упавших test files (по умолчанию после первого) |
+| `-i`, `--runInBand` | Запускает все test files последовательно в одном процессе |
+| `--maxWorkers` | Число workers: число или процент |
+| `--shard=1/3` | Запускает одну треть test files, для распределения по машинам |
+| `-c`, `--config` | Путь к конфигу |
+| `--env` | Окружение (`--testEnvironment`) |
+| `--verbose` | Печатает результат каждого теста |
+| `--silent` | Подавляет `console` из тестов |
+| `--reporters` | Задаёт reporters, например `--reporters=default` |
+| `--json`, `--outputFile` | Печатает результат в JSON и записывает его в файл |
+| `--listTests` | Печатает пути test files и завершается, ничего не запуская |
+| `--showConfig` | Печатает итоговый конфиг |
+| `--randomize`, `--seed` | Случайный порядок тестов и его seed для повтора |
+| `--detectOpenHandles` | Показывает, что не даёт процессу завершиться |
+| `--forceExit` | Завершает процесс после тестов, не дожидаясь открытых handles |
+| `--passWithNoTests` | Не считать ошибкой, что тесты не найдены |
+| `--clearCache`, `--no-cache` | Очищает кеш transform и запускает без него |
+
+## Обозначения
+
+| Запись | Смысл |
+| --- | --- |
+| `a или b` в одной ячейке | Подходит любое из значений |
+| «Не задано» в колонке «По умолчанию» | У опции нет значения, поведение определяет сам Jest |
+| `<rootDir>` | Каталог, в котором лежит конфиг |
+| Модификатор `.each` | Вызывается дважды: `test.each(table)(name, fn)` |

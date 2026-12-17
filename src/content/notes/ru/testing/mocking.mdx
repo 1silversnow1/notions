@@ -1,0 +1,648 @@
+---
+title: Моки
+icon: 🎭
+order: 20
+status: draft
+description: "Что подменять в тестах, а что нет: границы системы, виды test doubles, уровни мокирования от функции до сети и базы, как не получить тест, который проверяет сам мок, и как чинить тесты, сломанные рефакторингом."
+legend:
+  - role: a
+    label: "Код под тестом"
+  - role: b
+    label: "Тест"
+  - role: c
+    label: "Fake и общие подмены"
+  - role: d
+    label: "Вывод запуска"
+  - role: e
+    label: "Граница с внешним миром"
+---
+
+## Зачем подменять зависимости
+
+Мок подменяет зависимость кода, чтобы тест проверял логику самого кода, а не случайности внешнего мира. Зависимость внешнего мира бывает медленной (сеть), недетерминированной (время, случайные числа), платной (платежи) или с последствиями (отправленное письмо). Такой код нельзя запускать в каждом тесте.
+
+У подмены есть цена. Если подменённая зависимость ведёт себя не так, как настоящая, тест зелёный, а приложение сломано. Поэтому мокать нужно в нужных местах и в нужной мере. Слово «мок» здесь означает любой test double. Виды (stub, spy, mock, fake) описаны в <PageLink to="testing/theory" />, а их различия на коде разобраны ниже.
+
+## Что мокать: границы системы
+
+Граница системы это место, где ваш код обращается к тому, чем не владеет. Подменяют только такие места. Всё, что внутри, настоящее.
+
+<Figure caption="Граница между своим кодом и внешним миром. Мок ставится на ней, а не внутри">
+<svg viewBox="0 0 480 280" width="480" height="280" role="img" aria-label="Три слоя: свой код, граница с адаптерами, внешний мир. Мок ставится на границе">
+  <text x="10" y="18" font-size="12" font-weight="600" fill="currentColor" fill-opacity="0.8">Свой код: настоящий в тесте</text>
+  <rect x="10" y="26" width="140" height="44" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="80" y="53" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">checkout</text>
+  <rect x="170" y="26" width="140" height="44" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="240" y="53" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">calcTotal</text>
+  <rect x="330" y="26" width="140" height="44" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="400" y="53" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">applyDiscount</text>
+  <line x1="80" y1="70" x2="80" y2="118" stroke="currentColor" stroke-opacity="0.6" stroke-width="1.5" />
+  <line x1="10" y1="96" x2="470" y2="96" stroke="var(--role-e)" stroke-width="2" stroke-dasharray="6 5" />
+  <text x="470" y="90" text-anchor="end" font-size="12" font-weight="600" fill="var(--role-e)">граница: мок ставится здесь</text>
+  <rect x="10" y="118" width="108" height="44" rx="8" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="1.5" />
+  <text x="64" y="145" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">PaymentGateway</text>
+  <rect x="128" y="118" width="108" height="44" rx="8" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="1.5" />
+  <text x="182" y="145" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">fetch</text>
+  <rect x="246" y="118" width="108" height="44" rx="8" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="1.5" />
+  <text x="300" y="145" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">Date.now</text>
+  <rect x="364" y="118" width="106" height="44" rx="8" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="1.5" />
+  <text x="417" y="145" text-anchor="middle" font-size="12" font-weight="600" fill="currentColor">fs, Math.random</text>
+  <line x1="64" y1="162" x2="64" y2="206" stroke="currentColor" stroke-opacity="0.6" stroke-width="1.5" />
+  <line x1="182" y1="162" x2="182" y2="206" stroke="currentColor" stroke-opacity="0.6" stroke-width="1.5" />
+  <line x1="300" y1="162" x2="300" y2="206" stroke="currentColor" stroke-opacity="0.6" stroke-width="1.5" />
+  <line x1="417" y1="162" x2="417" y2="206" stroke="currentColor" stroke-opacity="0.6" stroke-width="1.5" />
+  <rect x="10" y="206" width="460" height="56" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="240" y="230" text-anchor="middle" font-size="13" font-weight="600" fill="currentColor">Внешний мир</text>
+  <text x="240" y="248" text-anchor="middle" font-size="12" fill="currentColor" fill-opacity="0.75">платёжный сервис, чужой API, часы, диск, генератор случайных чисел</text>
+</svg>
+</Figure>
+
+| Граница | Почему подменяют | Чем подменяют |
+| --- | --- | --- |
+| Сеть: `fetch`, `axios`, клиенты GraphQL | Медленно, нестабильно, чужой сервер | Перехват запросов (MSW), порт с fake |
+| Время и таймеры: `Date.now`, `setTimeout` | Тест не должен ждать, а результат не должен зависеть от часов | Fake timers |
+| Случайность: `Math.random`, `uuid` | Нужны предсказуемые значения | Генератор как параметр |
+| Файловая система и процессы | Медленно, оставляет следы | Временная папка или in-memory fake |
+| Платежи, письма, SMS и другие внешние сервисы | Деньги и необратимые последствия | Порт с fake или stub |
+| Логи, метрики, аналитика | Шум и зависимость от чужого SDK | Dummy или spy |
+| Браузерные API: `localStorage`, `location`, буфер обмена | Зависят от окружения | Окружение теста (jsdom) или stub |
+| База данных | Нужна инфраструктура | Тестовая база или fake. Решение разобрано ниже |
+
+## Что не мокать
+
+Не мокают то, что тест должен проверять, и то, что дёшево запускать настоящим:
+
+- Свои чистые функции и модули без побочных эффектов. Они быстрые и детерминированные.
+- Детали реализации: какой внутренний помощник вызван и сколько раз.
+- Модели, преобразования данных, валидаторы: в них и есть проверяемая логика.
+- Контракт, который вы хотите зафиксировать. Для него нужен integration-тест.
+
+Покажу на примере. Функция `checkout` считает сумму корзины, применяет скидку и списывает деньги через платёжный шлюз.
+
+```ts title="orders.ts" role="a"
+export type Item = { price: number; qty: number }
+
+export const calcTotal = (items: Item[]) =>
+  items.reduce((sum, item) => sum + item.price * item.qty, 0)
+
+export const applyDiscount = (total: number, code?: string) =>
+  code === 'SAVE10' ? total * 0.9 : total
+```
+
+```ts title="checkout.ts" role="a"
+import { applyDiscount, calcTotal, type Item } from './orders'
+
+// Порт: единственная граница с внешним миром
+export type PaymentGateway = {
+  charge(userId: string, amount: number): Promise<{ id: string }>
+}
+
+export async function checkout(items: Item[], userId: string, gateway: PaymentGateway, code?: string) {
+  const total = applyDiscount(calcTotal(items), code)
+  const payment = await gateway.charge(userId, total)
+  return { total, paymentId: payment.id }
+}
+```
+
+<Cols>
+
+```ts title="checkout.bad.test.ts" cap="Плохо: мок возвращает ответ, который тест же и проверяет" role="b"
+import { checkout } from './checkout'
+import { applyDiscount, calcTotal } from './orders'
+
+jest.mock('./orders') // автомок: calcTotal и applyDiscount теперь пустые jest.fn()
+
+test('checkout charges the total', async () => {
+  ;(calcTotal as jest.Mock).mockReturnValue(100)
+  ;(applyDiscount as jest.Mock).mockReturnValue(90)
+  const gateway = { charge: jest.fn().mockResolvedValue({ id: 'p1' }) }
+
+  const result = await checkout([], 'u1', gateway, 'SAVE10')
+
+  expect(result.total).toBe(90) // 90 вернул сам мок applyDiscount
+  expect(gateway.charge).toHaveBeenCalledWith('u1', 90)
+})
+```
+
+```ts title="checkout.good.test.ts" cap="Хорошо: подменён только платёжный шлюз" role="b"
+import { checkout } from './checkout'
+
+// Мокаем только границу: платёжный шлюз. Расчёт суммы настоящий.
+const makeGateway = () => ({
+  charge: jest.fn(async (_userId: string, _amount: number) => ({ id: 'p1' })),
+})
+
+test('charges the discounted total of all items', async () => {
+  const gateway = makeGateway()
+
+  const items = [{ price: 50, qty: 2 }, { price: 20, qty: 1 }] // 120
+  const result = await checkout(items, 'u1', gateway, 'SAVE10')
+
+  expect(result).toEqual({ total: 108, paymentId: 'p1' })
+  expect(gateway.charge).toHaveBeenCalledWith('u1', 108)
+})
+```
+
+</Cols>
+
+Чтобы увидеть разницу, ломаем `calcTotal`: в формуле `*` заменён на `+`. Приложение теперь считает суммы неверно.
+
+```bash cap="Расчёт суммы сломан: тест с моком зелёный, тест с настоящим расчётом красный" role="d"
+PASSED checkout.bad.test.ts   - checkout charges the total
+FAILED checkout.good.test.ts  - charges the discounted total of all items
+```
+
+Плохой тест проверяет собственные заготовки. В нём нет ни одной строки настоящей логики расчёта, поэтому он останется зелёным при любой поломке расчёта. Это самый частый вид теста, который ничего не тестирует.
+
+<Note kind="warn" title="Как заметить такой тест">Спросите: что произойдёт с этим тестом, если сломать код? Простой способ ответить: на минуту испортить код под тестом и запустить тест. Если он зелёный, проверяет он что-то другое. Автоматически это делает mutation testing (см. <PageLink to="testing/theory" />).</Note>
+
+## Уровни мокирования
+
+Подмену можно поставить на разной высоте. Чем ниже уровень, тем меньше настоящего кода обходится и тем больше он похож на реальность. Каждый уровень ниже ответственнее за сопровождение, но реалистичнее.
+
+| Уровень | Что подменено | Когда подходит | Цена |
+| --- | --- | --- | --- |
+| Функция | Колбэк или метод, переданный параметром | Зависимость передаётся извне (DI) | Минимальная |
+| Модуль | Импорт целиком через `jest.mock` | Код сам импортирует зависимость, передать нельзя | Тест знает путь импорта |
+| Сеть | Ответы на HTTP-запросы (MSW) | Клиент вызывает `fetch` | Handlers описывают API вручную |
+| Fake | Рабочая упрощённая реализация (in-memory) | Нужно проверять состояние, а не вызовы | Fake надо написать и поддерживать |
+| Тестовая БД | Настоящая база без данных продакшена | Проверяются SQL, схема, ограничения | Медленнее, нужна среда |
+
+<Toggles>
+<Toggle title="Функция: зависимость передаётся параметром" sub="Самый простой и самый явный">
+
+Код под тестом получает зависимость снаружи. Тест передаёт свою. Ничего не нужно «подменять»: никаких путей импорта и побочных эффектов на соседние тесты. Именно так устроен `checkout` выше: параметр `gateway` и есть граница.
+
+</Toggle>
+<Toggle title="Модуль: jest.mock подменяет импорт" sub="Когда зависимость нельзя передать">
+
+```ts role="b"
+import { sendEmail } from './mail'
+
+jest.mock('./mail', () => ({ sendEmail: jest.fn() }))
+```
+
+Babel поднимает `jest.mock` выше `import` (hoisting), поэтому подмена действует до загрузки модуля. Побочное следствие: фабрика не может ссылаться на переменные из внешней области.
+
+```ts role="b"
+const sent = jest.fn()                          // имя не начинается с mock
+jest.mock('./mail', () => ({ sendEmail: sent })) // ошибка при запуске
+```
+
+```bash cap="Ответ Jest" role="d"
+ReferenceError: The module factory of `jest.mock()` is not allowed to reference any out-of-scope variables.
+Invalid variable access: sent
+Note: ... variable names prefixed with `mock` (case insensitive) are permitted.
+```
+
+Переменную называют с префиксом `mock` (например, `mockSent`) или создают `jest.fn()` прямо в фабрике. Частичную подмену делают через `jest.requireActual`: из настоящего модуля берутся все экспорты, а один заменяется. Подробный разбор API: <PageLink to="testing/jest" />.
+
+</Toggle>
+<Toggle title="Сеть: MSW перехватывает запрос" sub="Клиент остаётся настоящим">
+
+```ts title="users.ts" role="a"
+export type User = { id: string; name: string }
+
+export async function getUser(id: string): Promise<User> {
+  const res = await fetch(`https://api.example.test/users/${id}`)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.json()
+}
+```
+
+<Cols>
+
+```ts title="users.fetchmock.test.ts" cap="Плохо: подмена глобального fetch" role="b"
+import { getUser } from './users'
+
+test('loads user', async () => {
+  // Подмена глобального fetch: без restore она останется и в соседних тестах файла
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true, // без этого поля getUser бросит ошибку: мок описывает форму ответа вручную
+    json: async () => ({ id: 'u1', name: 'Ann' }),
+  }) as unknown as typeof fetch
+
+  expect(await getUser('u1')).toEqual({ id: 'u1', name: 'Ann' })
+  expect(fetch).toHaveBeenCalledWith('https://api.example.test/users/u1') // привязка к тексту URL
+})
+```
+
+```ts title="users.msw.test.ts" cap="Хорошо: подменён сам ответ сервера" role="b"
+import { http, HttpResponse } from 'msw'
+import { setupServer } from 'msw/node'
+import { getUser } from './users'
+
+const server = setupServer(
+  http.get('https://api.example.test/users/:id', ({ params }) =>
+    HttpResponse.json({ id: params.id, name: 'Ann' })),
+)
+
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' })) // запрос без обработчика роняет тест
+afterEach(() => server.resetHandlers())
+afterAll(() => server.close())
+
+test('loads user', async () => {
+  expect(await getUser('u1')).toEqual({ id: 'u1', name: 'Ann' })
+})
+
+test('throws on 404', async () => {
+  server.use(http.get('https://api.example.test/users/:id', () => new HttpResponse(null, { status: 404 })))
+  await expect(getUser('missing')).rejects.toThrow('HTTP 404')
+})
+```
+
+</Cols>
+
+Что даёт MSW:
+
+- Клиент проходит весь путь: формирует URL, читает `res.ok` и `res.status`, разбирает тело. Ошибка в любом из этих мест видна.
+- Тест не зависит от того, как именно клиент делает запрос: `fetch`, `axios` или другая библиотека.
+- Ветку «сервер ответил 404» пишут одной строкой через `server.use`.
+- Тот же набор handlers годится для разработки без бэкенда и для component tests.
+
+MSW не защищает от расхождения с настоящим API: handlers тоже написаны руками. Защищают контрактные тесты и типы, общие с бэкендом.
+
+Версия: примеры запускались на `msw` 2.7 и Jest 30. Более новые версии MSW зависят от пакетов, которые поставляются только как ESM. Jest в режиме CommonJS их не загружает без дополнительной настройки, а в Vitest проблемы нет.
+
+</Toggle>
+<Toggle title="Fake: рабочая упрощённая реализация" sub="Проверяется результат, а не вызовы">
+
+```ts title="registration.ts" role="a"
+export type User = { email: string }
+
+export interface UserRepo {
+  save(user: User): Promise<void>
+  findByEmail(email: string): Promise<User | null>
+}
+export interface Mailer {
+  send(to: string, subject: string): Promise<void>
+}
+
+export class Registration {
+  constructor(private repo: UserRepo, private mailer: Mailer) {}
+
+  async register(email: string) {
+    if (await this.repo.findByEmail(email)) throw new Error('exists')
+    await this.repo.save({ email })
+    await this.mailer.send(email, 'Welcome')
+  }
+}
+```
+
+```ts title="fakes.ts" role="c"
+import type { Mailer, User, UserRepo } from './registration'
+
+export class InMemoryUserRepo implements UserRepo {
+  users: User[] = []
+  async save(user: User) { this.users.push(user) }
+  async findByEmail(email: string) { return this.users.find((u) => u.email === email) ?? null }
+}
+
+export class InMemoryMailer implements Mailer {
+  outbox: { to: string; subject: string }[] = []
+  async send(to: string, subject: string) { this.outbox.push({ to, subject }) }
+}
+```
+
+Fake хранит данные по-настоящему: записал, потом прочитал. Mock репозитория проверил бы только факт вызова `save`.
+
+</Toggle>
+<Toggle title="Тестовая БД: настоящий SQL" sub="Когда проверяется сам слой хранения">
+
+Fake репозитория не проверит SQL, схему и ограничения базы. Для слоя хранения нужна настоящая база. В примере используется встроенная в Node база `node:sqlite` в памяти.
+
+```ts title="db.ts" role="a"
+import { DatabaseSync } from 'node:sqlite'
+
+export class OrderRepo {
+  constructor(private db: DatabaseSync) {
+    db.exec('CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, amount INTEGER NOT NULL)')
+  }
+  save(o: { id: string; userId: string; amount: number }) {
+    this.db.prepare('INSERT INTO orders (id, user_id, amount) VALUES (?, ?, ?)').run(o.id, o.userId, o.amount)
+  }
+  totalFor(userId: string) {
+    const row = this.db.prepare('SELECT COALESCE(SUM(amount), 0) AS total FROM orders WHERE user_id = ?').get(userId)
+    return Number((row as { total: number }).total)
+  }
+}
+```
+
+```ts title="db.test.ts" role="b"
+import { DatabaseSync } from 'node:sqlite'
+import { OrderRepo } from './db'
+
+test('sums orders per user and rejects duplicate id (real SQL, in-memory database)', () => {
+  const repo = new OrderRepo(new DatabaseSync(':memory:'))
+  repo.save({ id: 'o1', userId: 'u1', amount: 30 })
+  repo.save({ id: 'o2', userId: 'u1', amount: 20 })
+  repo.save({ id: 'o3', userId: 'u2', amount: 99 })
+
+  expect(repo.totalFor('u1')).toBe(50)
+  expect(() => repo.save({ id: 'o1', userId: 'u1', amount: 1 })).toThrow() // ограничение PRIMARY KEY работает только в настоящей БД
+})
+```
+
+Если в продакшене другая база (PostgreSQL), тест на SQLite не докажет, что запросы работают в ней. Тогда базу запускают в контейнере (например, через Testcontainers). Такой тест медленнее и его оставляют для слоя хранения.
+
+</Toggle>
+</Toggles>
+
+## Время и случайность
+
+Время и случайность это входные данные, которых тест не контролирует. Их делают управляемыми: время через fake timers, случайность через параметр, в который тест передаёт свой генератор.
+
+```ts title="trial.ts" role="a"
+export const TRIAL_DAYS = 14
+const DAY = 24 * 60 * 60 * 1000
+
+// Берёт время из Date.now(): это зависимость от внешнего мира
+export const isTrialActive = (startedAt: number) => Date.now() - startedAt < TRIAL_DAYS * DAY
+```
+
+```ts title="trial.test.ts" role="b"
+import { isTrialActive } from './trial'
+
+afterEach(() => jest.useRealTimers())
+
+test('trial is active on day 13 and over on day 14', () => {
+  jest.useFakeTimers()
+  jest.setSystemTime(new Date('2025-01-01T00:00:00Z'))
+  const startedAt = Date.now()
+
+  jest.setSystemTime(new Date('2025-01-14T23:59:59Z')) // прошло 13 дней 23 ч 59 мин
+  expect(isTrialActive(startedAt)).toBe(true)
+
+  jest.advanceTimersByTime(1000) // ровно 14 суток
+  expect(isTrialActive(startedAt)).toBe(false)
+})
+```
+
+Тест не ждёт две недели, и его результат не зависит от того, когда он запущен. Граница между 13 и 14 днями проверена с точностью до секунды.
+
+## Stub, spy, mock и fake на одном коде
+
+Все четыре проверяют `Registration` из блока про fake. Dummy нужен для параметра, который в тесте не важен.
+
+```ts title="doubles.test.ts" role="b"
+import { InMemoryMailer, InMemoryUserRepo } from './fakes'
+import { Registration, type Mailer, type UserRepo } from './registration'
+
+const dummyMailer: Mailer = { send: async () => {} } // dummy: нужен только для сигнатуры
+
+test('stub: repo returns a canned answer', async () => {
+  const repo: UserRepo = { findByEmail: async () => ({ email: 'ann@example.test' }), save: async () => {} }
+  await expect(new Registration(repo, dummyMailer).register('ann@example.test')).rejects.toThrow('exists')
+})
+
+test('spy: real fake is observed and keeps working', async () => {
+  const mailer = new InMemoryMailer()
+  const spy = jest.spyOn(mailer, 'send') // по умолчанию вызывает настоящий send
+  await new Registration(new InMemoryUserRepo(), mailer).register('ann@example.test')
+  expect(spy).toHaveBeenCalledWith('ann@example.test', 'Welcome')
+  expect(mailer.outbox).toHaveLength(1)
+})
+
+test('mock: expectations about the interaction', async () => {
+  const mailer = { send: jest.fn().mockResolvedValue(undefined) }
+  await new Registration(new InMemoryUserRepo(), mailer).register('ann@example.test')
+  expect(mailer.send).toHaveBeenCalledTimes(1)
+})
+
+test('fake: state is checked instead of calls', async () => {
+  const repo = new InMemoryUserRepo()
+  const mailer = new InMemoryMailer()
+  const registration = new Registration(repo, mailer)
+  await registration.register('ann@example.test')
+  await expect(registration.register('ann@example.test')).rejects.toThrow('exists')
+  expect(repo.users).toEqual([{ email: 'ann@example.test' }])
+  expect(mailer.outbox).toEqual([{ to: 'ann@example.test', subject: 'Welcome' }])
+})
+```
+
+Выбор между ними зависит от того, что проверяет тест:
+
+| Нужно проверить | Берут | Почему |
+| --- | --- | --- |
+| Реакцию кода на ответ зависимости, особенно на ошибку | Stub | Ответ задаётся одной строкой, в том числе редкий |
+| Что нечто произошло, и это единственный след (письмо ушло) | Spy или mock | Результата в состоянии нет |
+| Итоговое состояние после цепочки действий | Fake | Тест проверяет результат, а не путь к нему |
+
+## Fake или mock
+
+Mock привязывает тест к тому, как код вызывает зависимость. Fake привязывает тест к тому, что получилось. Разница проявляется при рефакторинге. Рефакторинг меняет внутреннее устройство и не должен менять наблюдаемое поведение.
+
+Допустим, `register` переписали: адрес приводится к нижнему регистру, а в запись добавляется `createdAt`. Для пользователя ничего не поменялось, он по-прежнему зарегистрирован.
+
+```ts title="registration.ts (после рефакторинга)" role="a"
+// Рефакторинг: адрес приводится к нижнему регистру, в запись добавляется createdAt
+async register(rawEmail: string) {
+  const email = rawEmail.trim().toLowerCase()
+  if (await this.repo.findByEmail(email)) throw new Error('exists')
+  await this.repo.save({ email, createdAt: Date.now() })
+  await this.mailer.send(email, 'Welcome')
+}
+```
+
+```ts title="refactor.test.ts" role="b"
+test('mock test: checks the exact call to save', async () => {
+  const repo = { findByEmail: jest.fn().mockResolvedValue(null), save: jest.fn() }
+  const mailer = { send: jest.fn() }
+  await new Registration(repo, mailer).register('ann@example.test')
+  expect(repo.save).toHaveBeenCalledWith({ email: 'ann@example.test' })
+})
+
+test('fake test: checks the outcome', async () => {
+  const repo = new InMemoryUserRepo()
+  const mailer = new InMemoryMailer()
+  await new Registration(repo, mailer).register('ann@example.test')
+  expect(await repo.findByEmail('ann@example.test')).toMatchObject({ email: 'ann@example.test' })
+  expect(mailer.outbox).toHaveLength(1)
+})
+```
+
+```bash cap="После рефакторинга упал только тест с mock. Код при этом работает правильно" role="d"
+● mock test: checks the exact call to save
+
+  expect(jest.fn()).toHaveBeenCalledWith(...expected)
+  - Expected
+  + Received
+    Object {
+  +   "createdAt": 1797504799057,
+      "email": "ann@example.test",
+    },
+  Number of calls: 1
+
+Tests:       1 failed, 1 passed, 2 total
+```
+
+Fake лучше mock, когда проверяется итог: данные сохранены, письмо отправлено. Mock оправдан там, где вызов и есть результат, и состояния у зависимости нет.
+
+## Как чинить тест, сломанный рефакторингом
+
+Падение после рефакторинга означает одно из двух: рефакторинг сломал поведение, или тест проверял реализацию. Различить их помогает вопрос: изменилось ли то, что видит пользователь кода?
+
+1. Если видимое поведение сломано, чинят код, а тест оставляют.
+2. Если поведение то же, а тест падает, тест был привязан к реализации. Чинят тест.
+3. Чинить тест правкой ожидаемого вызова (добавить `createdAt` в `toHaveBeenCalledWith`) не стоит: при следующем рефакторинге он упадёт снова. Тест переписывают на проверку результата.
+
+```ts title="refactor.test.ts" cap="Тест переписан: проверяется то, что сохранено, а не параметры вызова" role="b"
+expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ email: 'ann@example.test' })) // допустимо, если fake не нужен
+expect(await repo.findByEmail('ann@example.test')).toMatchObject({ email: 'ann@example.test' })      // лучше: результат
+```
+
+## Правила
+
+### Мокай на границе, а не в середине
+
+Подмена внутреннего модуля делает тест копией реализации: он знает, из каких частей состоит код. Образец плохого и хорошего примеров выше: `checkout.bad.test.ts` подменяет `orders` внутри, а `checkout.good.test.ts` подменяет только `PaymentGateway` на границе.
+
+### Подмена не должна жить дольше теста
+
+Подмена глобального объекта без возврата остаётся для следующих тестов. Тест, прошедший один, падает в наборе или наоборот.
+
+```ts role="b" cap="Плохо: подмена fetch остаётся после теста"
+global.fetch = jest.fn()
+```
+
+```ts role="b" cap="Хорошо: spyOn с автоматическим восстановлением"
+// jest.config.js: { restoreMocks: true }
+jest.spyOn(global, 'fetch').mockResolvedValue(new Response('{}'))
+```
+
+Что делают методы очистки в Jest 30.5 (результаты запуска):
+
+| Вызов | Объект | Что получилось |
+| --- | --- | --- |
+| `mockClear()` | `jest.fn(() => 'impl')` | История вызовов очищена (0 вызовов), реализация осталась (`f()` вернул `impl`) |
+| `mockReset()` | `jest.fn(() => 'impl')` | История и реализация сброшены, `f()` вернул `undefined` |
+| `jest.restoreAllMocks()` | Подмена через `jest.spyOn(obj, 'm')` | Оригинал возвращён: `obj.m()` вернул `original` |
+| `jest.restoreAllMocks()` | Обычный `jest.fn()` с `mockReturnValue` | Не затронут: возвращаемое значение и история вызовов сохранились |
+
+Последняя строка таблицы это особенность Jest 30. В нём `restoreAllMocks` работает только с подменами, созданными через `jest.spyOn`. Сброс всех моков между тестами делают через `resetMocks: true` или `clearMocks: true` в конфиге.
+
+### Мок повторяет контракт настоящей зависимости
+
+Мок, форма которого придумана из головы, проверяет придуманный мир.
+
+```ts role="b" cap="Плохо: форма ответа выдумана и не проверяется компилятором"
+const gateway: any = { charge: jest.fn().mockResolvedValue({ success: true }) }
+```
+
+```ts role="b" cap="Хорошо: мок должен подходить под тип порта"
+const gateway: PaymentGateway = { charge: jest.fn(async () => ({ id: 'p1' })) }
+// Если PaymentGateway изменится, тест перестанет компилироваться
+```
+
+Типы защищают от расхождения формы. От расхождения поведения защищают несколько integration-тестов с настоящей зависимостью и контрактные тесты.
+
+### Проверяй результат, а не вызовы
+
+```ts role="b" cap="Плохо: проверяется, как вызван внутренний помощник"
+expect(formatPrice).toHaveBeenCalledTimes(1)
+```
+
+```ts role="b" cap="Хорошо: проверяется то, что видит пользователь"
+expect(screen.getByText('$108.00')).toBeInTheDocument()
+```
+
+Проверка вызова нужна только когда вызов и есть результат: письмо отправлено, платёж списан.
+
+### Время и случайность приходят снаружи
+
+```ts role="b" cap="Плохо: тест ждёт настоящее время"
+await new Promise((resolve) => setTimeout(resolve, 1100)) // и всё равно может не хватить
+```
+
+```ts role="b" cap="Хорошо: время управляется тестом"
+jest.useFakeTimers()
+jest.advanceTimersByTime(1000)
+```
+
+## Стоит ли мокать
+
+| Вопрос | Если «да» | Если «нет» |
+| --- | --- | --- |
+| Зависимость медленная, недетерминированная, платная или с необратимым результатом? | Подменять | Оставить настоящей |
+| Это граница вашей системы (сеть, время, диск, чужой сервис)? | Подменять на границе | Не подменять свой код. Если мешает сложность, упростите код |
+| Тест проверяет состояние после цепочки действий? | Нужен fake | Хватит stub |
+| Результат хранится только как вызов (письмо, платёж)? | Spy или mock | Fake или проверка состояния |
+| Форма подмены взята из реальной зависимости (тип, контракт, запись настоящего ответа)? | Можно | Сначала зафиксировать форму, иначе тест проверяет выдумку |
+| Тест остаётся зелёным, если сломать код под тестом? | Тест ничего не проверяет, переписать | Хорошо |
+
+## Итог
+
+<Summary title="Искусство мокать">
+
+- Мок заменяет внешний мир, чтобы тест проверял вашу логику. Цена подмены в том, что подмена может не совпасть с реальностью.
+- Подменяют границы: сеть, время, случайность, файловую систему, платежи, письма, браузерные API. Свой код и чистые функции остаются настоящими.
+- Тест, который остаётся зелёным при поломанном коде, проверяет мок. Проверка: испортить код и запустить.
+- Уровни от простого к реалистичному: функция, модуль, сеть, fake, тестовая БД. Параметр-зависимость проще, чем `jest.mock`.
+- Сеть подменяют на уровне HTTP (MSW), а не заменой `fetch`.
+- Fake проверяет результат и переживает рефакторинг. Mock проверяет вызовы и ломается вместе с реализацией.
+- Тест, упавший после рефакторинга при неизменном поведении, переписывают на проверку результата.
+- Подмена не живёт дольше теста. В Jest 30 `restoreAllMocks` не трогает `jest.fn()`.
+- Форма мока повторяет контракт настоящей зависимости: тип порта, запись настоящего ответа, контрактные тесты.
+
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="«Чем больше подменено, тем лучше изолирован и надёжнее тест»">
+
+На самом деле: каждая подмена убирает часть реального поведения из теста. Когда подменено всё вокруг, тест сверяет заготовленные значения.
+
+</Toggle>
+<Toggle title="«Зелёный тест значит, что код работает»">
+
+На самом деле: тест зелёный, когда его проверки выполнены. Если проверки касаются мока, а не логики, он останется зелёным при любой ошибке в логике.
+
+</Toggle>
+<Toggle title="«Подмена fetch через jest.fn и MSW это одно и то же»">
+
+На самом деле: `jest.fn()` заменяет клиент, и тест вручную описывает форму ответа. MSW оставляет клиент настоящим и подменяет сервер, поэтому проверка включает формирование запроса и разбор ответа.
+
+</Toggle>
+<Toggle title="«Fake это просто ещё один mock»">
+
+На самом деле: fake содержит работающую логику и хранит состояние. Тест проверяет результат, а не вызовы.
+
+</Toggle>
+<Toggle title="«Тест, упавший после рефакторинга, нашёл ошибку»">
+
+На самом деле: рефакторинг не должен менять поведение. Если поведение то же, тест был привязан к реализации.
+
+</Toggle>
+<Toggle title="«jest.restoreAllMocks сбрасывает все моки»">
+
+На самом деле: в Jest 30 он возвращает оригиналы только для подмен, созданных через `jest.spyOn`. Состояние `jest.fn()` он не трогает.
+
+</Toggle>
+</Toggles>
+
+## Источники и версии
+
+Классификацию test doubles и разницу между проверкой состояния и поведения описывает Мартин Фаулер (Mocks Aren't Stubs, TestDouble). Поведение `jest.mock`, `jest.fn`, `jest.spyOn`, fake timers и опций очистки сверено с документацией Jest. Примеры запускались на Jest 30.5, Node 26 (`node:sqlite`), `msw` 2.7, Babel с preset-env и preset-typescript. Тесты шли в окружении `node`.
+
+## Глоссарий
+
+<Glossary>
+<Term name="Test double">An object that replaces a real dependency in a test.</Term>
+<Term name="Mock">A test double with expectations about calls. In Jest, any function created with <code>jest.fn()</code>.</Term>
+<Term name="Stub">A test double that returns prepared answers.</Term>
+<Term name="Spy">A test double that records how it was called, often while keeping the real behavior.</Term>
+<Term name="Fake">A working but simplified implementation, for example an in-memory repository.</Term>
+<Term name="Dummy">A placeholder passed only to satisfy a parameter. It is never used.</Term>
+<Term name="System boundary">The place where your code talks to something it does not own: network, time, disk, payments.</Term>
+<Term name="Port">An interface that describes a dependency from the side of your code, for example <code>PaymentGateway</code>.</Term>
+<Term name="Dependency injection">Passing a dependency into code as a parameter instead of importing it inside.</Term>
+<Term name="Module mock">A replacement of an imported module made with <code>jest.mock</code>.</Term>
+<Term name="Hoisting">Moving <code>jest.mock</code> calls above imports so the replacement is in place before the module loads.</Term>
+<Term name="Partial mock">A module mock that keeps the real exports and replaces only some, using <code>jest.requireActual</code>.</Term>
+<Term name="MSW">Mock Service Worker: a library that intercepts HTTP requests and answers them with handlers.</Term>
+<Term name="Fake timers">A replacement of the clock and timers that the test controls.</Term>
+<Term name="Implementation detail">Something the user of the code cannot observe, such as which helper is called inside.</Term>
+<Term name="Contract test">A test that checks that a consumer and a provider agree on the shape of requests and responses.</Term>
+<Term name="Mutation testing">Injecting small faults into code and checking that tests fail.</Term>
+</Glossary>
