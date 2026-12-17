@@ -19,7 +19,32 @@ legend:
 
 ## Основа
 
-JSX создаёт React elements: объекты `{ type, props }`. Их два вида.
+JSX создаёт React elements: обычные объекты, которые описывают, что нужно показать. Вызов `<li id="a">x</li>` превращается в `createElement('li', { id: 'a' }, 'x')`, а тот возвращает такой объект (React 19, development):
+
+```js title="React element" mark="2-6"
+{
+  $$typeof: Symbol(react.transitional.element),
+  type: 'li',
+  key: null,
+  props: { id: 'a', children: 'x' },
+  _owner: null,
+  _store: {},
+}
+```
+
+| Поле | Что хранит |
+| --- | --- |
+| `$$typeof` | Метка «это React element». Символ нельзя записать в JSON, поэтому вредоносный JSON с сервера не сойдёт за element |
+| `type` | Строка (`'li'`) или функция (`Filter`). От этого зависит вид element, он описан ниже |
+| `key` | Идентификатор среди соседей, `null`, если не задан. Задаётся атрибутом `key`; в `props` не попадает |
+| `props` | Все атрибуты и `children`. Это единственный вход компонента |
+| `ref` | В React 19 обычный prop, лежит в `props.ref`. В production у объекта остаётся поле `ref` для совместимости |
+| `_owner` | Компонент, который создал element. Нужен для сообщений об ошибках и dev tools |
+| `_store` | Служебные данные dev-режима: флаг, что `key` у списков уже проверен |
+
+Для React важны три поля: `type` говорит, что это, `props` говорят, с чем, `key` помогает при обновлении понять, какой element прежний. Остальное служебное.
+
+Element не хранит состояние и ничего не умеет: это описание на один рендер. Их два вида.
 
 <Figure caption="Два вида React element">
 <svg viewBox="0 0 720 210" width="720" height="210" role="img" aria-label="Host element и component element">
@@ -118,7 +143,9 @@ Request-time данные нельзя просто оставить в комп
 
 Третьего выхода нет: без `Suspense` и без кеша build падает.
 
-## Три варианта одной страницы
+## Пример 1: Reviews как Server Component
+
+### Страница и три варианта `Reviews`
 
 Next.js 16, `cacheComponents: true`. База имитируется через `setTimeout` (800 мс на запрос в `Reviews`). Страница одна, различается только `Reviews`.
 
@@ -177,7 +204,7 @@ async function Reviews() {
 
 </Cols>
 
-## Build
+### Build
 
 Во всех трёх вариантах build идёт одинаково, по шагам. Первыми идут два шага RSC pass, потом SSR pass.
 
@@ -250,7 +277,33 @@ async function Reviews() {
 </svg>
 </Figure>
 
-## Request
+### Shell, Flight и hydration
+
+Браузеру нужны от сервера две вещи.
+
+- **HTML.** По нему браузер сразу показывает страницу.
+- **Flight.** По нему проходит hydration: React в браузере берёт Flight как описание дерева React elements и привязывает к готовому HTML кнопки и state. Поэтому Flight должен описывать всю страницу и совпадать с HTML один в один: каждому месту в HTML соответствует запись во Flight.
+
+Что из этого готово на build, зависит от того, есть ли в странице hole.
+
+<Cols>
+
+**Hole нет (вариант B).** Build довёл все Server Components до конца. HTML и Flight целой страницы готовы и лежат файлом. На request их остаётся только отдать.
+
+**Hole есть (варианты A и C).** Build довёл до конца только то, что не зависит от request. Из этого получился **shell**: HTML от начала страницы до первого hole, на hole стоит fallback. Flight в shell нет. Flight, который построил build, неполный (на месте `Reviews` в нём пропуск), и Next.js его не сохраняет.
+
+</Cols>
+
+Значит, у страницы с hole после build есть начало HTML, но нет Flight, нужного для hydration. Отсюда следует, что делает сервер на request:
+
+1. **Отдаёт shell сразу.** Браузер показывает страницу, на месте hole видит fallback.
+2. **Строит Flight страницы заново и целиком.** RSC pass снова идёт по всем Server Components. Часть Flight нельзя досчитать отдельно и приклеить к старому: Flight это один поток, который описывает страницу целиком. Документация не объясняет, почему React и Next.js не склеивают его из частей. По логу сервера видно, что на каждый request заново вызываются `ProductsPage`, `ProductList` и `Reviews`.
+3. **Пишет HTML для hole.** SSR pass читает готовый Flight и превращает его в HTML. Server Components он не вызывает, их результат уже во Flight. Поэтому он начинает работу, когда RSC pass закрыл hole, то есть когда `Reviews` получил cookie и данные.
+4. **Дописывает в тот же ответ HTML hole и Flight.** Они идут потоком. Flight совпадает с HTML, который у браузера уже есть, и hydration проходит.
+
+Из пункта 2 следует цена. Всё, что не лежит в `'use cache'`, считается на каждый request заново, даже если его результат давно стоит в shell. Замер: если в `ProductsPage` добавить тяжёлый Server Component на 300 мс CPU без `'use cache'`, ответ вместо 0.8 с приходит за 1.1 с, потому что этот компонент стоит в RSC pass перед `Reviews`. С `'use cache'` он считается только на build, и время возвращается к 0.8 с.
+
+### Request
 
 Страница запрошена по адресу (F5, ссылка снаружи).
 
@@ -260,7 +313,7 @@ async function Reviews() {
 | B | HTML и Flight целиком | Отдаёт файл. Ни один component не вызывается | Страница целиком сразу |
 | C | HTML shell без Flight и postponed state | То же, что в A, но cookie нет: на каждый request `Reviews` ходит в базу заново | То же, что в A |
 
-### Request в вариантах A и C
+### Request в вариантах A и C по шагам
 
 1. **Shell уходит сразу.** Это файл с build: HTML без Flight. Ни один component не вызывается. Браузер уже показывает страницу, на месте hole стоит fallback.
 2. **Параллельно запускается RSC pass.** Flight с build для этой страницы неполный: на месте `Reviews` был hole. В shell этого Flight нет, в HTML нет скриптов `self.__next_f`. А браузеру для hydration нужен Flight всей страницы целиком. Поэтому RSC pass идёт сверху вниз по дереву Server Components: `ProductsPage`, `ProductList`, `Reviews`. Client Components, как и на build, он не вызывает: во Flight на их месте ссылки.
@@ -328,6 +381,64 @@ Hydration это первый вызов `react-dom/client` на уже гото
 - `react-dom/client` вызывает `Filter` и `LikeButton`, создаёт state и Fiber и связывает Fiber с существующими DOM nodes. После этого `onClick` работает.
 - Server Components в браузере не вызываются: их результат уже во Flight.
 - Каждый `Suspense` проходит hydration отдельно. В A и C участок hole оживает, когда в ответ дописан результат `Reviews`. В B `Suspense` уже готов в HTML.
+
+## Пример 2: Reviews как Client Component
+
+### Страница и вариант D
+
+В первом примере внутри hole стоит Server Component. Во втором в hole стоит **Client Component**, а данные ему приходят промисом. Сервер не ждёт данные: он создаёт промис и передаёт его через границу `'use client'`. Client Component читает промис через `use()`.
+
+```tsx title="Server Component" role="a" mark="3-4"
+async function Reviews() {
+  const lang = (await cookies()).get('lang')?.value ?? 'uk'   // cookie: здесь hole
+  const promise = db.reviews.latest(lang)                       // без await
+  return <ReviewsList promise={promise} />
+}
+// в ProductsPage: <Suspense fallback={<p>Loading reviews…</p>}><Reviews /></Suspense>
+```
+
+```tsx title="ReviewsList.tsx" role="d" mark="4"
+'use client'
+import { use } from 'react'
+
+export function ReviewsList({ promise }: { promise: Promise<Review[]> }) {
+  const rows = use(promise)   // пока промис не завершён, компонент приостанавливается
+  return <section>{rows.map((r) => <p key={r.id}>{r.text}</p>)}</section>
+}
+```
+
+### Build в варианте D
+
+Client Component в shell не попадает. Во-первых, до него не доходит: `Reviews` ждёт cookie. Во-вторых, если промис создан без cookie (прямо в `ProductsPage`), SSR pass на build вызывает `ReviewsList`, тот доходит до `use()` и приостанавливается на незавершённом промисе. Результата нет, поэтому в shell fallback, как и в A и C.
+
+### Request в варианте D
+
+Ход по замеру на локальном запуске:
+
+| Время | Что происходит |
+| --- | --- |
+| 0 мс | Shell уходит сразу, на месте hole fallback |
+| 0–15 мс | RSC pass: `Reviews` читает cookie, запускает запрос и возвращает `<ReviewsList promise>` без ожидания. Для `Reviews` hole закрыт, промис ещё не завершён. Flight страницы начинает идти в ответ |
+| около 15 мс | SSR pass вызывает `ReviewsList`. Тот доходит до `use()` и приостанавливается. Браузер по-прежнему видит fallback |
+| около 800 мс | Запрос завершился. Во Flight приходит значение промиса, SSR pass вызывает `ReviewsList` заново, `use()` возвращает данные. HTML компонента приходит в скрытом блоке `<div hidden>`, и маленький скрипт заменяет им fallback |
+
+Из этого два вывода.
+
+1. **До завершения промиса в браузере нет готовой разметки Client Component.** Её нет ни скрытой, ни показанной: до данных SSR pass просто не может её построить. Браузер держит только fallback. Данные дописываются во Flight отдельным куском, потому что они же нужны браузеру для hydration: так `ReviewsList` получит тот же результат, что на сервере.
+2. **Флоу короче, чем в A.** Server Component не ждёт данные, поэтому его hole закрывается сразу после cookie. Ждёт уже Client Component, и ждёт его `Suspense`. RSC pass не простаивает 800 мс.
+
+Если внутри hole поставить ещё один `Suspense` вокруг `ReviewsList`, браузер увидит два fallback один за другим: внешний, затем (через миллисекунды, когда `Reviews` прочитал cookie) внутренний, затем данные.
+
+### Две роли Suspense
+
+`Suspense` в этой странице делает две разные работы. Они совпадают на одной границе, но это разные причины.
+
+| Роль | Зачем | Где видно |
+| --- | --- | --- |
+| Граница hole | Закрывает место, которое нельзя довести до конца на build: cookie, незакешированный запрос. Без него build падает | A, C, D |
+| Граница передачи данных | Показывает fallback, пока Client Component приостановлен на `use(promise)` и данные идут | Только D |
+
+Вторая роль работает при SSR, когда есть hole. Если hole нет (B), все данные посчитаны на build, и приостанавливаться нечему. Если hole есть, но Client Component получает обычные props без промиса, граница передачи данных не нужна: достаточно роли hole. Подробности про промис через границу: <PageLink to="fullstack/nextjs/rendering-basics" />.
 
 ## Hard и soft navigation
 
