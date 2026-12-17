@@ -147,6 +147,53 @@ const { data } = useGetPostQuery(id, { skip: !id })
   ]}
 />
 
+## Дерево файлов
+
+Приложение из нескольких файлов. Слева дерево, справа выбранный файл: тип файла (`FileKind`, один раз на тип), описание файла и код.
+
+<Files>
+
+<FileKind name="page" title="page.tsx">
+
+**page.tsx** это файл, из-за которого папка становится адресом страницы.
+
+</FileKind>
+
+<FileKind name="server-only" title="серверный модуль">
+
+**Серверный модуль** это код с `import 'server-only'`: клиентский код его импортировать не может.
+
+</FileKind>
+
+<File path="app/posts/page.tsx" kind="page" side="server">
+
+Список записей. Читает их из базы на сервере.
+
+```tsx role="a"
+import { db } from '@/lib/db'
+
+export default async function Posts() {
+  const posts = await db.posts.list()
+  return <ul>{posts.map((p) => <li key={p.id}>{p.title}</li>)}</ul>
+}
+```
+
+</File>
+
+<File path="lib/db.ts" kind="server-only" side="server">
+
+Запросы в базу.
+
+```ts role="a"
+import 'server-only'
+
+export const db = { posts: { list: async () => [{ id: '1', title: 'Hello' }] } }
+```
+
+</File>
+
+</Files>
+
 ## Таблица
 
 | Событие | Как включить | По умолчанию |

@@ -30,6 +30,9 @@ export const ui = {
     'flow.of': 'из',
     'flow.prev': 'Назад',
     'flow.next': 'Дальше',
+    'files.tree': 'Файлы',
+    'files.kind': 'Что это за файл',
+    'files.this': 'Этот файл',
     'link.missing': 'Страница не найдена',
   },
   uk: {
@@ -57,6 +60,9 @@ export const ui = {
     'flow.of': 'з',
     'flow.prev': 'Назад',
     'flow.next': 'Далі',
+    'files.tree': 'Файли',
+    'files.kind': 'Що це за файл',
+    'files.this': 'Цей файл',
     'link.missing': 'Сторінку не знайдено',
   },
   en: {
@@ -84,6 +90,9 @@ export const ui = {
     'flow.of': 'of',
     'flow.prev': 'Back',
     'flow.next': 'Next',
+    'files.tree': 'Files',
+    'files.kind': 'What this file is',
+    'files.this': 'This file',
     'link.missing': 'Page not found',
   },
 } as const satisfies Record<Locale, Record<string, string>>

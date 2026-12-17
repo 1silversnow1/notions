@@ -1,0 +1,32 @@
+---
+/**
+ * Дерево файлов приложения. По клику на файл справа показывается, что это за тип файла,
+ * что делает именно этот файл и его код. Без JS все файлы лежат на странице подряд.
+ *
+ * <Files>
+ *   <FileKind name="layout" title="layout.tsx">Что такое layout вообще.</FileKind>
+ *   <File path="app/layout.tsx" kind="layout" side="server">
+ *     Что делает этот файл в приложении.
+ *
+ *     ```tsx role="a"
+ *     ...код
+ *     ```
+ *   </File>
+ * </Files>
+ */
+import { localeFromPath } from '../../lib/url'
+import { defaultLocale } from '../../i18n/config'
+import { t } from '../../i18n/ui'
+
+const locale = localeFromPath(Astro.url.pathname, defaultLocale)
+---
+
+<div
+  class="files"
+  data-files
+  data-label-tree={t(locale, 'files.tree')}
+  data-label-kind={t(locale, 'files.kind')}
+  data-label-this={t(locale, 'files.this')}
+>
+  <slot />
+</div>

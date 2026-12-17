@@ -23,7 +23,7 @@
 
 ## Компоненты
 
-Доступны в любом `.mdx` без импортов: `Code` (обычный fenced block с `title`, `role`, `mark`, `cap`), `Cols`, `Tabs`/`Tab`, `Note`, `Toggles`/`Toggle`, `Flow`, `Summary`, `Glossary`/`Term`, `Figure`, `Img`, `Video`, `PageLink`. Таблица Markdown оборачивается автоматически.
+Доступны в любом `.mdx` без импортов: `Code` (обычный fenced block с `title`, `role`, `mark`, `cap`), `Cols`, `Tabs`/`Tab`, `Note`, `Toggles`/`Toggle`, `Flow`, `Files`/`File`/`FileKind`, `Summary`, `Glossary`/`Term`, `Figure`, `Img`, `Video`, `PageLink`. Таблица Markdown оборачивается автоматически.
 
 Если нужен новый общий компонент, он добавляется в `src/components/content/` и `src/components/content/index.ts`, стили в `src/styles/components/`, пример в `kit.mdx`. Уникальное для одной темы пишется прямо в её `.mdx`.
 

@@ -1,0 +1,12 @@
+---
+/** Объяснение типа файла внутри <Files>, общее для всех файлов этого типа. */
+interface Props {
+  name: string
+  title: string
+}
+const { name, title } = Astro.props
+---
+
+<aside class="files__kind" data-kind-name={name} data-title={title}>
+  <slot />
+</aside>

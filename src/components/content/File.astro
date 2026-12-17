@@ -1,0 +1,13 @@
+---
+/** Один файл внутри <Files>: путь, тип (kind), сторона (server, client, config) и содержимое. */
+interface Props {
+  path: string
+  kind?: string
+  side?: 'server' | 'client' | 'config'
+}
+const { path, kind, side } = Astro.props
+---
+
+<section class="files__file" data-path={path} data-kind={kind} data-side={side}>
+  <slot />
+</section>
