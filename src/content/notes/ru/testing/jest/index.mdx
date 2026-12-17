@@ -1,0 +1,716 @@
+---
+title: Jest
+icon: 🃏
+order: 50
+status: draft
+description: "Как Jest запускает тесты и из каких сущностей состоит: test file, hooks, matchers, mock functions, mock modules, timers, snapshots и конфиг. Полный справочник вынесен на страницу API."
+legend:
+  - role: a
+    label: "Конфиг и подключение"
+  - role: b
+    label: "Тест"
+  - role: c
+    label: "Код под тестом"
+  - role: d
+    label: "Моки и подмены"
+  - role: e
+    label: "Вывод настоящего запуска"
+  - role: f
+    label: "Общее"
+---
+
+## Test runner и test file
+
+Jest — это test runner: программа, которая находит тестовые файлы, запускает их и собирает результат. Вместе с ней поставляются библиотека проверок (`expect`) и инструменты подмены зависимостей (`jest.fn`, `jest.mock`). **Test file** — файл, имя которого подходит под шаблон `testMatch`: по умолчанию `*.test.js`, `*.spec.js` и любой файл в папке `__tests__`.
+
+<Figure caption="Один запуск Jest: команда, scheduler и workers, в каждом из которых test files идут по очереди">
+<svg viewBox="0 0 480 290" width="480" height="290" role="img" aria-label="Jest CLI, scheduler и три worker с test file, test environment и module registry">
+  <defs>
+    <marker id="arrow-jest1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
+  </defs>
+  <rect x="10" y="8" width="460" height="50" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="24" y="29" font-size="14" font-weight="600" fill="currentColor">jest (CLI)</text>
+  <text x="24" y="47" font-size="12" fill="currentColor" fill-opacity="0.75">читает jest.config.js и находит test files по testMatch</text>
+  <rect x="10" y="84" width="460" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="105" font-size="14" font-weight="600" fill="currentColor">Scheduler</text>
+  <text x="24" y="123" font-size="12" fill="currentColor" fill-opacity="0.75">раздаёт test files по workers, самые долгие первыми</text>
+  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
+    <line x1="240" y1="58" x2="240" y2="83" marker-end="url(#arrow-jest1)" />
+    <line x1="80" y1="135" x2="80" y2="163" marker-end="url(#arrow-jest1)" />
+    <line x1="240" y1="135" x2="240" y2="163" marker-end="url(#arrow-jest1)" />
+    <line x1="400" y1="135" x2="400" y2="163" marker-end="url(#arrow-jest1)" />
+  </g>
+  <g fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5">
+    <rect x="10" y="164" width="140" height="116" rx="8" />
+    <rect x="170" y="164" width="140" height="116" rx="8" />
+    <rect x="330" y="164" width="140" height="116" rx="8" />
+  </g>
+  <g fill="currentColor" font-size="14" font-weight="600">
+    <text x="22" y="185">Worker 1</text>
+    <text x="182" y="185">Worker 2</text>
+    <text x="342" y="185">Worker 3</text>
+  </g>
+  <g fill="currentColor" font-size="12">
+    <text x="22" y="207">a.test.js</text>
+    <text x="182" y="207">b.test.js</text>
+    <text x="342" y="207">c.test.js</text>
+  </g>
+  <g fill="currentColor" fill-opacity="0.75" font-size="12">
+    <text x="22" y="233">test environment</text>
+    <text x="22" y="251">module registry</text>
+    <text x="22" y="269">свои globals</text>
+    <text x="182" y="233">test environment</text>
+    <text x="182" y="251">module registry</text>
+    <text x="182" y="269">свои globals</text>
+    <text x="342" y="233">test environment</text>
+    <text x="342" y="251">module registry</text>
+    <text x="342" y="269">свои globals</text>
+  </g>
+</svg>
+</Figure>
+
+Worker — отдельный процесс Node.js. Их число по умолчанию на единицу меньше числа ядер процессора. Число задаёт `--maxWorkers`, а `--runInBand` запускает всё в одном процессе. Каждый test file получает:
+
+- **Test environment:** набор globals, в котором выполняется файл. `node` даёт обычный Node.js, `jsdom` добавляет `window` и `document`.
+- **Module registry:** собственный кеш всех `require` и `import`. Он создаётся заново для каждого test file и живёт до конца файла.
+
+Поэтому файлы не видят состояния друг друга, а все тесты внутри одного файла делят один module registry.
+
+<Cols>
+
+```js title="__tests__/a.test.js" role="b"
+const counter = require('../src/counter');
+
+test('increments its own copy', () => {
+  counter.inc();
+  counter.inc();
+  expect(counter.get()).toBe(2);
+});
+```
+
+```js title="__tests__/b.test.js" role="b"
+const counter = require('../src/counter');
+
+test('starts from zero', () => {
+  expect(counter.get()).toBe(0);
+});
+```
+
+</Cols>
+
+```js title="src/counter.js" role="c"
+let count = 0;
+module.exports = { inc: () => ++count, get: () => count };
+```
+
+Оба файла проходят при любом порядке и числе workers: `b.test.js` видит `0`, хотя `a.test.js` дважды вызвал `inc()`. Внутри файла registry сбрасывают вручную: `jest.resetModules()` очищает кеш, и следующий `require` создаёт модуль заново, а `jest.isolateModules(fn)` даёт отдельный registry на время callback.
+
+
+
+## describe, test и it
+
+`test(name, fn)` описывает один тест, `it` — его синоним. `describe(name, fn)` группирует тесты и hooks. Все три — globals, импортировать их не нужно. Jest работает в две фазы:
+
+1. **Collect:** Jest выполняет файл сверху вниз. Тела `describe` вызываются сразу, а `test` только регистрируются, их callbacks пока не запускаются.
+2. **Run:** Jest запускает зарегистрированные тесты по порядку, вместе с hooks.
+
+Поэтому код прямо в теле `describe` выполняется до первого теста, даже если стоит после него.
+
+## Hooks
+
+Hook — функция, которую Jest вызывает сам до или после теста. Область hook — блок, в котором он объявлен: файл целиком или один `describe`.
+
+| Hook | Когда вызывается |
+| --- | --- |
+| `beforeAll` | Один раз перед первым тестом своей области |
+| `beforeEach` | Перед каждым тестом своей области |
+| `afterEach` | После каждого теста своей области |
+| `afterAll` | Один раз после последнего теста своей области |
+
+<Figure caption="Жизненный цикл одного файла: collect, затем run с hooks вокруг каждого теста">
+<svg viewBox="0 0 440 316" width="440" height="316" role="img" aria-label="Collect, beforeAll, цикл beforeEach test afterEach, afterAll">
+  <defs>
+    <marker id="arrow-jest2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
+  </defs>
+  <rect x="10" y="8" width="420" height="48" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="28" font-size="14" font-weight="600" fill="currentColor">Collect</text>
+  <text x="24" y="46" font-size="12" fill="currentColor" fill-opacity="0.75">тела describe выполняются, test и hooks регистрируются</text>
+  <rect x="10" y="78" width="420" height="40" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="24" y="103" font-size="14" font-weight="600" fill="currentColor">beforeAll</text>
+  <text x="130" y="103" font-size="12" fill="currentColor" fill-opacity="0.75">внешний, потом вложенный</text>
+  <rect x="10" y="140" width="420" height="116" rx="8" fill="none" stroke="var(--role-b)" stroke-width="1.5" stroke-dasharray="5 4" />
+  <text x="24" y="159" font-size="12" fill="currentColor" fill-opacity="0.75">так для каждого теста</text>
+  <rect x="26" y="168" width="388" height="24" rx="6" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="38" y="185" font-size="13" fill="currentColor">beforeEach: от внешнего к вложенному</text>
+  <rect x="26" y="198" width="388" height="24" rx="6" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2.5" />
+  <text x="38" y="215" font-size="13" font-weight="600" fill="currentColor">test</text>
+  <rect x="26" y="228" width="388" height="24" rx="6" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="38" y="245" font-size="13" fill="currentColor">afterEach: от вложенного к внешнему</text>
+  <rect x="10" y="278" width="420" height="30" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
+  <text x="24" y="298" font-size="14" font-weight="600" fill="currentColor">afterAll</text>
+  <text x="130" y="298" font-size="12" fill="currentColor" fill-opacity="0.75">вложенный, потом внешний</text>
+  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
+    <line x1="220" y1="57" x2="220" y2="77" marker-end="url(#arrow-jest2)" />
+    <line x1="220" y1="119" x2="220" y2="139" marker-end="url(#arrow-jest2)" />
+    <line x1="220" y1="257" x2="220" y2="277" marker-end="url(#arrow-jest2)" />
+  </g>
+</svg>
+</Figure>
+
+Тот же порядок в коде с вложенным `describe`:
+
+```js title="__tests__/order.test.js" role="b"
+const log = [];
+const note = (s) => { log.push(s); };
+
+beforeAll(() => note('beforeAll root'));
+afterAll(() => { note('afterAll root'); console.log(log.join('\n')); });
+beforeEach(() => note('beforeEach root'));
+afterEach(() => note('afterEach root'));
+
+note('collect: root body');
+describe('outer', () => {
+  note('collect: outer body');
+  beforeEach(() => note('beforeEach outer'));
+  afterEach(() => note('afterEach outer'));
+
+  test('test A', () => note('run: test A'));
+
+  describe('inner', () => {
+    note('collect: inner body');
+    beforeEach(() => note('beforeEach inner'));
+    afterEach(() => note('afterEach inner'));
+
+    test('test B', () => note('run: test B'));
+  });
+});
+```
+
+```text title="Вывод" role="e"
+collect: root body
+collect: outer body
+collect: inner body
+beforeAll root
+beforeEach root
+beforeEach outer
+run: test A
+afterEach outer
+afterEach root
+beforeEach root
+beforeEach outer
+beforeEach inner
+run: test B
+afterEach inner
+afterEach outer
+afterEach root
+afterAll root
+```
+
+- **Collect идёт первым:** все три строки `collect` напечатаны до `beforeAll`.
+- **Before-hooks идут снаружи внутрь:** `root`, `outer`, `inner`.
+- **After-hooks идут изнутри наружу:** `inner`, `outer`, `root`.
+- **Hooks одного уровня идут в порядке объявления.**
+
+<Note kind="warn" title="Тест и hook возвращают только Promise или ничего">`test('x', () => log.push('x'))` падает с ошибкой «test functions can only return Promise or undefined»: стрелка без фигурных скобок вернула число. Поэтому `note` в примере написана со скобками. Если тест принимает `done` и при этом возвращает Promise (например, он `async`), Jest падает с «Test functions cannot both take a 'done' callback and return something».</Note>
+
+## Matchers и expect
+
+`expect(received)` принимает полученное значение и возвращает объект с matchers. **Matcher** — метод, который сравнивает полученное с ожидаемым и сообщает Jest, прошла проверка или нет: `expect(received).matcher(expected)`. Три matchers равенства различаются тем, что считают разным:
+
+```js title="__tests__/matchers.test.js" role="b"
+test('toBe vs toEqual vs toStrictEqual', () => {
+  expect({ a: 1 }).not.toBe({ a: 1 });                        // toBe: тот же объект (Object.is)
+  expect({ a: 1 }).toEqual({ a: 1 });                         // toEqual: те же поля
+  expect({ a: 1, b: undefined }).toEqual({ a: 1 });           // toEqual игнорирует undefined-поля
+  expect({ a: 1, b: undefined }).not.toStrictEqual({ a: 1 }); // toStrictEqual их считает
+  class P { constructor() { this.x = 1; } }
+  expect(new P()).toEqual({ x: 1 });                          // класс не важен
+  expect(new P()).not.toStrictEqual({ x: 1 });                // у toStrictEqual важен
+  expect(NaN).toBe(NaN);                                      // Object.is, в отличие от ===
+  expect(0).not.toBe(-0);
+});
+```
+
+`toThrow` получает функцию, а не результат её вызова: в `expect(boom()).toThrow()` исключение вылетает ещё до `expect`, поэтому пишут `expect(() => boom()).toThrow()`. Полный список matchers лежит на странице <PageLink to="testing/jest/api" />.
+
+## Mock functions
+
+**Mock function** — функция, которая записывает каждый вызов (аргументы, результат, `this`) и поведение которой задаёт тест. Её создаёт `jest.fn()`. Код под тестом получает вместо настоящей функции mock function, а тест потом читает записанное.
+
+```js title="__tests__/mockfn.test.js" role="b"
+test('calls, results and return values', async () => {
+  const f = jest.fn((x) => x * 2);                 // реализация по умолчанию
+  f(2); f(3);
+  expect(f.mock.calls).toEqual([[2], [3]]);         // аргументы каждого вызова
+  expect(f.mock.results[0]).toEqual({ type: 'return', value: 4 });
+  expect(f).toHaveBeenLastCalledWith(3);
+
+  const p = jest.fn()
+    .mockResolvedValueOnce('first')                 // первый вызов
+    .mockResolvedValue('rest');                     // все остальные
+  expect(await p()).toBe('first');
+  expect(await p()).toBe('rest');
+});
+```
+
+`jest.spyOn(object, 'method')` подходит для метода, который уже существует. Он оборачивает настоящий метод: пока поведение не задано, вызов уходит в оригинал, а запись ведётся как у `jest.fn`.
+
+```js title="__tests__/mockfn.test.js" role="b"
+test('spyOn wraps the real method', () => {
+  const api = { get: (id) => ({ id }) };
+  const spy = jest.spyOn(api, 'get');
+  expect(api.get(1)).toEqual({ id: 1 });           // оригинал отработал
+  expect(spy).toHaveBeenCalledWith(1);
+
+  spy.mockReturnValue({ id: 999 });                // поведение подменено
+  expect(api.get(1)).toEqual({ id: 999 });
+
+  spy.mockRestore();                               // оригинал вернулся
+  expect(jest.isMockFunction(api.get)).toBe(false);
+  expect(api.get(1)).toEqual({ id: 1 });
+});
+```
+
+Три метода возвращают mock function в чистое состояние и различаются тем, что стирают:
+
+| Метод | История вызовов | Заданное поведение | Оригинал у spy |
+| --- | --- | --- | --- |
+| `mockClear()` | Стирает | Остаётся | Не возвращает |
+| `mockReset()` | Стирает | Стирает, функция возвращает `undefined` | Не возвращает, spy тоже возвращает `undefined` |
+| `mockRestore()` | Стирает | Стирает | Возвращает |
+
+У объекта `jest` те же действия сразу для всех mock functions (`jest.clearAllMocks()`, `jest.resetAllMocks()`, `jest.restoreAllMocks()`), а в конфиге им соответствуют `clearMocks`, `resetMocks` и `restoreMocks`. В Jest 30 `restoreAllMocks` возвращает оригиналы только у spies от `jest.spyOn` и обычную `jest.fn` не сбрасывает.
+
+## Mock modules
+
+Когда код под тестом сам делает `require('./api')`, передать mock function параметром некуда. Тогда подменяют весь модуль: `jest.mock(path)` говорит module registry, что на этот путь нужно отдать не настоящий файл, а подмену.
+
+```js title="src/greeter.js" role="c"
+const { getUser, formatUser } = require('./api');
+
+async function greet(id) {
+  const user = await getUser(id);
+  return 'Hello, ' + formatUser(user);
+}
+module.exports = { greet };
+```
+
+```js title="__tests__/mockmod.test.js" role="d"
+const { getUser } = require('../src/api');
+const { greet } = require('../src/greeter');
+
+jest.mock('../src/api', () => ({                           // factory: что вернёт require
+  getUser: jest.fn(),                                      // подмена
+  formatUser: jest.requireActual('../src/api').formatUser, // настоящая функция
+}));
+
+test('partial mock', async () => {
+  getUser.mockResolvedValue({ name: 'ann' });
+  expect(await greet(1)).toBe('Hello, ANN');
+  expect(getUser).toHaveBeenCalledWith(1);
+});
+```
+
+`jest.requireActual(path)` возвращает настоящий модуль в обход подмены. Он нужен для **partial mock**: подменить одну функцию (сетевой запрос), а остальное оставить настоящим.
+
+### Hoisting
+
+В примере `jest.mock` стоит ниже `require`, но тест работает. Причина в **hoisting**: перед запуском Jest преобразует файл (по умолчанию его трансформирует `babel-jest`) и поднимает вызовы `jest.mock` в начало. Подмена регистрируется раньше первого `require`.
+
+<Cols>
+
+```js cap="Что написано" role="b"
+const { getUser } = require('../src/api');
+const { greet } = require('../src/greeter');
+
+jest.mock('../src/api', () => ({
+  getUser: jest.fn(),
+}));
+```
+
+```js cap="Что выполняется" role="d"
+jest.mock('../src/api', () => ({
+  getUser: jest.fn(),
+}));
+
+const { getUser } = require('../src/api');
+const { greet } = require('../src/greeter');
+```
+
+</Cols>
+
+Factory при этом выполняется не в момент `jest.mock`, а лениво, при первом `require` этого модуля. Поэтому Jest разрешает ей читать только то, что гарантированно существует. Если factory ссылается на обычную переменную файла, Jest отказывается трансформировать тест:
+
+```js title="__tests__/hoist-error3.test.js" role="b"
+const { sum } = require('../src/cities');
+const fakeUser = { name: 'x', total: sum(1, 2) };
+jest.mock('../src/api', () => ({ getUser: jest.fn(() => fakeUser) }));
+```
+
+```text title="Вывод (фрагмент)" role="e"
+ReferenceError: The module factory of `jest.mock()` is not allowed to reference any out-of-scope variables.
+Invalid variable access: fakeUser
+Note: This is a precaution to guard against uninitialized mock variables. If it is ensured that the mock is required lazily, variable names prefixed with `mock` (case insensitive) are permitted.
+```
+
+- **Что разрешено:** globals (`Date`, `Math`, `jest`, `expect`), переменные с префиксом `mock` (`const mockUser = ...`) и `const` с литералом в инициализаторе. Ошибка в примере появилась потому, что `fakeUser` вычисляется вызовом `sum`.
+- **Что значит префикс `mock`:** обещание разработчика, что factory вызовется уже после инициализации переменной.
+
+<Note title="Hoisting работает через transform">Поднимает `jest.mock` плагин Babel. Если в `transform` стоит другой transformer, нужен его плагин или явный вызов `jest.mock` до импортов. Для нативных ES modules (без трансформации в CommonJS) используется `jest.unstable_mockModule`, а модуль подключается динамическим `import()`.</Note>
+
+### Automock и папка __mocks__
+
+Без factory `jest.mock(path)` работает в одном из двух режимов:
+
+1. **Manual mock.** Рядом с модулем лежит папка `__mocks__` с файлом того же имени (`src/__mocks__/api.js`), и Jest отдаёт этот файл. Для пакета из `node_modules` папка `__mocks__` кладётся рядом с `node_modules`, и пакет подменяется автоматически, без вызова `jest.mock`.
+2. **Automock.** Если файла нет, Jest загружает настоящий модуль, смотрит на его экспорты и заменяет каждую функцию на `jest.fn()`, возвращающую `undefined`.
+
+```js title="src/__mocks__/api.js" role="d"
+module.exports = {
+  getUser: jest.fn(async (id) => ({ id, name: 'from __mocks__' })),
+  formatUser: jest.fn(() => 'MANUAL'),
+};
+```
+
+При automock тест сам задаёт поведение: `jest.mock('../src/api')`, затем `api.getUser.mockResolvedValue(...)`.
+
+### Область действия подмены
+
+`jest.mock('./api')` действует только в том test file, где он написан, потому что подмена хранится в module registry этого файла. В соседнем файле тот же модуль настоящий. Внутри файла подмену можно снять и поставить заново:
+
+| Вызов | Что делает |
+| --- | --- |
+| `jest.unmock(path)` | Отменяет подмену, поднимается наверх как `jest.mock` |
+| `jest.doMock(path, factory)` | То же, что `jest.mock`, но не поднимается: действует на следующие `require` |
+| `jest.dontMock(path)` | Отмена, парная к `doMock` |
+| `jest.requireMock(path)` | Возвращает подменённую версию модуля |
+
+## Timers
+
+Код с `setTimeout` и `Date` зависит от реального времени, а тест ждать не должен. **Fake timers** заменяют таймеры и `Date` на управляемые часы: время стоит на месте, пока тест не прокрутит его сам.
+
+```js title="src/debounce.js" role="c"
+function debounce(fn, ms) {
+  let timer;
+  return (...args) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => fn(...args), ms);
+  };
+}
+module.exports = { debounce };
+```
+
+```js title="__tests__/timers.test.js" role="b"
+const { debounce } = require('../src/debounce');
+
+beforeEach(() => { jest.useFakeTimers(); });
+afterEach(() => { jest.useRealTimers(); });   // иначе подмена протечёт в следующие тесты
+
+test('advanceTimersByTime', () => {
+  const fn = jest.fn();
+  const d = debounce(fn, 300);
+  d('a'); jest.advanceTimersByTime(200);
+  d('b'); jest.advanceTimersByTime(299);      // с последнего вызова прошло 299 мс
+  expect(fn).not.toHaveBeenCalled();
+  jest.advanceTimersByTime(1);                // ровно 300 мс
+  expect(fn).toHaveBeenCalledTimes(1);
+  expect(fn).toHaveBeenCalledWith('b');       // первый вызов 'a' отменён
+});
+```
+
+Методы прокрутки различаются тем, сколько времени пропускают:
+
+- **`advanceTimersByTime(ms)`:** сдвигает время на `ms` и запускает всё, что в него попало.
+- **`runOnlyPendingTimers()`:** запускает таймеры, которые стоят в очереди сейчас, но не те, что они создадут.
+- **`runAllTimers()`:** гоняет, пока очередь не опустеет. Бесконечный `setInterval` его зациклит.
+- **`advanceTimersByTimeAsync(ms)`:** как `advanceTimersByTime`, но между таймерами выполняет Promise callbacks. Нужен, если таймер ставится из `then`.
+
+## Async
+
+Jest считает тест законченным, когда вернулась его функция. Если внутри остался Promise или callback, Jest должен о нём узнать. Есть четыре способа. Во всех примерах два помощника: один возвращает Promise, другой принимает callback.
+
+```js role="c"
+const fetchP = () => Promise.resolve('peanut butter');
+const fetchData = (cb) => setTimeout(() => cb(null, 'peanut butter'), 10);
+```
+
+<Tabs>
+<Tab label="return Promise">
+
+```js role="b"
+test('return the promise', () =>
+  fetchP().then((d) => { expect(d).toBe('peanut butter'); }));
+```
+
+</Tab>
+<Tab label="async / await">
+
+```js role="b"
+test('await inside', async () => {
+  expect(await fetchP()).toBe('peanut butter');
+});
+```
+
+</Tab>
+<Tab label="resolves / rejects">
+
+```js role="b"
+test('matcher waits for the promise', async () => {
+  await expect(fetchP()).resolves.toBe('peanut butter');
+  await expect(Promise.reject(new Error('boom'))).rejects.toThrow('boom');
+});
+```
+
+</Tab>
+<Tab label="done">
+
+```js role="b"
+// done нужен только для callback API без Promise
+test('done callback', (done) => {
+  fetchData((err, data) => {
+    expect(err).toBeNull();
+    expect(data).toBe('peanut butter');
+    done();
+  });
+});
+```
+
+</Tab>
+</Tabs>
+
+Перед `expect(...).resolves` обязательны `await` или `return`: без них Jest не ждёт результата проверки. А `expect.assertions(n)` в начале теста страхует от обратной ошибки, когда проверка внутри `catch` или callback не выполнилась: тест падает, если проверок было не `n`.
+
+Если `done` не вызван, тест падает с «Exceeded timeout of 5000 ms for a test while waiting for `done()` to be called». Если проверка в callback бросает исключение до `done()`, Jest показывает и саму ошибку проверки, и этот таймаут.
+
+Таймаут по умолчанию 5000 мс. Его меняют третьим аргументом `test`, вызовом `jest.setTimeout(ms)` или опцией `testTimeout`.
+
+## Snapshot
+
+**Snapshot** — сохранённый эталон вывода. Первый запуск `toMatchSnapshot()` записывает значение в `__snapshots__/<имя test file>.snap`, следующие запуски сравнивают с ним и падают при любом отличии. Snapshot доказывает не то, что вывод правильный, а то, что он не изменился.
+
+```js title="__tests__/snap.test.js" role="b"
+test('object snapshot', () => {
+  expect({ name: 'Ann', tags: ['a', 'b'], n: 1 }).toMatchSnapshot();
+});
+
+test('property matchers keep dynamic fields stable', () => {
+  expect({ id: Math.random(), createdAt: new Date(), name: 'Ann' })
+    .toMatchSnapshot({ id: expect.any(Number), createdAt: expect.any(Date) });
+});
+
+test('inline', () => {
+  expect({ status: 'ok', count: 2 }).toMatchInlineSnapshot();  // Jest впишет значение сюда
+});
+```
+
+Намеренное изменение принимают командой `jest -u` (`--updateSnapshot`). Inline snapshot после первого запуска записывается прямо в исходник теста. С флагом `--ci` новые snapshots не создаются, тест падает с «New snapshot was not written», чтобы забытый `.snap` не превратился на CI в тихо пройденный тест. Огромный snapshot никто не читает, и его начинают обновлять на автопилоте, поэтому `.snap` коммитят и ревьюят как обычный код.
+
+## Config
+
+Конфиг лежит в `jest.config.js` (или в ключе `jest` в `package.json`) и описывает, как запускать тесты. Все опции перечислены на странице <PageLink to="testing/jest/api" />, ниже те, что нужны почти каждому проекту.
+
+```js title="jest.config.js" role="a"
+module.exports = {
+  testEnvironment: 'node',                         // или 'jsdom' для кода с DOM
+  clearMocks: true,                                // clearAllMocks() перед каждым тестом
+  setupFilesAfterEnv: ['<rootDir>/jest.setup.js'], // выполняется перед каждым test file
+  moduleNameMapper: {                              // подмена путей импорта
+    '\\.css$': '<rootDir>/styleMock.js',
+    '^@/(.*)$': '<rootDir>/src/$1',
+  },
+  testMatch: ['**/__tests__/**/*.test.js'],
+};
+```
+
+```js title="jest.setup.js" role="a"
+// Выполняется в каждом test file до его кода, когда expect и jest уже есть
+expect.extend({
+  toBeEven(received) {
+    const pass = received % 2 === 0;
+    return { pass, message: () => `expected ${received} ${pass ? 'not ' : ''}to be even` };
+  },
+});
+```
+
+- **`setupFilesAfterEnv`:** файлы, которые выполняются перед каждым test file, когда `expect` и `jest` уже существуют. Сюда кладут custom matchers, глобальные моки и настройку тестовых библиотек. Файлы из `setupFiles` выполняются раньше, и `expect` в них недоступен.
+- **`transform`:** какой transformer превращает файлы в JavaScript, который понимает Node. По умолчанию это `babel-jest`, для TypeScript и JSX ставят `@swc/jest` или `ts-jest`. Файлы из `node_modules` не трансформируются: пакет, который поставляется как ES modules, добавляют в исключения `transformIgnorePatterns`.
+- **`moduleNameMapper`:** регулярное выражение превращает путь импорта в другой. Подходит для алиасов и для заглушек вместо файлов, которые Node не умеет загружать (CSS, картинки).
+- **`testEnvironment`:** `node` по умолчанию. Для `jsdom` ставится отдельный пакет `jest-environment-jsdom`, а среду для одного файла выбирает комментарий `@jest-environment jsdom` в его начале.
+
+<Note kind="warn" title="Порядок в moduleNameMapper важен">Jest берёт первое подошедшее правило. Если правило для алиаса `^@/(.*)$` стоит выше правила для `\.css$`, импорт `@/x.css` подойдёт под алиас и упадёт с «Could not locate module @/x.css mapped as: …/src/$1». Узкие правила пишут выше общих.</Note>
+
+## Coverage, watch mode и CLI
+
+**Coverage** показывает, какие строки и ветки кода выполнились во время тестов. Его включает `--coverage`, а какие файлы учитывать, задаёт `--collectCoverageFrom`. Файл, который не импортировал ни один тест, попадёт в отчёт только если он подходит под `collectCoverageFrom`.
+
+```bash
+npx jest --coverage --collectCoverageFrom='src/**/*.js'
+```
+
+**Watch mode** (`jest --watch`) не завершается после запуска. Jest спрашивает у git, какие файлы изменились с последнего коммита, запускает связанные с ними тесты и ждёт новых правок. Клавишами выбирают, перезапустить ли всё, только упавшие или тесты по маске имени. `--watchAll` не смотрит на git и перезапускает всё. Самые частые флаги:
+
+| Флаг | Что делает |
+| --- | --- |
+| `jest path/to/file` | Запускает только test files, в пути которых есть эта строка |
+| `-t 'add'` (`--testNamePattern`) | Запускает только тесты, в имени которых есть `add` |
+| `--findRelatedTests src/debounce.js` | Запускает тесты, которые импортируют указанный файл |
+| `--bail` | Останавливается после первого упавшего test file |
+| `-u` | Обновляет snapshots |
+
+Остальные флаги собраны на странице <PageLink to="testing/jest/api" />.
+
+## Приёмы из практики
+
+Эти приёмы повторяются в тестах реальных приложений. Пример собран на нейтральных данных: модуль `http` с функцией `request`, модуль `toast` и функция `publishAll`, которая отправляет id пачками.
+
+```js title="src/posts.js" role="c"
+const { request } = require('./http');
+const { toast } = require('./toast');
+
+const listPosts = (userId) => request({ url: `/users/${userId}/posts` });
+
+async function publishAll(ids, size = 100) {
+  if (ids.length === 0) return false;
+  for (let i = 0; i < ids.length; i += size) {
+    const res = await request({
+      url: '/posts/publish',
+      method: 'POST',
+      body: { ids: ids.slice(i, i + size) },
+    });
+    if (res.error) {
+      toast('Publish failed');
+      return false;
+    }
+  }
+  toast(ids.length === 1 ? 'Post published' : 'Posts published');
+  return true;
+}
+module.exports = { listPosts, publishAll };
+```
+
+```js title="__tests__/practice.test.js" role="d"
+const { publishAll } = require('../src/posts');
+const { toast } = require('../src/toast');
+
+// ① Factory только пересылает вызов, настоящая jest.fn живёт в переменной с префиксом mock
+const mockRequest = jest.fn();
+jest.mock('../src/http', () => ({ request: (...args) => mockRequest(...args) }));
+
+// ② Partial mock: всё настоящее, кроме одного шумного экспорта
+jest.mock('../src/toast', () => ({
+  ...jest.requireActual('../src/toast'),
+  toast: jest.fn(),
+}));
+
+const publishCalls = () =>
+  mockRequest.mock.calls.filter(([arg]) => arg.url === '/posts/publish');
+const ids = (n) => Array.from({ length: n }, (_, i) => `p-${i}`);
+
+beforeEach(() => {
+  mockRequest.mockReset();
+  // ③ Одна реализация отвечает по url, как крошечный фейковый сервер
+  mockRequest.mockImplementation(async ({ url }) => {
+    if (url === '/posts/publish') return { ok: true };
+    throw new Error('unexpected ' + url);
+  });
+});
+
+// ④ Таблица случаев вместо скопированных тестов
+test.each([
+  [1, [1], 'Post published'],
+  [100, [100], 'Posts published'],
+  [101, [100, 1], 'Posts published'],
+  [250, [100, 100, 50], 'Posts published'],
+])('publishes %i posts in batches %j', async (count, sizes, message) => {
+  expect(await publishAll(ids(count))).toBe(true);
+  expect(publishCalls().map(([arg]) => arg.body.ids.length)).toEqual(sizes);
+  expect(toast).toHaveBeenCalledTimes(1);
+  expect(toast).toHaveBeenCalledWith(message);
+});
+
+test('empty list sends nothing', async () => {
+  expect(await publishAll([])).toBe(false);
+  expect(mockRequest).not.toHaveBeenCalled();         // ⑤ отсутствие вызова тоже проверка
+  expect(toast).not.toHaveBeenCalled();
+});
+
+test('a failed batch stops the rest', async () => {
+  mockRequest
+    .mockResolvedValueOnce({ ok: true })              // ⑥ разные ответы по очереди
+    .mockResolvedValueOnce({ error: { status: 409 } });
+  expect(await publishAll(ids(250))).toBe(false);
+  expect(mockRequest).toHaveBeenCalledTimes(2);
+  expect(toast).toHaveBeenCalledWith('Publish failed');
+});
+```
+
+1. **Factory с пересылкой.** `jest.mock` поднимается выше `const mockRequest`, и в момент вызова factory переменная могла бы быть ещё не инициализирована. Стрелка `(...args) => mockRequest(...args)` читает переменную при вызове функции, а не при создании модуля.
+2. **Partial mock через `requireActual`.** Подменён один экспорт, остальное настоящее.
+3. **Мок транспорта с маршрутизацией по url.** Подменён один низкоуровневый вызов, весь код выше него идёт по-настоящему. Для неожиданного адреса реализация бросает ошибку, и забытый запрос не остаётся незамеченным.
+4. **`test.each` для границ.** Границы пачек (1, 100, 101, 250) записаны таблицей, тело теста одно.
+5. **Отсутствие вызова как результат.** `not.toHaveBeenCalled` на пустом входе доказывает, что побочных эффектов нет.
+6. **`mockResolvedValueOnce` по очереди.** Один и тот же mock возвращает сначала успех, потом ошибку.
+
+Три приёма относятся к окружению, а не к отдельному тесту:
+
+- **Сброс между тестами.** `clearMocks: true` или `jest.clearAllMocks()` в `beforeEach` не даёт истории вызовов переходить из теста в тест. `jest.resetAllMocks()` нужен, если заданное поведение нельзя оставлять следующему тесту. Spy создают в `beforeEach` и снимают `mockRestore()` в `afterEach`.
+- **Заглушки в конфиге.** Файлы, которые Node не умеет загружать (стили, картинки), заменяются через `moduleNameMapper`, пакеты в ES modules добавляют в `transformIgnorePatterns`. Если в монорепозитории две копии одной библиотеки (например, React), `moduleNameMapper` с `require.resolve` направляет обе на одну: библиотеки, которым нужен один экземпляр, иначе ломаются.
+- **Общая настройка в `setupFilesAfterEnv`.** Custom matchers, подмену тяжёлой зависимости (анимации, i18n) и настройку тестовых библиотек пишут один раз, а не в каждом test file.
+
+Тесты React-компонентов (`render`, запросы по роли, `userEvent`) разобраны на странице <PageLink to="testing/react-testing-library" />, а то, что и когда стоит подменять, — на странице <PageLink to="testing/mocking" />. Общая теория лежит в <PageLink to="testing/theory" />.
+
+## Итог
+
+<Summary title="Что делает Jest">
+<span data-role="a">Конфиг задаёт, какие test files искать и как их преобразовывать,</span> <span data-role="f">scheduler раздаёт файлы по workers,</span> <span data-role="b">в каждом файле свой module registry: collect регистрирует тесты, run выполняет их с hooks,</span> <span data-role="d">`jest.fn`, `jest.spyOn` и `jest.mock` подменяют зависимости,</span> <span data-role="b">а `expect` с matchers проверяет результат.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="jest.mock('./api') подменяет модуль во всём проекте.">
+
+Подмена живёт в module registry одного test file. Соседний файл получает настоящий модуль, пока в нём нет собственного `jest.mock`.
+
+</Toggle>
+<Toggle title="jest.restoreAllMocks() сбрасывает любые mock functions.">
+
+В Jest 30 он возвращает оригиналы только у spies от `jest.spyOn`. Историю и поведение у `jest.fn` стирают `clearAllMocks` и `resetAllMocks`.
+
+</Toggle>
+<Toggle title="spy.mockReset() возвращает оригинальный метод.">
+
+Он стирает историю и поведение, и spy начинает возвращать `undefined`. Оригинал возвращает только `mockRestore()`.
+
+</Toggle>
+<Toggle title="toEqual различает отсутствующее поле и поле со значением undefined.">
+
+`toEqual` их не различает: `{ a: 1, b: undefined }` равен `{ a: 1 }`. Различает `toStrictEqual`.
+
+</Toggle>
+</Toggles>
+
+## Версии
+
+Все примеры запущены на Jest 30.5.2 и Node.js 26 с `jest-environment-jsdom` 30.5.2. Поведение `restoreAllMocks`, имена флагов (`--testPathPatterns` вместо `--testPathPattern`) и список методов объекта `jest` относятся к Jest 30.
+
+## Глоссарий
+
+<Glossary>
+<Term name="test runner">A program that finds test files, runs them (possibly in parallel) and collects the results.</Term>
+<Term name="test file">A file matched by <code>testMatch</code>: by default <code>&#42;.test.js</code>, <code>&#42;.spec.js</code> or anything in <code>__tests__</code>.</Term>
+<Term name="worker">A separate Node.js process that runs test files; files in different workers cannot share state.</Term>
+<Term name="test environment">The set of globals a test file runs in: <code>node</code> or <code>jsdom</code>.</Term>
+<Term name="module registry">A per-file cache of every module loaded with <code>require</code> or <code>import</code>; mocks are registered in it.</Term>
+<Term name="hook">A function (<code>beforeAll</code>, <code>beforeEach</code>, <code>afterEach</code>, <code>afterAll</code>) that Jest calls around tests.</Term>
+<Term name="matcher">A method of the object returned by <code>expect(...)</code> that compares the received value with the expected one.</Term>
+<Term name="mock function">A function created by <code>jest.fn()</code> or <code>jest.spyOn()</code> that records its calls and whose behavior a test can set.</Term>
+<Term name="spy">A mock function wrapped around an existing method that calls the original until told otherwise.</Term>
+<Term name="partial mock">A module mock where one export is replaced and the rest comes from <code>jest.requireActual</code>.</Term>
+<Term name="automock">Generating a mock from a real module by replacing each exported function with <code>jest.fn()</code>.</Term>
+<Term name="manual mock">A hand-written replacement placed in a <code>__mocks__</code> folder next to the module.</Term>
+<Term name="hoisting">Moving <code>jest.mock</code> calls to the top of the file during transformation so they run before imports.</Term>
+<Term name="fake timers">Replacements for <code>setTimeout</code> and <code>Date</code> whose time the test advances manually.</Term>
+<Term name="snapshot">A stored reference output that later runs are compared with.</Term>
+<Term name="coverage">A report of which lines, branches and functions ran during the tests.</Term>
+</Glossary>

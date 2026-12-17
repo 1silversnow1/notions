@@ -1,0 +1,554 @@
+---
+title: React App
+icon: ⚛️
+order: 30
+status: draft
+description: "Что и на каком уровне тестировать в React-приложении: unit для чистой логики и хуков, component и integration для UI через RTL и MSW, E2E для главных сценариев, границы моков и баланс стоимости и покрытия."
+legend:
+  - role: a
+    label: "Настройка и общие утилиты"
+  - role: b
+    label: "Тест"
+  - role: c
+    label: "Компонент или код под тестом"
+  - role: d
+    label: "Сеть и моки"
+  - role: e
+    label: "Вывод запуска"
+  - role: f
+    label: "Общее"
+---
+
+## Четыре уровня тестов
+
+Общая теория (пирамида, стоимость, ловушки) описана в <PageLink to="testing/theory" />. Здесь она применяется к React-приложению: у каждого уровня свой предмет проверки и своя граница между настоящим и подменённым.
+
+<Figure caption="Четыре уровня: чем выше, тем больше настоящего кода в тесте, тем он медленнее и тем реже его пишут">
+<svg viewBox="0 0 560 300" width="560" height="300" role="img" aria-label="Unit, component, integration, E2E">
+  <rect x="10" y="10" width="540" height="58" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="24" y="32" font-size="14" font-weight="600" fill="currentColor">E2E</text>
+  <text x="24" y="52" font-size="12" fill="currentColor" fill-opacity="0.75">Браузер, сервер и база настоящие. Главные сценарии. Playwright</text>
+  <rect x="10" y="78" width="540" height="58" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" />
+  <text x="24" y="100" font-size="14" font-weight="600" fill="currentColor">Integration</text>
+  <text x="24" y="120" font-size="12" fill="currentColor" fill-opacity="0.75">Экран целиком: компоненты, router, store настоящие. Сеть подменена (MSW)</text>
+  <rect x="10" y="146" width="540" height="58" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="24" y="168" font-size="14" font-weight="600" fill="currentColor">Component</text>
+  <text x="24" y="188" font-size="12" fill="currentColor" fill-opacity="0.75">Один компонент с детьми. Граница с сетью и тяжёлое подменено (jest.mock)</text>
+  <rect x="10" y="214" width="540" height="58" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5" />
+  <text x="24" y="236" font-size="14" font-weight="600" fill="currentColor">Unit</text>
+  <text x="24" y="256" font-size="12" fill="currentColor" fill-opacity="0.75">Чистая функция: reducer, selector, утилита, хук. Без DOM или с минимальным</text>
+  <path d="M530 262v-232" stroke="currentColor" stroke-opacity="0.6" stroke-width="1.5" fill="none" />
+  <text x="534" y="150" font-size="11" fill="currentColor" fill-opacity="0.75" transform="rotate(90 534 150)" text-anchor="middle">дороже и медленнее</text>
+</svg>
+</Figure>
+
+| Уровень | Что проверяет | Что настоящее | Что подменено | Инструменты |
+| --- | --- | --- | --- | --- |
+| Unit | Результат функции на входных данных | Сама функция | Ничего | Jest |
+| Component | Поведение компонента для пользователя | Компонент, дети, DOM (jsdom) | Запросы в сеть, тяжёлые дети, таймеры | Jest, RTL, `jest.mock` |
+| Integration | Работу нескольких частей вместе | Компоненты, router, store, `fetch` | Только сервер на границе сети | Jest, RTL, MSW |
+| E2E | Сценарий пользователя на настоящем стенде | Всё | Иногда внешние сервисы | Playwright |
+
+Дальше каждый уровень разобран на одном примере: что проверяется, как выглядит тест и почему он написан так.
+
+## Unit: чистая логика
+
+Reducer, selector и утилита принимают значения и возвращают значения. Ни DOM, ни провайдеры не нужны, тест занимает миллисекунды и точно показывает, что сломалось.
+
+```js title="todosSlice.js" role="c"
+import { createSlice } from '@reduxjs/toolkit';
+
+const todosSlice = createSlice({
+  name: 'todos',
+  initialState: { items: [] },
+  reducers: {
+    todoAdded(state, action) {
+      state.items.push({ id: action.payload.id, text: action.payload.text, done: false });
+    },
+    todoToggled(state, action) {
+      const t = state.items.find((x) => x.id === action.payload);
+      if (t) t.done = !t.done;
+    },
+  },
+});
+
+export const { todoAdded, todoToggled } = todosSlice.actions;
+export const selectDoneCount = (s) => s.todos.items.filter((t) => t.done).length;
+export default todosSlice;
+```
+
+```js title="todosSlice.test.js" role="b"
+const reducer = todosSlice.reducer;
+
+test('reducer: add and toggle', () => {
+  let state = reducer(undefined, todoAdded({ id: 1, text: 'A' }));
+  expect(state.items).toEqual([{ id: 1, text: 'A', done: false }]);
+
+  state = reducer(state, todoToggled(1));
+  expect(state.items[0].done).toBe(true);
+});
+
+// Таблица случаев: новый случай добавляется одной строкой
+test.each([
+  [[], 0],
+  [[{ done: true }], 1],
+  [[{ done: false }], 0],
+])('selector on %j gives %i', (items, expected) => {
+  expect(selectDoneCount({ todos: { items } })).toBe(expected);
+});
+```
+
+Три приёма определяют форму unit-теста:
+
+- Reducer вызывается как обычная функция: `reducer(state, action)`. Store не создаётся.
+- Выходное значение сравнивается целиком (`toEqual`), а не по одному полю.
+- Ветвления (пустой список, всё выполнено, ничего не выполнено) выписываются таблицей `test.each`.
+
+Эти тесты лучше всего окупаются на чистых функциях с ветвлениями: форматирование, валидация, расчёты, функции, которые из данных сервера выводят состояние экрана («кнопка выключена, подсказка такая-то»). Одна таблица закрывает все ветки, а компонентный тест на каждую ветку был бы дороже.
+
+### Хуки
+
+Хук без UI проверяется через `renderHook`: он вызывается внутри невидимого компонента, а `act` оборачивает вызовы, которые меняют state.
+
+```js title="counter.test.js" role="b"
+test('increment grows the count and reset returns the initial value', () => {
+  const { result } = renderHook(() => useCounter(5));
+
+  act(() => result.current.increment());
+  act(() => result.current.increment());
+  expect(result.current.count).toBe(7);
+
+  act(() => result.current.reset());
+  expect(result.current.count).toBe(5);
+});
+```
+
+Хук тестируется отдельно, когда у него есть своя логика: накопление состояния, разбивка на пачки, выбор строк. Хук-обёртка над одним запросом проверяется вместе с компонентом, который его вызывает. Приёмы `renderHook` описаны в <PageLink to="testing/react-testing-library" />.
+
+## Component: один компонент и граница с сетью
+
+Компонент отрисовывается целиком, с детьми. Пользователь печатает и кликает, тест читает DOM. Подменяется только то, что уходит за пределы компонента: сетевой модуль.
+
+<Figure caption="Тест видит только DOM. Подменяется один шов: модуль с запросами">
+<svg viewBox="0 0 560 130" width="560" height="130" role="img" aria-label="Test, UserSearch, api, сеть">
+  <defs>
+    <marker id="arrow-ra1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
+  </defs>
+  <rect x="10" y="30" width="110" height="52" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5" />
+  <text x="65" y="60" font-size="14" text-anchor="middle" fill="currentColor">Тест</text>
+  <rect x="165" y="30" width="130" height="52" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="230" y="60" font-size="14" text-anchor="middle" fill="currentColor">UserSearch</text>
+  <rect x="340" y="30" width="100" height="52" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2.5" stroke-dasharray="6 4" />
+  <text x="390" y="60" font-size="14" text-anchor="middle" fill="currentColor">getUsers</text>
+  <rect x="480" y="30" width="70" height="52" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" />
+  <text x="515" y="60" font-size="14" text-anchor="middle" fill="currentColor">Сеть</text>
+  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
+    <line x1="120" y1="56" x2="164" y2="56" marker-end="url(#arrow-ra1)" />
+    <line x1="295" y1="56" x2="339" y2="56" marker-end="url(#arrow-ra1)" />
+    <line x1="440" y1="56" x2="479" y2="56" marker-end="url(#arrow-ra1)" />
+  </g>
+  <text x="65" y="104" font-size="12" text-anchor="middle" fill="currentColor" fill-opacity="0.75">клик, ввод, DOM</text>
+  <text x="390" y="104" font-size="12" text-anchor="middle" fill="currentColor" fill-opacity="0.75">jest.fn вместо кода</text>
+</svg>
+</Figure>
+
+```jsx title="UserSearch.jsx" role="c"
+import { getUsers } from './api';
+
+export function UserSearch() {
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('idle');
+  const [users, setUsers] = useState([]);
+
+  async function search() {
+    setStatus('loading');
+    try {
+      setUsers(await getUsers(query));
+      setStatus('success');
+    } catch {
+      setStatus('error');
+    }
+  }
+  // Ниже label, input, button, статус и список
+}
+```
+
+```jsx title="search.test.jsx" role="b"
+// Подменяется только граница с сетью, остальной модуль остаётся настоящим
+jest.mock('./api', () => ({ ...jest.requireActual('./api'), getUsers: jest.fn() }));
+
+beforeEach(() => jest.resetAllMocks());
+
+test('search passes the query to getUsers and shows the result', async () => {
+  const user = userEvent.setup();
+  getUsers.mockResolvedValue([{ id: 1, name: 'Ann' }]);
+  render(<UserSearch />);
+
+  await user.type(screen.getByLabelText('Name'), 'an');
+  await user.click(screen.getByRole('button', { name: 'Search' }));
+
+  expect(getUsers).toHaveBeenCalledWith('an');
+  expect(await screen.findByText('Ann')).toBeInTheDocument();
+});
+
+test('loading state is visible while the promise is pending', async () => {
+  const user = userEvent.setup();
+  let resolve;
+  getUsers.mockReturnValue(new Promise((r) => (resolve = r))); // промис в руках теста
+  render(<UserSearch />);
+
+  await user.click(screen.getByRole('button', { name: 'Search' }));
+  expect(screen.getByRole('status')).toHaveTextContent('Loading');
+
+  resolve([]);
+  await screen.findByRole('list');
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+test('rejected promise shows the error', async () => {
+  const user = userEvent.setup();
+  getUsers.mockRejectedValue(new Error('network'));
+  render(<UserSearch />);
+
+  await user.click(screen.getByRole('button', { name: 'Search' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Search failed');
+});
+```
+
+Почему тесты такие:
+
+- Тест на состояние загрузки берёт промис в свои руки. Пока промис не разрешён, экран «Loading» виден, и это можно проверить. Потом `resolve([])` завершает запрос.
+- Каждое из состояний экрана (успех, загрузка, ошибка) получает свой тест, потому что у каждого своя разметка.
+- Проверяется не только результат на экране, но и то, с чем вызвана граница: `toHaveBeenCalledWith('an')`. Это единственное место, где виден контракт между компонентом и сетевым слоем.
+- `jest.mock` с `requireActual` подменяет одну функцию, остальное в модуле работает как есть.
+
+## Integration: экран, router, store и сеть
+
+В integration-тесте участвуют настоящие компоненты, настоящий store и настоящий `fetch`. Подменён только сервер: MSW перехватывает запрос на границе сети и отвечает заданным ответом.
+
+<Figure caption="Граница подмены сдвигается вниз: тест component подменяет модуль запросов, integration подменяет сам сервер">
+<svg viewBox="0 0 560 190" width="560" height="190" role="img" aria-label="Что подменено в component и integration тестах">
+  <text x="10" y="22" font-size="13" font-weight="600" fill="currentColor">Component</text>
+  <rect x="10" y="32" width="100" height="36" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="60" y="55" font-size="12" text-anchor="middle" fill="currentColor">Component</text>
+  <rect x="130" y="32" width="100" height="36" rx="6" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2.5" stroke-dasharray="6 4" />
+  <text x="180" y="55" font-size="12" text-anchor="middle" fill="currentColor">api module</text>
+  <rect x="250" y="32" width="100" height="36" rx="6" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" stroke-opacity="0.45" />
+  <text x="300" y="55" font-size="12" text-anchor="middle" fill="currentColor" fill-opacity="0.5">fetch</text>
+  <rect x="370" y="32" width="100" height="36" rx="6" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5" stroke-opacity="0.45" />
+  <text x="420" y="55" font-size="12" text-anchor="middle" fill="currentColor" fill-opacity="0.5">server</text>
+  <text x="10" y="112" font-size="13" font-weight="600" fill="currentColor">Integration</text>
+  <rect x="10" y="122" width="100" height="36" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="60" y="145" font-size="12" text-anchor="middle" fill="currentColor">Component</text>
+  <rect x="130" y="122" width="100" height="36" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="180" y="145" font-size="12" text-anchor="middle" fill="currentColor">api module</text>
+  <rect x="250" y="122" width="100" height="36" rx="6" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
+  <text x="300" y="145" font-size="12" text-anchor="middle" fill="currentColor">fetch</text>
+  <rect x="370" y="122" width="100" height="36" rx="6" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2.5" stroke-dasharray="6 4" />
+  <text x="420" y="145" font-size="12" text-anchor="middle" fill="currentColor">MSW handler</text>
+  <text x="10" y="86" font-size="11" fill="currentColor" fill-opacity="0.7">Серые блоки в component-тесте не исполняются</text>
+</svg>
+</Figure>
+
+```jsx title="UserList.jsx" role="c"
+export function UserList({ query = '' }) {
+  const [state, setState] = useState({ status: 'loading', users: [] });
+
+  useEffect(() => {
+    let cancelled = false; // ответ устаревшего запроса не должен перезаписать новый
+    setState({ status: 'loading', users: [] });
+    fetch(`/api/users?q=${encodeURIComponent(query)}`)
+      .then((res) => {
+        if (!res.ok) throw new Error('bad status');
+        return res.json();
+      })
+      .then((users) => !cancelled && setState({ status: 'success', users }))
+      .catch(() => !cancelled && setState({ status: 'error', users: [] }));
+    return () => { cancelled = true; };
+  }, [query]);
+
+  if (state.status === 'loading') return <p role="status">Loading users…</p>;
+  if (state.status === 'error') return <p role="alert">Could not load users</p>;
+  if (state.users.length === 0) return <p>No users</p>;
+  return <ul>{state.users.map((u) => <li key={u.id}>{u.name}</li>)}</ul>;
+}
+```
+
+```jsx title="users.test.jsx" role="d"
+const requests = [];
+const server = setupServer(
+  http.get('/api/users', ({ request }) => {
+    requests.push(new URL(request.url).searchParams.get('q'));
+    return HttpResponse.json([{ id: 1, name: 'Ann' }, { id: 2, name: 'Bob' }]);
+  }),
+);
+
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+afterEach(() => { server.resetHandlers(); requests.length = 0; });
+afterAll(() => server.close());
+
+test('the server answers with an error', async () => {
+  server.use(http.get('/api/users', () => new HttpResponse(null, { status: 500 })));
+  render(<UserList />);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load users');
+});
+
+test('the request carries the query and the new query refetches', async () => {
+  const { rerender } = render(<UserList query="an" />);
+  await screen.findByText('Ann');
+
+  server.use(http.get('/api/users', async () => {
+    await delay(20);
+    return HttpResponse.json([{ id: 3, name: 'Carl' }]);
+  }));
+  rerender(<UserList query="ca" />);
+
+  await waitFor(() => expect(screen.getByText('Carl')).toBeInTheDocument());
+  expect(screen.queryByText('Ann')).not.toBeInTheDocument();
+  expect(requests).toEqual(['an']); // второй запрос ушёл в server.use, а не в общий handler
+});
+```
+
+Сравнение с component-тестом выше:
+
+- Один и тот же `UserList` не знает, что его проверяют. Тест не должен менять код компонента или модуль запросов. Код запроса (кодирование параметров, проверка `res.ok`) теперь тоже под проверкой.
+- Ответы 500, пустой список и задержка пишутся как ответы сервера. Тест остаётся верным, даже если `fetch` заменят на `axios`.
+- `onUnhandledRequest: 'error'` роняет тест, если компонент сделал запрос, для которого нет handler.
+- `server.use` действует до `resetHandlers`, поэтому ответ одного теста не попадает в другой.
+
+Тот же подход к store и router: `renderWithProviders` собирает настоящий store и `MemoryRouter`, а тест клика читает `store.getState()` или DOM.
+
+```jsx title="counter-integration.test.jsx" role="b"
+test('click dispatches to the real store', async () => {
+  const user = userEvent.setup();
+  const { store } = renderWithProviders(<TodoCounter />); // Provider + MemoryRouter + свой store
+
+  await user.click(screen.getByRole('button', { name: 'Add sample' }));
+
+  expect(store.getState().todos.items).toHaveLength(1);
+});
+```
+
+Настройка `renderWithProviders` и подключение MSW к Jest описаны в <PageLink to="testing/react-testing-library" />. Общая карта подмен лежит в <PageLink to="testing/mocking" />.
+
+## Что мокать
+
+Мок это замена настоящей части тестовой копией. Чем ниже граница мока, тем больше настоящего кода проходит тест, но тем больше настройки нужно.
+
+| Что подменяется | Приём | Когда |
+| --- | --- | --- |
+| Сервер | MSW (`setupServer`) | Integration: нужны настоящие `fetch`, парсинг и обработка ошибок |
+| Транспорт клиента запросов | `jest.mock` у функции, которая отправляет запрос (например `fetchBaseQuery`), с ответом по URL | Настоящий клиент и кэш, подмена только сети |
+| Модуль запросов | `jest.mock('./api')` с `requireActual` | Component: нужен контроль над одним вызовом |
+| Хук, который вернул данные | `jest.mock('./hooks')`, `mockReturnValue(...)` | Компонент проверяется на всех состояниях: загрузка, ошибка, данные |
+| Тяжёлый дочерний компонент | `jest.mock('./Chart', ...)` с заглушкой | У ребёнка свои тесты, или он требует `canvas` |
+| Эффект на `window` (уведомление, `alert`) | `jest.mock` модуля с `requireActual` | Проверить, что вызвали, не показывая |
+| Библиотека анимации | Заглушка, которая рисует детей сразу | Закрытое окно должно исчезать из DOM без анимации выхода |
+
+Ниже приёмы, которыми такие тесты собираются на практике.
+
+<Toggles>
+<Toggle title="Хук, заглушка ребёнка и модуль уведомлений" sub="jest.mock у трёх границ одного экрана">
+
+```jsx title="product.test.jsx" role="d"
+// Хук подменён целиком: тест задаёт ровно то, что вернул бы запрос
+jest.mock('./hooks', () => ({ useProducts: jest.fn() }));
+// Тяжёлый дочерний компонент заменён заглушкой, у него свои тесты
+jest.mock('./Chart', () => ({ Chart: ({ points }) => <div data-testid="chart">{points.join(',')}</div> }));
+// Модуль уведомлений остаётся настоящим, подменён только вызов, который трогает window
+jest.mock('./toast', () => ({ ...jest.requireActual('./toast'), notify: jest.fn() }));
+
+// Сборщик данных: тест называет только то, что для него важно
+const buildProduct = (overrides = {}) => ({ id: 1, title: 'Desk', price: 120, ...overrides });
+
+const mockProducts = (overrides = {}) =>
+  useProducts.mockReturnValue({ data: [buildProduct()], isLoading: false, isError: false, ...overrides });
+
+test.each([
+  ['loading', { isLoading: true, data: undefined }, 'status'],
+  ['error', { isError: true, data: undefined }, 'alert'],
+])('%s state shows its message', (_name, state, role) => {
+  mockProducts(state);
+  render(<ProductPage />);
+  expect(screen.getByRole(role)).toBeInTheDocument();
+});
+```
+
+Сборщик `buildProduct` и помощник `mockProducts` делают тест короче и читаемее: в нём видно только отличие от обычного случая. `test.each` проверяет все состояния одной таблицей.
+
+</Toggle>
+<Toggle title="Подмена транспорта настоящего клиента" sub="Настоящий кэш и хуки, фальшивая сеть">
+
+Если приложение использует клиент запросов с кэшем (RTK Query, TanStack Query), можно оставить его настоящим и подменить только функцию, которая отправляет запрос. Ответ выбирается по URL, а число запросов можно посчитать.
+
+```jsx role="d"
+const mockBaseQuery = jest.fn();
+jest.mock('@reduxjs/toolkit/query/react', () => ({
+  ...jest.requireActual('@reduxjs/toolkit/query/react'),
+  fetchBaseQuery: () => (...args) => mockBaseQuery(...args),
+}));
+
+mockBaseQuery.mockImplementation(async (args) => {
+  const url = args.url ?? args; // endpoint может вернуть строку или объект
+  if (url === '/documents') return { data: { detail: [1, 2] } };
+  return { error: { status: 404, data: {} } }; // всё неописанное сразу видно как 404
+});
+
+const requests = () => mockBaseQuery.mock.calls.filter(([args]) => (args.url ?? args) === '/documents');
+// Два компонента с одним запросом: expect(requests()).toHaveLength(1) ловит дубли
+```
+
+Здесь проходят настоящие хуки, кэш и инвалидация, поэтому тест замечает дубли запросов и забытое обновление данных после мутации. Проверку на инвалидацию делает шпион: `jest.spyOn(api.util, 'invalidateTags')`.
+
+</Toggle>
+<Toggle title="Компонент выбора заменён кнопкой" sub="Сложный виджет с собственными тестами">
+
+Сложный виджет (выбор из выпадающего списка со своей логикой) в тесте формы заменяется кнопкой, которая вызывает `onChange` с готовым значением.
+
+```jsx role="d"
+// У настоящего виджета есть собственные тесты, здесь важно только сохранение формы
+jest.mock('./EmployeeSelect', () => ({
+  __esModule: true,
+  default: (props) => (
+    <button type="button" onClick={() => props.onChange({ value: 'u1', label: 'Ann' })}>
+      pick
+    </button>
+  ),
+}));
+```
+
+Заглушка принимает те же props и возвращает ту же форму значения, поэтому тест формы проверяет сохранение, а не навигацию по выпадающему списку.
+
+</Toggle>
+<Toggle title="Анимации выхода" sub="Окно закрыто, а в DOM ещё висит">
+
+Библиотеки анимации держат элемент в DOM до конца анимации выхода. Проверка «окно исчезло» из-за этого падает. В тесте библиотека заменяется заглушкой, которая отдаёт детей сразу.
+
+```jsx role="d"
+jest.mock('motion/react', () => ({
+  AnimatePresence: ({ children }) => <>{children}</>,
+  motion: new Proxy({}, {
+    get: (_target, tag) => ({ children, initial, animate, exit, transition, ...rest }) =>
+      require('react').createElement(tag, rest, children), // анимационные props отбрасываются
+  }),
+}));
+```
+
+</Toggle>
+</Toggles>
+
+Ни один из этих приёмов не защищает от ошибки в самой подмене: если `Chart` заменён заглушкой, то canvas-код никто не проверил. Покрытие это показывает.
+
+```text role="e" cap="Coverage демо-проекта: настоящие файлы, замоканные границы"
+File               | % Stmts | % Branch | % Funcs | % Lines
+All files          |    89.6 |    85.18 |   88.52 |   89.32
+ Chart.jsx         |       0 |      100 |       0 |       0
+ api.js            |       0 |        0 |       0 |       0
+ hooks.js          |       0 |      100 |       0 |       0
+ toast.js          |       0 |      100 |       0 |       0
+ ProductPage.jsx   |     100 |      100 |     100 |     100
+ UserList.jsx      |     100 |      100 |     100 |     100
+```
+
+Четыре файла с нулём это ровно те, что подменены во всех тестах: `Chart`, `api`, `hooks`, `toast`. Строки в них не исполнялись ни разу. Нужен хотя бы один тест, который пройдёт сквозь них без подмены: integration через MSW или E2E.
+
+## E2E: главные сценарии
+
+E2E-тест запускает настоящий браузер, настоящий сервер и проходит сценарий, который нельзя потерять: вход, оформление заказа, отправка документа. Он медленный и хрупкий, поэтому их мало, а каждый покрывает путь через весь стек. Playwright разобран в <PageLink to="testing/playwright" />.
+
+В E2E остаётся то, что нельзя проверить в jsdom: настоящая вёрстка и стили, переходы между страницами с настоящим сервером, права и сессии, загрузка файлов, цепочка «форма, запрос, письмо».
+
+## Покрытие и стоимость
+
+Покрытие (coverage) считает, какие строки и ветки исполнились. Оно показывает, что не проверено, но не показывает, что проверено хорошо. Тест без `expect` даёт те же 100%.
+
+Практика, которая даёт много покрытия по разумной цене:
+
+| Что | Уровень | Почему |
+| --- | --- | --- |
+| Функции с ветвлениями: валидация, форматирование, вывод состояния экрана | Unit с `test.each` | Одна таблица закрывает все ветки за миллисекунды |
+| Reducer и selector | Unit | Чистые функции, не нужны провайдеры |
+| Хук с накоплением состояния | `renderHook` | Проще, чем гонять через экран |
+| Каждый сценарий пользователя на экране | Integration, один тест на сценарий | Закрывает компоненты, router, store и сетевой слой сразу |
+| Состояния экрана: загрузка, данные, пустой ответ, ошибка | Integration с MSW | Ответы сервера заданы одной строкой |
+| Права, роли, видимость кнопок | Component или integration | Это поведение, которое ломается тихо |
+| Главные пути через весь стек | E2E | Единственный уровень, который видит стенд целиком |
+
+### Слишком мало
+
+- Тесты есть только на reducers, а экраны не проверены: store работает, кнопка не подключена.
+- Есть только E2E: каждая ошибка находится минуты спустя, а причина неочевидна.
+- Нет тестов на ошибку и пустой ответ: ломаются на настоящем сервере.
+- Моки на каждом шаге, ни одного теста без них: 100% покрытия и ни одной проверенной связи.
+
+### Слишком много
+
+- Тест на каждый `className`, каждую обёртку, каждый вариант тоста.
+- Snapshot на каждый компонент: их одобряют не глядя.
+- Тест повторяет реализацию (проверяет, что вызвана внутренняя функция), и рефакторинг ломает его без причины.
+- Проверка чужой библиотеки: что `useState` обновляет state, что роутер переходит.
+- Один и тот же сценарий на всех уровнях подряд: unit, component, integration и E2E на одну кнопку.
+
+Правило выбора: поведение проверяется на самом низком уровне, где оно ещё видно. Ветвление функции видно в unit, сценарий пользователя только в integration, а работа стенда только в E2E.
+
+## Версии
+
+Примеры запускались на Jest 30, React 19, `@testing-library/react` 16, `@testing-library/user-event` 14, `@testing-library/jest-dom` 8, MSW 2.10, Redux Toolkit 2 и React Router 7: 41 тест в 12 файлах, все прошли.
+
+```text role="e" cap="Вывод запуска"
+Test Suites: 12 passed, 12 total
+Tests:       41 passed, 41 total
+```
+
+## Итог
+
+<Summary title="Что и где проверять">
+
+- Чистые функции, reducers, selectors и хуки с логикой проверяются unit-тестами, ветвления идут таблицей `test.each`.
+- Компонент проверяется как пользователь: клик и ввод через `userEvent`, результат через `screen`.
+- Граница с сетью подменяется на одном шве: модуль запросов (component) или сервер через MSW (integration).
+- Для каждого сценария экрана пишется integration-тест, для каждого состояния (загрузка, данные, пусто, ошибка) свой ответ сервера.
+- E2E остаётся для главных путей через весь стек.
+- Замоканный код в coverage остаётся пустым: его закрывают сквозным тестом.
+
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Чем выше coverage, тем лучше тесты.">
+
+Coverage показывает исполненные строки, а не проверенное поведение. Тест без проверки и тест, где всё замокано, дают высокий процент и ничего не защищают.
+
+</Toggle>
+<Toggle title="Unit-тесты компонентов проверяют компонент отдельно от остального.">
+
+С RTL компонент всегда отрисовывается вместе с детьми. Тест на RTL это component или integration, в зависимости от того, что подменено.
+
+</Toggle>
+<Toggle title="Мокать нужно всё, что вне компонента.">
+
+Каждый мок отнимает у теста часть проверяемого кода. Подменяется граница (сеть) и тяжёлое, остальное остаётся настоящим.
+
+</Toggle>
+<Toggle title="E2E заменяет остальные тесты.">
+
+E2E медленный и не показывает причину. Он проверяет немногие главные пути, а ветвления и состояния экрана дешевле и точнее проверяются ниже.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="unit test">A test of one function or module in isolation, with no environment.</Term>
+<Term name="component test">A test that renders one component with its children into a DOM and acts like a user, with the network boundary replaced.</Term>
+<Term name="integration test">A test that runs several real parts together (components, router, store, fetch) with only the server replaced.</Term>
+<Term name="E2E test">A test that drives a real browser against a real running app.</Term>
+<Term name="mock">A replacement of a real part of the system with a test double, for example <code>jest.fn()</code> or a stubbed module.</Term>
+<Term name="MSW">Mock Service Worker: answers network requests with handlers described in the test, without changing app code.</Term>
+<Term name="coverage">A measure of which statements, branches and functions ran during tests.</Term>
+<Term name="seam">A place where a dependency can be replaced in a test without editing the code under test, such as a module import or the network layer.</Term>
+</Glossary>

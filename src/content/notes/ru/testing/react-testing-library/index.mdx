@@ -1,0 +1,578 @@
+---
+title: React Testing Library
+icon: 🐙
+order: 40
+status: draft
+description: "Как React Testing Library проверяет компоненты глазами пользователя: render, запросы по роли, userEvent, асинхронность, провайдеры, формы, модалки, сеть через MSW и типичные ошибки."
+legend:
+  - role: a
+    label: "Настройка и общие утилиты"
+  - role: b
+    label: "Тест"
+  - role: c
+    label: "Компонент под тестом"
+  - role: d
+    label: "Сеть и моки"
+  - role: e
+    label: "Вывод и ошибки"
+  - role: f
+    label: "Общее"
+---
+
+## Зачем нужна библиотека
+
+React Testing Library (RTL) рендерит компонент в настоящий DOM и даёт искать в нём элементы так, как их находит пользователь: по роли, подписи и тексту. Тест не знает про state, props и внутренние функции компонента. Он видит только DOM и действует через клики и ввод.
+
+Рядом работают ещё три инструмента. Каждый отвечает за свою часть теста:
+
+| Инструмент | За что отвечает |
+| --- | --- |
+| Jest | Запускает тесты, даёт `expect`, `jest.fn`, `jest.mock`. Подробнее в <PageLink to="testing/jest" /> |
+| jsdom | Подделывает браузерный DOM внутри Node |
+| `@testing-library/react` | `render`, `screen`, запросы, `waitFor`, `renderHook` |
+| `@testing-library/user-event` | Действия пользователя: клик, ввод, Tab, выбор в select |
+| `@testing-library/jest-dom` | Матчеры для DOM: `toBeDisabled`, `toHaveTextContent` |
+
+Полный список функций, запросов, опций и матчеров лежит на странице <PageLink to="testing/react-testing-library/api" />. Здесь разобраны идеи и приёмы. Что тестировать и на каком уровне, описано в <PageLink to="testing/react-app" />.
+
+## Тестируй как пользователь
+
+Пользователь не видит `useState` и не знает, как называется обработчик. Он видит кнопку «Add», набирает текст и читает результат. Тест на RTL повторяет этот путь. Пока поведение не меняется, тест не ломается при любом рефакторинге внутри компонента.
+
+<Cols>
+
+```jsx cap="Привязан к реализации" role="b"
+test('adds a todo', () => {
+  const { container } = render(<TodoList />);
+
+  // Селекторы по классам и порядку детей
+  // сломаются при смене разметки
+  container.querySelector('input').value = 'Read docs';
+  container.querySelector('form button').click();
+
+  expect(container.querySelectorAll('li')).toHaveLength(1);
+});
+```
+
+```jsx cap="Привязан к поведению" role="b"
+test('adds a todo', async () => {
+  const user = userEvent.setup();
+  render(<TodoList />);
+
+  await user.type(screen.getByLabelText('New todo'), 'Read docs');
+  await user.click(screen.getByRole('button', { name: 'Add' }));
+
+  expect(screen.getByText('Read docs')).toBeInTheDocument();
+});
+```
+
+</Cols>
+
+Слева тест проверяет, что внутри лежат `input`, `form button` и `li`. Справа он проверяет, что у поля есть подпись «New todo», у кнопки имя «Add», а после клика на экране появился текст. Если разработчик заменит `button` на `div role="button"`, левый тест упадёт, а правый пройдёт. Именно этого и надо.
+
+### Почему не Enzyme
+
+Enzyme появился, когда React был на классах и lifecycle. Он умел `shallow`-рендер (компонент без детей) и чтение `state` и `props` у экземпляра. Hooks, concurrent rendering и Suspense не вписались в эту модель, а поддержка новых версий React прекратилась. RTL сознательно не имеет `shallow`: компонент всегда рендерится целиком, вместе с детьми.
+
+`react-test-renderer` строит не DOM, а JSON-дерево элементов React. В React 19 он объявлен deprecated. Для snapshot используется `asFragment()` из RTL: это реальный DOM-фрагмент.
+
+## Как устроен render
+
+Метод `render` делает четыре вещи: создаёт `div` в `document.body`, создаёт корень React, рисует в него компонент внутри `act` и запоминает корень, чтобы убрать его после теста. Ниже упрощённая версия того же кода, она проходит на настоящем компоненте.
+
+```jsx title="mini-rtl.test.jsx" role="a"
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true; // RTL выставляет флаг сам
+
+const mounted = [];
+function render(ui) {
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  act(() => root.render(ui)); // React успевает выполнить render и эффекты
+  mounted.push({ root, container });
+  return { container };
+}
+
+// RTL регистрирует такой afterEach автоматически, поэтому DOM между тестами пуст
+afterEach(() => {
+  for (const { root, container } of mounted.splice(0)) {
+    act(() => root.unmount());
+    container.remove();
+  }
+});
+
+// waitFor: повторять проверку, пока она не перестанет бросать
+async function waitFor(check, { timeout = 1000, interval = 20 } = {}) {
+  const start = Date.now();
+  for (;;) {
+    try {
+      return check();
+    } catch (error) {
+      if (Date.now() - start > timeout) throw error;
+      await act(() => new Promise((r) => setTimeout(r, interval)));
+    }
+  }
+}
+// findBy = waitFor + getBy
+```
+
+Тесты на этом коде прошли: `render` рисует настоящий компонент, после теста `body` пуст, а `waitFor` дожидается текста, который появляется через 60 мс. Настоящие `getBy` умеют больше: нормализуют пробелы, принимают regex и функцию, пропускают `script` и `style`. Идея та же.
+
+Результат `render` нужен редко. Обычно хватает `screen`.
+
+| Поле результата | Когда нужно |
+| --- | --- |
+| `rerender(ui)` | Те же компоненты, новые props, без нового mount |
+| `unmount()` | Проверить cleanup эффектов |
+| `container` | Корневой `div` компонента, для DOM API и `toContainElement` |
+| `baseElement` | `document.body`: виден и портал вне `container` |
+| `asFragment()` | Snapshot DOM, если он действительно нужен |
+
+## Запросы
+
+Запрос ищет элементы в DOM. У имени запроса две части: префикс говорит, что делать, когда элемента нет или он не один, а суффикс говорит, по какому признаку искать.
+
+| Префикс | Нет элемента | Один | Несколько | Когда |
+| --- | --- | --- | --- | --- |
+| `getBy` | Бросает ошибку | Элемент | Бросает ошибку | Элемент должен быть сейчас |
+| `queryBy` | `null` | Элемент | Бросает ошибку | Проверка отсутствия |
+| `findBy` | Ждёт, потом ошибка | Элемент | Бросает ошибку | Элемент появится позже |
+| `getAllBy`, `queryAllBy`, `findAllBy` | Ошибка, `[]` или ждёт | Массив | Массив | Список элементов |
+
+```jsx title="todo.test.jsx" role="b"
+test('getBy throws, queryBy returns null, getAllBy needs at least one', () => {
+  render(<TodoList />);
+
+  expect(() => screen.getByRole('alert')).toThrow(/Unable to find an accessible element/);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(() => screen.getAllByRole('listitem')).toThrow();
+  expect(screen.queryAllByRole('listitem')).toEqual([]);
+});
+```
+
+Для присутствия берётся `getBy`, а не `queryBy` с `toBeInTheDocument`: при промахе `getBy` печатает дерево ролей и сразу показывает, что есть на странице.
+
+```text role="e" cap="Что печатает getBy при промахе (сокращено)"
+TestingLibraryElementError: Unable to find an accessible element with the role "button" and name "Cancel"
+
+Here are the accessible roles:
+
+  button:
+
+  Name "Save":
+  <button />
+```
+
+### Приоритет запросов
+
+Суффикс выбирается сверху вниз: берётся первый, который подходит. Чем выше, тем ближе запрос к тому, что видит пользователь и скринридер.
+
+| Приоритет | Запрос | Когда подходит |
+| --- | --- | --- |
+| 1 | `ByRole` с `name` | Кнопки, ссылки, заголовки, чекбоксы, диалоги: всё с семантикой |
+| 2 | `ByLabelText` | Поля формы с `label` |
+| 3 | `ByPlaceholderText` | Поле без `label`, только если подсказка единственная опора |
+| 4 | `ByText` | Текст вне интерактивных элементов: абзац, статус |
+| 5 | `ByDisplayValue` | Поле с уже введённым значением |
+| 6 | `ByAltText`, `ByTitle` | Картинки с `alt`, элементы с `title` |
+| 7 | `ByTestId` | Запасной выход, когда семантики нет |
+
+`getByRole('button', { name: 'Add' })` не пройдёт на `div` без роли, и это польза: тест заставляет сделать кнопку кнопкой. Ошибки в именах находят и инструмент, и пользователь скринридера.
+
+### within и screen
+
+`screen` ищет во всём `document.body`. `within(element)` ищет только внутри элемента, это тот же набор запросов.
+
+```jsx title="todo.test.jsx" role="b"
+test('within narrows the search to one row', () => {
+  render(<TodoList initial={initial} />);
+
+  const row = screen.getByText('Write tests').closest('li');
+  expect(within(row).getByRole('checkbox')).toBeChecked();
+});
+```
+
+Когда на странице несколько одинаковых кнопок «Delete», `within(row)` отвечает на вопрос «в какой именно строке».
+
+## userEvent и fireEvent
+
+`fireEvent` отправляет одно DOM-событие. `userEvent` повторяет то, что делает браузер при настоящем действии: цепочку событий, фокус, проверку, что элемент вообще можно нажать.
+
+```jsx title="events.test.jsx" role="b"
+fireEvent.click(screen.getByRole('button'));
+await userEvent.setup().click(screen.getByRole('button'));
+```
+
+```text role="e" cap="Какие события увидел обработчик"
+fireEvent:  click
+userEvent:  pointerdown → mousedown → focus → pointerup → mouseup → click
+```
+
+Если на кнопке висит `pointer-events: none`, `userEvent.click` бросает ошибку, а `fireEvent.click` нажмёт её, хотя пользователь не смог бы. Поэтому правило такое: `userEvent` для действий пользователя, `fireEvent` только для событий, которых у `userEvent` нет (например `scroll` или `load`).
+
+Вызов `userEvent.setup()` создаёт экземпляр с общим состоянием клавиатуры и указателя. Все его методы асинхронные, перед ними стоит `await`. Опции `setup` описаны на странице <PageLink to="testing/react-testing-library/api" />.
+
+## Асинхронность
+
+React обновляет DOM не сразу после события. Данные приходят из сети, эффекты срабатывают позже. Тест ждёт одним из трёх способов:
+
+| Что ждём | Инструмент | Пример |
+| --- | --- | --- |
+| Появление элемента | `findBy` | `await screen.findByText('Ann')` |
+| Исчезновение элемента | `waitForElementToBeRemoved` | Загрузчик убрали |
+| Любое условие, не связанное с одним элементом | `waitFor` | Мок вызвали, значение в store изменилось |
+
+Все три повторяют проверку каждые 50 мс, пока не пройдёт или не кончится таймаут (1000 мс по умолчанию).
+
+```jsx title="users.test.jsx" role="d"
+test('findBy waits for the list that the server returns', async () => {
+  render(<UserList />);
+
+  expect(screen.getByRole('status')).toHaveTextContent('Loading users'); // сразу
+  expect(await screen.findByText('Ann')).toBeInTheDocument();           // после ответа
+});
+
+test('waitForElementToBeRemoved waits until the loader disappears', async () => {
+  render(<UserList />);
+
+  // Колбэк, а не элемент: по нему библиотека ищет «есть ли сейчас»
+  await waitForElementToBeRemoved(() => screen.queryByRole('status'));
+
+  expect(screen.getByText('Bob')).toBeInTheDocument();
+});
+```
+
+`waitFor` нужен для проверок, у которых нет своего элемента. Внутрь `waitFor` кладётся одна проверка. Действия (`click`, `type`) внутри него повторялись бы при каждой попытке.
+
+```jsx title="search.test.jsx" role="b"
+await user.click(screen.getByRole('button', { name: 'Search' }));
+await waitFor(() => expect(getUsers).toHaveBeenCalledWith('an'));
+```
+
+## Матчеры jest-dom
+
+Базовые матчеры Jest знают только значения. `jest-dom` добавляет матчеры, которые читают DOM и объясняют промах понятным сообщением. Подключение делается один раз в файле `jest.setup.js`.
+
+```js title="jest.setup.js" role="a"
+import '@testing-library/jest-dom';
+```
+
+```jsx role="b"
+expect(button).toBeDisabled();                  // не expect(button.disabled).toBe(true)
+expect(input).toHaveValue('ann@example.com');
+expect(status).toHaveTextContent('1 left');
+expect(input).toBeInvalid();                    // aria-invalid или невалидное значение
+expect(dialog).toBeVisible();                   // не display: none и не hidden
+```
+
+Полный список матчеров с примерами лежит в справочнике <PageLink to="testing/react-testing-library/api" />.
+
+## Провайдеры и custom render
+
+Компонент, который читает store, роутер или кэш запросов, нельзя отрисовать без их провайдеров. Повторять обёртку в каждом тесте не нужно: пишется один `renderWithProviders`.
+
+```jsx title="test-utils.jsx" role="a"
+import { Provider } from 'react-redux';
+import { MemoryRouter } from 'react-router-dom';
+import { configureStore } from '@reduxjs/toolkit';
+import { render } from '@testing-library/react';
+import todosSlice from './todosSlice';
+
+export function makeStore(preloadedState) {
+  return configureStore({ reducer: { todos: todosSlice.reducer }, preloadedState });
+}
+
+function makeWrapper({ store, route }) {
+  return function Wrapper({ children }) {
+    return (
+      <Provider store={store}>
+        <MemoryRouter initialEntries={[route]}>{children}</MemoryRouter>
+      </Provider>
+    );
+  };
+}
+
+// Свой store на каждый тест: тесты не делят state
+export function renderWithProviders(
+  ui,
+  { preloadedState, store = makeStore(preloadedState), route = '/', ...options } = {},
+) {
+  return { store, ...render(ui, { wrapper: makeWrapper({ store, route }), ...options }) };
+}
+```
+
+```jsx title="counter-integration.test.jsx" role="b"
+test('preloaded state is shown by the component', () => {
+  renderWithProviders(<TodoCounter />, {
+    preloadedState: { todos: { items: [{ id: 1, text: 'A', done: true }] } },
+  });
+  expect(screen.getByText('Done: 1')).toBeInTheDocument();
+});
+
+test('click dispatches to the real store', async () => {
+  const user = userEvent.setup();
+  const { store } = renderWithProviders(<TodoCounter />);
+
+  await user.click(screen.getByRole('button', { name: 'Add sample' }));
+
+  expect(store.getState().todos.items).toHaveLength(1); // store настоящий, его можно читать
+});
+
+test('Link renders the right href inside MemoryRouter', () => {
+  renderWithProviders(<TodoCounter />, { route: '/home' });
+  expect(screen.getByRole('link', { name: 'Stats' })).toHaveAttribute('href', '/stats');
+});
+```
+
+`preloadedState` ставит приложение сразу в нужное состояние, без кликов. `MemoryRouter` держит адрес в памяти, вместо адресной строки браузера. Если нужен адрес, на котором стоит компонент, он передаётся как `route`.
+
+Для провайдеров RTK Query или TanStack Query делается то же самое: новый `QueryClient` или store на каждый тест, иначе кэш одного теста попадёт в следующий.
+
+## renderHook
+
+`renderHook` рендерит хук внутри невидимого компонента. `result.current` хранит последнее возвращённое значение, а `act` оборачивает вызовы, которые меняют state.
+
+```jsx title="counter.test.js" role="b"
+test('increment grows the count and reset returns the initial value', () => {
+  const { result } = renderHook(() => useCounter(5));
+
+  act(() => result.current.increment());
+  act(() => result.current.increment());
+  expect(result.current.count).toBe(7);
+
+  act(() => result.current.reset());
+  expect(result.current.count).toBe(5);
+});
+
+```
+
+Хук, который читает context или store, получает `wrapper` так же, как `render`: такой же `renderHookWithProviders` пишется рядом с `renderWithProviders`. Если у хука есть заметный UI-эффект, надёжнее тестировать его через компонент, который его использует.
+
+## Use cases
+
+<Toggles>
+<Toggle title="Форма: ошибка валидации и отправка" sub="Ввод, aria-invalid, обработчик вызван">
+
+Форма проверяет email, показывает ошибку в `role="alert"` и отправляет только корректное значение.
+
+```jsx title="subscribe.test.jsx" role="b"
+test('invalid email shows an error and does not submit', async () => {
+  const user = userEvent.setup();
+  const onSubmit = jest.fn();
+  render(<SubscribeForm onSubmit={onSubmit} />);
+
+  await user.type(screen.getByLabelText('Email'), 'not-an-email');
+  await user.click(screen.getByRole('button', { name: 'Subscribe' }));
+
+  expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid email');
+  expect(screen.getByLabelText('Email')).toBeInvalid();
+  expect(onSubmit).not.toHaveBeenCalled();
+});
+
+test('valid email is submitted with Enter', async () => {
+  const user = userEvent.setup();
+  const onSubmit = jest.fn();
+  render(<SubscribeForm onSubmit={onSubmit} />);
+
+  await user.type(screen.getByLabelText('Email'), 'ann@example.com{Enter}');
+
+  expect(onSubmit).toHaveBeenCalledWith({ email: 'ann@example.com' });
+});
+```
+
+</Toggle>
+<Toggle title="Модалка в портале" sub="Диалог вне container, within(dialog)">
+
+Портал рисует диалог в `document.body`, а не внутри `container`. `screen` его видит, `container` нет.
+
+```jsx title="dialog.test.jsx" role="b"
+test('dialog opens in a portal and confirm calls the handler', async () => {
+  const user = userEvent.setup();
+  const onConfirm = jest.fn();
+  const { container } = render(<DeleteButton onConfirm={onConfirm} />);
+
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  await user.click(screen.getByRole('button', { name: 'Delete account' }));
+
+  // name берётся из aria-labelledby, а не из текста кнопки
+  const dialog = screen.getByRole('dialog', { name: 'Delete account?' });
+  expect(container).not.toContainElement(dialog);
+
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+
+  expect(onConfirm).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+```
+
+</Toggle>
+<Toggle title="Список: фильтр" sub="selectOptions, queryBy для отсутствия">
+
+```jsx title="todo.test.jsx" role="b"
+test('filter shows only done todos', async () => {
+  const user = userEvent.setup();
+  render(<TodoList initial={initial} />);
+
+  await user.selectOptions(screen.getByRole('combobox', { name: 'Filter' }), 'done');
+
+  expect(screen.queryByText('Buy milk')).not.toBeInTheDocument();
+  expect(screen.getByText('Write tests')).toBeVisible();
+});
+```
+
+</Toggle>
+<Toggle title="Роуты" sub="MemoryRouter, ссылка и адрес">
+
+Тест роутинга проверяет, что на нужном адресе отрисовался нужный экран, а ссылки ведут по нужным адресам. Для компонента, у которого есть только `Link`, достаточно проверить `href`: `Routes` не нужны.
+
+```jsx role="b"
+renderWithProviders(<TodoCounter />, { route: '/home' });
+expect(screen.getByRole('link', { name: 'Stats' })).toHaveAttribute('href', '/stats');
+```
+
+Чтобы проверить переход по клику, нужны `Routes` с целевым экраном: `await user.click(link)`, затем `findByRole('heading', ...)`.
+
+</Toggle>
+<Toggle title="Сетевой запрос через MSW" sub="Успех, ошибка, пустой ответ, повторный запрос">
+
+MSW (Mock Service Worker) перехватывает запросы на уровне сети. Компонент вызывает настоящий `fetch`, тест лишь описывает, что отвечает сервер. Подробно о том, почему так лучше, написано в <PageLink to="testing/react-app" />.
+
+```jsx title="users.test.jsx" role="d"
+import { http, HttpResponse, delay } from 'msw';
+import { setupServer } from 'msw/node';
+
+const server = setupServer(
+  http.get('/api/users', () => HttpResponse.json([{ id: 1, name: 'Ann' }, { id: 2, name: 'Bob' }])),
+);
+
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' })); // забытый запрос роняет тест
+afterEach(() => server.resetHandlers());                         // server.use живёт один тест
+afterAll(() => server.close());
+
+test('the server answers with an error', async () => {
+  server.use(http.get('/api/users', () => new HttpResponse(null, { status: 500 })));
+  render(<UserList />);
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not load users');
+});
+
+test('the server answers with an empty list', async () => {
+  server.use(http.get('/api/users', () => HttpResponse.json([])));
+  render(<UserList />);
+
+  expect(await screen.findByText('No users')).toBeInTheDocument();
+});
+```
+
+Окружение `jsdom` не содержит `fetch`, поэтому в `jest.config.js` указывается окружение, которое берёт `fetch`, `Request` и `Response` из Node (короткий файл `jest.env.js`). Без него MSW не запустится.
+
+</Toggle>
+</Toggles>
+
+## Доступность
+
+Запросы по роли и имени одновременно проверяют доступность. Если `getByRole('button', { name: 'Add' })` находит элемент, у него есть роль и понятное имя, а значит, скринридер его прочитает. Тест, который падает на `getByRole`, часто находит настоящий дефект разметки: кнопка в виде `div`, поле без `label`.
+
+При нахождении элемента запрос по роли подтверждает, что у поля есть подпись, а у кнопки имя. Связь ошибки с полем проверяют `toBeInvalid()` и `toHaveAccessibleErrorMessage(...)`.
+
+Автоматическая проверка доступности (правила axe) идёт отдельным пакетом и в этом конспекте не разбирается.
+
+## Подводные камни
+
+<Toggles>
+<Toggle title="Предупреждение про act" sub="Обновление state вне act">
+
+`act` заставляет React выполнить все обновления до того, как тест что-то проверит. RTL оборачивает в `act` свои `render`, `userEvent`, `findBy` и `waitFor`. Предупреждение появляется, когда state меняется в то время, пока тест не ждёт ни одним из них, например по таймеру после конца теста.
+
+```text role="e" cap="Предупреждение React"
+console.error
+  An update to Later inside a test was not wrapped in act(...).
+```
+
+Правильное лечение: дождаться результата через `findBy` или `waitFor`. Обёртка всего подряд в `act` лечит только симптом. Ручной `act` нужен для `renderHook` и для вызова колбэков, которые вызываются снаружи React.
+
+</Toggle>
+<Toggle title="Лишний waitFor" sub="findBy уже ждёт">
+
+```jsx role="b"
+// Лишнее: findBy сам ждёт
+await waitFor(() => expect(screen.getByText('Ann')).toBeInTheDocument());
+// То же, короче, и сообщение об ошибке понятнее
+await screen.findByText('Ann');
+
+// Ошибка: действие в waitFor повторяется при каждой попытке
+await waitFor(() => user.click(screen.getByRole('button')));
+```
+
+`waitFor` оставляют для условий без элемента, например «мок вызван».
+
+</Toggle>
+<Toggle title="getBy против queryBy" sub="Что использовать для отсутствия">
+
+`getBy` на отсутствующем элементе бросает ошибку, поэтому `expect(getBy...).not.toBeInTheDocument()` не работает. Для отсутствия нужен `queryBy`. Для присутствия нужен `getBy`: ошибка с деревом ролей полезнее, чем `received: null`.
+
+</Toggle>
+</Toggles>
+
+## Анти-паттерны
+
+| Что делают | Чем плохо | Что делать |
+| --- | --- | --- |
+| `container.querySelector('.btn-primary')` | Ломается при смене класса, не проверяет доступность | `getByRole('button', { name })` |
+| Проверка `state` или `props` компонента | Тест знает про реализацию | Проверять то, что видно в DOM |
+| `getByTestId` по умолчанию | Скрывает дефекты семантики | `ByRole`, `ByLabelText`, `data-testid` только в крайнем случае |
+| `fireEvent` для клика и ввода | Не повторяет браузер | `userEvent` |
+| `waitFor` вокруг действия или `getBy` | Лишние повторы, непонятные ошибки | `findBy` или одна проверка в `waitFor` |
+| `await new Promise(r => setTimeout(r, 500))` | Медленно и хрупко | `findBy`, `waitFor` |
+| Snapshot всего компонента | Меняется от любой правки, его одобряют не глядя | Точечные проверки, `asFragment` только для маленьких стабильных кусков |
+| Моки на каждый дочерний компонент | Тест перестал проверять, что части работают вместе | Мокать границу с сетью и тяжёлое |
+| Один тест на всё приложение | При падении неясно, что сломалось | Один сценарий на тест |
+
+## Версии
+
+Примеры запускались на Jest 30, `jest-environment-jsdom` 30, React 19, `@testing-library/react` 16, `@testing-library/user-event` 14, `@testing-library/jest-dom` 8, MSW 2.10, Redux Toolkit 2 и React Router 7. Для `@testing-library/react` версии 16 нужен отдельно установленный `@testing-library/dom`.
+
+## Итог
+
+<Summary title="Что запомнить">
+
+- RTL рендерит компонент в настоящий DOM, ищет элементы как пользователь и не знает о внутренностях компонента.
+- Запрос выбирается по приоритету: `ByRole`, потом `ByLabelText`, потом остальные, `ByTestId` последним.
+- `getBy` для «есть», `queryBy` для «нет», `findBy` для «появится».
+- Действия делает `userEvent` с `await`, а `fireEvent` остаётся для редких событий.
+- Тест ждёт результата через `findBy` и `waitFor`, а не через `act` и таймеры.
+- Провайдеры собраны в один `renderWithProviders`, у каждого теста свой store.
+- Сеть подменяется на границе MSW, остальное остаётся настоящим.
+
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Чтобы убрать предупреждение про act, оберни всё в act.">
+
+Предупреждение говорит, что тест не дождался обновления. Нужен `findBy` или `waitFor`.
+
+</Toggle>
+<Toggle title="Snapshot-тест защищает компонент.">
+
+Snapshot фиксирует разметку, а не поведение. Его правят, не читая, и он перестаёт что-либо защищать.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="RTL">React Testing Library: renders components into a real DOM and queries it the way a user does.</Term>
+<Term name="jsdom">A JavaScript implementation of the browser DOM that runs inside Node, used as the Jest test environment.</Term>
+<Term name="query">A function that finds elements in the DOM: <code>getBy</code>, <code>queryBy</code>, <code>findBy</code> and their <code>AllBy</code> variants.</Term>
+<Term name="accessible name">The text that assistive technology reads for an element, built from <code>aria-label</code>, <code>label</code>, content or <code>aria-labelledby</code>.</Term>
+<Term name="act">A React function that flushes all pending updates and effects before the test continues.</Term>
+<Term name="container">The <code>div</code> that <code>render</code> creates inside <code>document.body</code> to mount the component.</Term>
+<Term name="baseElement">The element that queries from <code>render</code> are bound to, by default <code>document.body</code>.</Term>
+<Term name="MSW">Mock Service Worker: intercepts network requests and answers them with handlers described in the test.</Term>
+<Term name="portal">A React mechanism that renders children into a DOM node outside the parent tree, for example a modal into <code>document.body</code>.</Term>
+</Glossary>
