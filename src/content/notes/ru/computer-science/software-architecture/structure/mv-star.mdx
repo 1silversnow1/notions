@@ -1,0 +1,1135 @@
+---
+title: MV* Architecture
+icon: 🎛️
+order: 40
+status: draft
+description: MVC, MVP, MVVM и MVU как способы организовать UI вокруг модели и представления. Front-end MVC в трёх вариантах, back-end MVC, место MV* в Clean Architecture.
+legend:
+  - role: a
+    label: Model
+  - role: b
+    label: View
+  - role: c
+    label: Controller, Presenter, ViewModel
+  - role: d
+    label: Сборка и runtime
+  - role: f
+    label: Общее
+---
+
+MV* это общее имя семейства архитектур, выросших из MVC (Model, View, Controller). Все они организуют код вокруг модели данных (Model) и представления (View), чтобы UI не превращался в свалку логики. Это частный случай разделения ответственности: интерфейс отдельно от логики, логика отдельно от данных.
+
+## Семейство MV*
+
+Любой MV* фреймворк (React, Angular, Vue, Svelte, Backbone) разделяет три вещи: что отображать (View), что хранить (Model) и что связывает эти два мира (Controller, ViewModel или Presenter).
+
+| Вариант | Как связывает | Где встречается |
+| --- | --- | --- |
+| MVC (Model, View, Controller) | Controller принимает события и управляет моделью, View узнаёт об изменениях от Model или от Controller | Ранние SPA, например AngularJS |
+| MVP (Model, View, Presenter) | Presenter управляет View через интерфейс, View пассивна | Android, ранние GUI |
+| MVVM (Model, View, ViewModel) | View двусторонне связана с ViewModel через binding | Vue, Angular, Knockout |
+| MVU (Model, View, Update) | После каждого обновления состояния View строится заново, поток данных односторонний | React, Elm |
+
+MV* **одновременно архитектура и нет**. Архитектура, потому что описывает принципы разделения ответственности, и в маленьком проекте она может быть всем проектом: React с Redux это и UI, и логика, и состояние. Не архитектура, потому что в большой системе она охватывает только слой UI. Тогда это частная архитектура внутри большей, «микромир UI». В больших проектах MV* ближе к принципу мышления, чем к физической структуре.
+
+Реализация MVC никогда не существует сама по себе, она опирается на паттерны проектирования:
+
+| Вариант | Паттерн под ним | Что он делает |
+| --- | --- | --- |
+| MVC | Observer | Model уведомляет подписчиков, и View обновляется |
+| MVP | Mediator, Command | Presenter единственная точка, через которую общаются View и Model |
+| MVVM | Observer, Data Binding | View подписана на ViewModel |
+
+## Варианты MV*
+
+В примерах везде один и тот же интерфейс, чтобы различие было видно в связях, а не в предметной области. Три первых варианта работают со счётчиком, MVVM с короткой версией списка дел, где двусторонняя связка заметнее.
+
+<Tabs>
+<Tab label="MVC">
+
+**Controller** связывает Model и View, но обе стороны могут знать друг о друге. Model сама сообщает «я изменилась», и View подписывается на неё напрямую или через Controller. Controller координирует процесс и отдаёт команды.
+
+- View и Model могут знать друг друга или нет, Controller часто просто посредник.
+- Поток данных «плавает»: иногда View вызывает Model сама, иногда через Controller.
+
+<Figure caption="MVC: события идут через Controller, обновление приходит от Model через Observer">
+<svg viewBox="0 0 560 240" width="560" height="240" role="img" aria-label="View отправляет события в Controller, Controller меняет Model, Model уведомляет View.">
+  <defs>
+    <marker id="mv1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <rect x="205" y="10" width="150" height="56" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="280" y="44" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Controller</text>
+  <rect x="10" y="160" width="150" height="56" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="85" y="194" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">View</text>
+  <rect x="400" y="160" width="150" height="56" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="475" y="194" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Model</text>
+  <path d="M100 158L214 68" stroke="currentColor" stroke-width="2" marker-end="url(#mv1)"/>
+  <text x="70" y="118" fill="currentColor" font-size="12">события</text>
+  <path d="M346 68L460 158" stroke="currentColor" stroke-width="2" marker-end="url(#mv1)"/>
+  <text x="430" y="118" fill="currentColor" font-size="12">команды</text>
+  <path d="M398 188H164" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mv1)"/>
+  <text x="280" y="212" text-anchor="middle" fill="currentColor" font-size="12">уведомление об изменении</text>
+</svg>
+</Figure>
+
+Controller здесь тонкий. View подписывается на Model и перерисовывается, когда та сообщает об изменении. Model не знает, что слушает именно View.
+
+```ts title="mvc-observer.ts" role="c"
+type CounterValue = number
+type CounterListener = (value: CounterValue) => void
+
+class CounterModel {
+  private value: CounterValue = 0
+  private readonly listeners: CounterListener[] = []
+
+  increment() {
+    this.value++
+    this.emit()
+  }
+
+  decrement() {
+    this.value--
+    this.emit()
+  }
+
+  // Model знает только «кто-то слушает», а не что это View.
+  subscribe(listener: CounterListener) {
+    this.listeners.push(listener)
+  }
+
+  private emit() {
+    for (const listener of this.listeners) listener(this.value)
+  }
+}
+
+class CounterController {
+  constructor(private readonly model: CounterModel) {}
+  increment() { this.model.increment() }
+  decrement() { this.model.decrement() }
+}
+
+class CounterView {
+  private readonly incBtn = document.createElement('button')
+  private readonly decBtn = document.createElement('button')
+
+  constructor(controller: CounterController, model: CounterModel) {
+    model.subscribe(this.render) // обновление приходит от Model через Observer
+
+    this.incBtn.textContent = 'increment'
+    this.decBtn.textContent = 'decrement'
+    document.body.append(this.incBtn, this.decBtn)
+
+    // DOM-событие → View → Controller → Model
+    this.incBtn.addEventListener('click', () => controller.increment())
+    this.decBtn.addEventListener('click', () => controller.decrement())
+  }
+
+  render = (value: CounterValue) => {
+    console.log('[VIEW] render:', value)
+  }
+}
+
+// Composition root: связывает три части.
+const model = new CounterModel()
+new CounterView(new CounterController(model), model)
+```
+
+Остальные два способа связать те же три части показаны в разделе «Front-end MVC».
+
+</Tab>
+<Tab label="MVP">
+
+**Presenter** единственный знает всех. View и Model знают только его. View вообще не знает Model и ждёт команд вроде «отобрази это» или «очисти форму». Model не знает View и просто хранит данные. Presenter здесь Mediator.
+
+- Поток данных всегда односторонний: View, Presenter, Model, снова Presenter и View.
+- View пассивна: у неё нет логики, которую нужно проверять.
+
+<Figure caption="MVP: View и Model не знают друг друга, всё идёт через Presenter">
+<svg viewBox="0 0 560 190" width="560" height="190" role="img" aria-label="View и Model связаны только через Presenter.">
+  <defs>
+    <marker id="mv2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <rect x="10" y="50" width="120" height="70" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="70" y="90" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">View</text>
+  <rect x="220" y="50" width="120" height="70" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="280" y="90" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Presenter</text>
+  <rect x="430" y="50" width="120" height="70" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="490" y="90" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Model</text>
+  <path d="M132 70H218" stroke="currentColor" stroke-width="2" marker-end="url(#mv2)"/>
+  <text x="175" y="62" text-anchor="middle" fill="currentColor" font-size="12">событие</text>
+  <path d="M218 102H132" stroke="currentColor" stroke-width="2" marker-end="url(#mv2)"/>
+  <text x="175" y="120" text-anchor="middle" fill="currentColor" font-size="12">render</text>
+  <path d="M342 70H428" stroke="currentColor" stroke-width="2" marker-end="url(#mv2)"/>
+  <text x="385" y="62" text-anchor="middle" fill="currentColor" font-size="12">команда</text>
+  <path d="M428 102H342" stroke="currentColor" stroke-width="2" marker-end="url(#mv2)"/>
+  <text x="385" y="120" text-anchor="middle" fill="currentColor" font-size="12">данные</text>
+  <text x="280" y="164" text-anchor="middle" fill="var(--text-muted)" font-size="12">View и Model друг про друга не знают</text>
+</svg>
+</Figure>
+
+Presenter знает View только по интерфейсу `CounterView`. Поэтому его проверяют без DOM: вместо настоящей View подставляют fake.
+
+<Cols>
+
+```ts title="mvp/counter.ts" role="c"
+export type CounterValue = number
+
+// Presenter знает View только по этому контракту.
+export interface CounterView {
+  onIncrement(handler: () => void): void
+  onDecrement(handler: () => void): void
+  render(value: CounterValue): void
+}
+
+export class CounterModel {
+  private value: CounterValue = 0
+  increment() { this.value++ }
+  decrement() { this.value-- }
+  getValue(): CounterValue { return this.value }
+}
+
+export class CounterPresenter {
+  constructor(
+    private readonly model: CounterModel,
+    private readonly view: CounterView,
+  ) {
+    // Presenter подписывается на события View и сам решает, что дальше.
+    this.view.onIncrement(() => {
+      this.model.increment()
+      this.updateView()
+    })
+    this.view.onDecrement(() => {
+      this.model.decrement()
+      this.updateView()
+    })
+    this.updateView()
+  }
+
+  private updateView() {
+    this.view.render(this.model.getValue())
+  }
+}
+```
+
+```ts title="mvp/dom.ts" role="b"
+import { CounterModel, CounterPresenter, type CounterValue, type CounterView } from './counter'
+
+// Реальная View: только DOM, про Model ничего не знает.
+class DomCounterView implements CounterView {
+  private readonly incBtn = document.createElement('button')
+  private readonly decBtn = document.createElement('button')
+
+  constructor() {
+    this.incBtn.textContent = 'increment'
+    this.decBtn.textContent = 'decrement'
+    document.body.append(this.incBtn, this.decBtn)
+  }
+
+  onIncrement(handler: () => void) { this.incBtn.addEventListener('click', handler) }
+  onDecrement(handler: () => void) { this.decBtn.addEventListener('click', handler) }
+  render(value: CounterValue) { console.log('[VIEW] render:', value) }
+}
+
+new CounterPresenter(new CounterModel(), new DomCounterView())
+```
+
+</Cols>
+
+```ts title="mvp/presenter.test.ts" role="c"
+import { CounterModel, CounterPresenter, type CounterView } from './counter'
+
+// Fake View: ни DOM, ни браузера. Presenter проверяется как обычный класс.
+const shown: number[] = []
+const click: Record<'inc' | 'dec', () => void> = { inc: () => {}, dec: () => {} }
+const fakeView: CounterView = {
+  onIncrement: (handler) => { click.inc = handler },
+  onDecrement: (handler) => { click.dec = handler },
+  render: (value) => { shown.push(value) },
+}
+
+new CounterPresenter(new CounterModel(), fakeView)
+click.inc()
+click.inc()
+click.dec()
+console.log(shown) // [ 0, 1, 2, 1 ]
+```
+
+</Tab>
+<Tab label="MVVM">
+
+**ViewModel** автоматизирует синхронизацию между Model и View через реактивные биндинги. Он знает данные и команды, а View только привязывается к значениям и событиям и логики не держит. MVP это ручная реакция (Presenter сам вызывает `render`), MVVM автоматическая (View подписана на значения).
+
+<Figure caption="MVVM: View и ViewModel связаны биндингом в обе стороны">
+<svg viewBox="0 0 560 190" width="560" height="190" role="img" aria-label="View и ViewModel связаны двусторонним binding, ViewModel работает с Model.">
+  <defs>
+    <marker id="mv3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <rect x="10" y="50" width="120" height="70" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="70" y="90" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">View</text>
+  <rect x="220" y="50" width="120" height="70" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="280" y="90" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">ViewModel</text>
+  <rect x="430" y="50" width="120" height="70" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="490" y="90" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Model</text>
+  <path d="M132 70H218" stroke="currentColor" stroke-width="2" marker-end="url(#mv3)"/>
+  <text x="175" y="62" text-anchor="middle" fill="currentColor" font-size="12">ввод</text>
+  <path d="M218 102H132" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#mv3)"/>
+  <text x="175" y="120" text-anchor="middle" fill="currentColor" font-size="12">подписка</text>
+  <path d="M342 70H428" stroke="currentColor" stroke-width="2" marker-end="url(#mv3)"/>
+  <text x="385" y="62" text-anchor="middle" fill="currentColor" font-size="12">команда</text>
+  <path d="M428 102H342" stroke="currentColor" stroke-width="2" marker-end="url(#mv3)"/>
+  <text x="385" y="120" text-anchor="middle" fill="currentColor" font-size="12">данные</text>
+  <text x="175" y="164" text-anchor="middle" fill="var(--text-muted)" font-size="12">binding в обе стороны</text>
+</svg>
+</Figure>
+
+Здесь два binding. Поле ввода записывает текст в `vm.newText`, а `newText` после добавления очищает поле. Список подписан на `vm.todos` и строится заново при каждом изменении.
+
+```ts title="mvvm.ts" role="c"
+// Минимальная реактивность: значение, которое оповещает подписчиков.
+function observable<T>(initial: T) {
+  let current = initial
+  const listeners = new Set<(value: T) => void>()
+  return {
+    get value() { return current },
+    set value(next: T) {
+      current = next
+      listeners.forEach((l) => l(next))
+    },
+    subscribe(listener: (value: T) => void) { listeners.add(listener) },
+  }
+}
+
+interface Todo { text: string; done: boolean }
+
+class TodoModel {
+  private todos: Todo[] = []
+  add(text: string) { this.todos.push({ text, done: false }) }
+  toggle(i: number) { this.todos[i].done = !this.todos[i].done }
+  getAll(): Todo[] { return [...this.todos] } // копия: подписчики видят новое значение
+}
+
+class TodoViewModel {
+  readonly todos = observable<Todo[]>([])
+  readonly newText = observable('')
+
+  constructor(private readonly model: TodoModel) {}
+
+  addTodo() {
+    if (!this.newText.value.trim()) return
+    this.model.add(this.newText.value)
+    this.newText.value = '' // View обновится сама через binding
+    this.sync()
+  }
+
+  toggleTodo(i: number) {
+    this.model.toggle(i)
+    this.sync()
+  }
+
+  private sync() {
+    this.todos.value = this.model.getAll()
+  }
+}
+
+class TodoView {
+  private readonly input = document.createElement('input')
+  private readonly addBtn = document.createElement('button')
+  private readonly list = document.createElement('ul')
+
+  constructor(private readonly vm: TodoViewModel) {
+    this.addBtn.textContent = 'add'
+    document.body.append(this.input, this.addBtn, this.list)
+
+    // Binding View → ViewModel
+    this.input.addEventListener('input', () => { vm.newText.value = this.input.value })
+    this.addBtn.addEventListener('click', () => vm.addTodo())
+
+    // Binding ViewModel → View
+    vm.newText.subscribe((text) => { this.input.value = text })
+    vm.todos.subscribe((todos) => this.render(todos))
+  }
+
+  private render(todos: Todo[]) {
+    this.list.replaceChildren(
+      ...todos.map((t, i) => {
+        const li = document.createElement('li')
+        li.textContent = (t.done ? '[x] ' : '[ ] ') + t.text
+        li.addEventListener('click', () => this.vm.toggleTodo(i))
+        return li
+      }),
+    )
+  }
+}
+
+new TodoView(new TodoViewModel(new TodoModel()))
+```
+
+</Tab>
+<Tab label="MVU">
+
+**MVU** (Model, View, Update) это односторонний цикл. Состояние описывает Model, View это функция от состояния, а Update принимает состояние и сообщение и возвращает новое состояние. После каждого сообщения View строится заново. Так устроены Elm и React в стиле `useReducer`.
+
+<Figure caption="MVU: сообщение проходит по кругу, состояние меняет только Update">
+<svg viewBox="0 0 560 190" width="560" height="190" role="img" aria-label="Model, View, Msg, Update по кругу.">
+  <defs>
+    <marker id="mv4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <rect x="10" y="30" width="110" height="56" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="65" y="64" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Model</text>
+  <rect x="160" y="30" width="110" height="56" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="215" y="64" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">View</text>
+  <rect x="300" y="30" width="110" height="56" rx="8" fill="none" stroke="var(--role-f)" stroke-width="2"/>
+  <text x="355" y="64" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Msg</text>
+  <rect x="440" y="30" width="110" height="56" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="495" y="64" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Update</text>
+  <path d="M122 58H158M272 58H298M412 58H438" stroke="currentColor" stroke-width="2" marker-end="url(#mv4)"/>
+  <text x="140" y="22" text-anchor="middle" fill="currentColor" font-size="12">view</text>
+  <text x="285" y="22" text-anchor="middle" fill="currentColor" font-size="12">dispatch</text>
+  <text x="425" y="22" text-anchor="middle" fill="currentColor" font-size="12">update</text>
+  <path d="M495 88V140H65V90" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#mv4)"/>
+  <text x="280" y="164" text-anchor="middle" fill="currentColor" font-size="12">новое состояние</text>
+</svg>
+</Figure>
+
+`update` и `view` чистые функции, состояние живёт только в `run`. Поэтому логику проверяют без DOM: `update(model, msg)` возвращает значение.
+
+```ts title="mvu.ts" role="c"
+interface Model { count: number }
+type Msg = { type: 'increment' } | { type: 'decrement' }
+
+const init: Model = { count: 0 }
+
+// Update: чистая функция. Старое состояние и сообщение дают новое состояние.
+function update(model: Model, msg: Msg): Model {
+  switch (msg.type) {
+    case 'increment': return { count: model.count + 1 }
+    case 'decrement': return { count: model.count - 1 }
+  }
+}
+
+// View: чистая функция от состояния. События она только отправляет через dispatch.
+function view(model: Model, dispatch: (msg: Msg) => void) {
+  const root = document.createElement('div')
+  const inc = document.createElement('button')
+  const dec = document.createElement('button')
+  inc.textContent = '+'
+  dec.textContent = '-'
+  inc.addEventListener('click', () => dispatch({ type: 'increment' }))
+  dec.addEventListener('click', () => dispatch({ type: 'decrement' }))
+  root.textContent = `count: ${model.count}`
+  root.append(dec, inc)
+  return root
+}
+
+// Runtime: единственное место, где состояние живёт и меняется.
+function run(mount: (node: ReturnType<typeof view>) => void) {
+  let model = init
+  const dispatch = (msg: Msg) => {
+    model = update(model, msg)
+    console.log('[MODEL]', model)
+    mount(view(model, dispatch)) // после каждого сообщения View строится заново
+  }
+  mount(view(model, dispatch))
+}
+
+run((node) => document.body.append(node))
+```
+
+</Tab>
+</Tabs>
+
+## Front-end MVC
+
+В трёх вариантах ниже View знает про Controller, который выступает адаптером между View и Model. В реальности промежуточный слой не обязателен: View может общаться с Model напрямую, а Controller превращается в обычный composition root. Особенно заметно это в первом варианте, где View и так знает Model и Controller почти ничего не решает.
+
+Варианты различаются тем, как View узнаёт, что состояние изменилось:
+
+| Вариант | View знает Model | Model знает View | Как приходит обновление |
+| --- | --- | --- | --- |
+| Model вызывает View | Да | Да, связь сильная и двусторонняя | Model сама вызывает `view.render` |
+| Observer | Нет, только подписывается | Нет, знает слушателей | Controller посредник, а уведомление приходит через Observer (код во вкладке MVC выше) |
+| Controller возвращает значение | Нет | Нет | Controller возвращает результат, View вызывает `render` сама |
+
+<Tabs>
+<Tab label="Model вызывает View">
+
+View создаёт Model и передаёт ей себя. Связь двусторонняя и жёсткая: Model нельзя проверить без View.
+
+```ts title="mvc-model-calls-view.ts" role="b"
+type CounterValue = number
+
+class CounterView {
+  private readonly controller: CounterController
+  private readonly incBtn = document.createElement('button')
+  private readonly decBtn = document.createElement('button')
+
+  constructor() {
+    const model = new CounterModel(this) // View создаёт Model и передаёт ей себя
+    this.controller = new CounterController(model)
+
+    this.incBtn.textContent = 'increment'
+    this.decBtn.textContent = 'decrement'
+    document.body.append(this.incBtn, this.decBtn)
+
+    // DOM-событие → View → Controller
+    this.incBtn.addEventListener('click', () => this.controller.increment())
+    this.decBtn.addEventListener('click', () => this.controller.decrement())
+  }
+
+  render(value: CounterValue) {
+    console.log('[VIEW] render:', value)
+  }
+}
+
+class CounterController {
+  constructor(private readonly model: CounterModel) {}
+  increment() { this.model.increment() }
+  decrement() { this.model.decrement() }
+}
+
+class CounterModel {
+  private value: CounterValue = 0
+
+  constructor(private readonly view: CounterView) {}
+
+  increment() {
+    this.value++
+    this.view.render(this.value) // Model сама вызывает View
+  }
+
+  decrement() {
+    this.value--
+    this.view.render(this.value)
+  }
+}
+
+new CounterView()
+```
+
+</Tab>
+<Tab label="Controller возвращает значение">
+
+Ни Model, ни View друг о друге не знают. Controller возвращает значение, View сама вызывает `render`. Просто, но обновление, начатое не из View (таймер, сеть), доставить некому.
+
+```ts title="mvc-controller-returns.ts" role="c"
+type CounterValue = number
+
+class CounterModel {
+  private value: CounterValue = 0
+
+  increment(): CounterValue {
+    return ++this.value
+  }
+
+  decrement(): CounterValue {
+    return --this.value
+  }
+}
+
+class CounterController {
+  constructor(private readonly model: CounterModel) {}
+  increment(): CounterValue { return this.model.increment() }
+  decrement(): CounterValue { return this.model.decrement() }
+}
+
+class CounterView {
+  private readonly incBtn = document.createElement('button')
+  private readonly decBtn = document.createElement('button')
+
+  constructor(private readonly controller: CounterController) {
+    this.incBtn.textContent = 'increment'
+    this.decBtn.textContent = 'decrement'
+    document.body.append(this.incBtn, this.decBtn)
+
+    // DOM-событие → Controller → значение → View.render
+    this.incBtn.addEventListener('click', () => this.render(this.controller.increment()))
+    this.decBtn.addEventListener('click', () => this.render(this.controller.decrement()))
+  }
+
+  render(value: CounterValue) {
+    console.log('[VIEW] render:', value)
+  }
+}
+
+new CounterView(new CounterController(new CounterModel()))
+```
+
+</Tab>
+</Tabs>
+
+## Back-end MVC
+
+В 1970-х MVC был GUI-паттерном: то, как код управляет окном, кнопками и моделью данных. Когда появились серверные фреймворки (Django, Rails, ASP.NET, Spring MVC), буквы перенесли на сервер, и смысл сдвинулся: View стала HTML-шаблоном, Controller стал HTTP-endpoint, а Model стала ORM-сущностью или DTO.
+
+<Figure caption="Один запрос в back-end MVC. Объекты живут на время запроса, уведомлений нет">
+<svg viewBox="0 0 560 250" width="560" height="250" role="img" aria-label="Browser, Router, Controller, Service, Model, затем View возвращает HTML в Browser.">
+  <defs>
+    <marker id="mv5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <rect x="10" y="20" width="96" height="50" rx="8" fill="none" stroke="var(--role-f)" stroke-width="2"/>
+  <text x="58" y="50" text-anchor="middle" fill="currentColor" font-size="14">Browser</text>
+  <rect x="136" y="20" width="96" height="50" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="184" y="50" text-anchor="middle" fill="currentColor" font-size="14">Router</text>
+  <rect x="262" y="20" width="96" height="50" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="310" y="50" text-anchor="middle" fill="currentColor" font-size="14">Controller</text>
+  <rect x="388" y="20" width="76" height="50" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="426" y="50" text-anchor="middle" fill="currentColor" font-size="14">Service</text>
+  <rect x="490" y="20" width="60" height="50" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="520" y="50" text-anchor="middle" fill="currentColor" font-size="14">Model</text>
+  <path d="M108 45H134M234 45H260M360 45H386M466 45H488" stroke="currentColor" stroke-width="2" marker-end="url(#mv5)"/>
+  <text x="280" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="12">1. запрос идёт вправо, данные возвращаются в Controller</text>
+  <rect x="262" y="130" width="96" height="50" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="310" y="160" text-anchor="middle" fill="currentColor" font-size="14">View</text>
+  <path d="M310 72V128" stroke="currentColor" stroke-width="2" marker-end="url(#mv5)"/>
+  <text x="318" y="108" fill="currentColor" font-size="12">данные</text>
+  <path d="M260 155H58V72" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#mv5)"/>
+  <text x="160" y="186" text-anchor="middle" fill="currentColor" font-size="12">HTML-ответ</text>
+  <text x="280" y="226" text-anchor="middle" fill="var(--text-muted)" font-size="12">2. View превращает данные в HTML и возвращает его в ответе</text>
+</svg>
+</Figure>
+
+| | Front-end MVC | Back-end MVC |
+| --- | --- | --- |
+| Время жизни объектов | Пока открыт экран | На один запрос |
+| View | Элемент интерфейса: кнопка, компонент | HTML-шаблон или сериализатор JSON |
+| Controller | Обработчик события UI | HTTP-endpoint |
+| Model | Состояние интерфейса, часто с подпиской | Данные и правила: сущность, запись ORM, DTO |
+| Обновление View | Model уведомляет, или Controller командует | Уведомлений нет: Controller собирает ответ целиком |
+| Поток | Непрерывный: событие, обновление, событие | Один запрос и один ответ |
+
+### Структура папок
+
+Приложение можно разложить двумя способами. Первый группирует файлы по технической роли, второй по домену.
+
+<Tabs>
+<Tab label="По технической роли">
+
+Все controllers в одной папке, все models в другой. Просто на старте, но добавление фичи затрагивает десять папок.
+
+```txt
+src/
+├── server.ts
+├── routes/            # users.routes.ts, auth.routes.ts
+├── controllers/       # users.controller.ts, auth.controller.ts
+├── models/            # user.model.ts, session.model.ts
+├── services/          # users.service.ts, auth.service.ts
+├── views/             # users/users.hbs, auth/login.hbs
+├── middleware/        # errorHandler.ts, authGuard.ts
+├── errors/            # AppError.ts, NotFoundError.ts
+└── utils/             # validate.ts, hashPassword.ts
+```
+
+</Tab>
+<Tab label="По домену">
+
+Всё про пользователей лежит в одной папке `domain/users`. Сквозные части вроде обработчика ошибок вынесены отдельно, потому что принадлежат не одному домену.
+
+```txt
+src/
+├── app/
+│   ├── server.ts
+│   └── http/
+│       ├── expressApp.ts     # composition root
+│       ├── routes/           # web.routes.ts, rest.routes.ts
+│       └── errorHandler.ts   # сквозная ответственность: не принадлежит ни одному домену
+├── domain/
+│   └── users/
+│       ├── model/            # User, UsersModel, UsersErrors
+│       ├── service/          # адаптер между controller и model: проверка и оркестрация
+│       ├── controller/       # точки входа запроса в домен: web, rest, graphql, soap
+│       └── views/            # users.hbs, users-error.hbs
+└── shared/                   # http, types
+```
+
+</Tab>
+</Tabs>
+
+### Приложение по доменной структуре
+
+Один `UsersService` обслуживает два controllers: web отвечает HTML, REST отвечает JSON. Model и Service от этого не зависят, разные только точки входа и формат ответа.
+
+<Files>
+
+<FileKind name="model" title="model">
+
+**Model** хранит данные и правила, которые от них не отделить. Про HTTP и HTML ничего не знает.
+
+</FileKind>
+
+<FileKind name="service" title="service">
+
+**Service** принимает сырой ввод, проверяет и превращает в значения для Model. Это упрощённая форма портов: адаптер между controller и model. Не обязателен, но на практике почти всегда появляется.
+
+</FileKind>
+
+<FileKind name="controller" title="controller">
+
+**Controller** это точка входа запроса в домен. Для каждого транспорта свой: web, REST, GraphQL, SOAP.
+
+</FileKind>
+
+<FileKind name="view" title="view">
+
+**View** это HTML-шаблон. Получает данные и возвращает разметку.
+
+</FileKind>
+
+<FileKind name="glue" title="маршруты и сборка">
+
+**Маршруты** связывают адрес с методом controller. **Сборка** создаёт объекты и подключает обработчики.
+
+</FileKind>
+
+<File path="domain/users/model/User.ts" kind="model">
+
+Форма данных.
+
+```ts role="a"
+export type UserId = string
+
+export interface User {
+  id: UserId
+  username: string
+  age: number
+}
+```
+
+</File>
+
+<File path="domain/users/model/UsersErrors.ts" kind="model">
+
+Ошибки домена. Каждая несёт свой HTTP-статус, чтобы обработчик не строил догадок.
+
+```ts role="a"
+export class UsersError extends Error {
+  constructor(
+    message: string,
+    readonly status: number, // какой HTTP-статус соответствует этой ошибке
+  ) {
+    super(message)
+    this.name = new.target.name
+  }
+}
+
+export class UserValidationError extends UsersError {
+  constructor(message: string) {
+    super(message, 400)
+  }
+}
+
+export class UserAlreadyExistsError extends UsersError {
+  constructor(username: string) {
+    super(`User "${username}" already exists`, 409)
+  }
+}
+
+export class UserNotFoundError extends UsersError {
+  constructor(id: string) {
+    super(`User with id="${id}" not found`, 404)
+  }
+}
+```
+
+</File>
+
+<File path="domain/users/model/UsersModel.ts" kind="model">
+
+Данные пользователей и правило уникальности имени.
+
+```ts role="a"
+import type { User } from './User'
+import { UserAlreadyExistsError, UserNotFoundError } from './UsersErrors'
+
+// Model: данные и правила, которые от них не отделить. Про HTTP и HTML здесь ничего нет.
+export class UsersModel {
+  private users: User[] = [{ id: '1', username: 'Ann', age: 23 }]
+
+  getAll(): User[] {
+    return [...this.users]
+  }
+
+  create(input: { username: string; age: number }): User {
+    if (this.users.some((u) => u.username === input.username)) {
+      throw new UserAlreadyExistsError(input.username)
+    }
+    const user: User = { id: crypto.randomUUID(), ...input }
+    this.users.push(user)
+    return user
+  }
+
+  removeById(id: string): string {
+    const index = this.users.findIndex((u) => u.id === id)
+    if (index === -1) throw new UserNotFoundError(id)
+    this.users.splice(index, 1)
+    return id
+  }
+}
+```
+
+</File>
+
+<File path="domain/users/service/UsersService.ts" kind="service">
+
+Превращает сырой ввод в проверенные значения. Один на все controllers.
+
+```ts role="c"
+import type { User } from '../model/User'
+import { UserValidationError } from '../model/UsersErrors'
+import type { UsersModel } from '../model/UsersModel'
+
+// Service: превращает сырой ввод в проверенные значения. Один на все controllers.
+export class UsersService {
+  constructor(private readonly model: UsersModel) {}
+
+  getAll(): User[] {
+    return this.model.getAll()
+  }
+
+  create(dto: { username: unknown; age: unknown }): User {
+    const username = String(dto.username ?? '').trim()
+    const age = Number(dto.age)
+    if (!username) throw new UserValidationError('username is required')
+    if (!Number.isFinite(age) || age <= 0) throw new UserValidationError('age is invalid')
+    return this.model.create({ username, age })
+  }
+
+  removeById(dto: { id: unknown }): string {
+    const id = String(dto.id ?? '').trim()
+    if (!id) throw new UserValidationError('id is required')
+    return this.model.removeById(id)
+  }
+}
+```
+
+</File>
+
+<File path="domain/users/controller/web/UsersWebController.ts" kind="controller">
+
+Отвечает HTML. После записи делает redirect.
+
+```ts role="c"
+import type { Request, Response } from 'express'
+import type { UsersService } from '../../service/UsersService'
+
+// Web controller: отвечает HTML. Данные в View передаёт как есть, а после записи делает redirect.
+export class UsersWebController {
+  constructor(private readonly users: UsersService) {}
+
+  getPage = (_req: Request, res: Response) => {
+    res.render('users/users.hbs', { users: this.users.getAll() })
+  }
+
+  create = (req: Request, res: Response) => {
+    this.users.create({ username: req.body.username, age: req.body.age })
+    res.redirect('/users')
+  }
+
+  removeById = (req: Request, res: Response) => {
+    this.users.removeById({ id: req.query.id })
+    res.redirect('/users')
+  }
+}
+```
+
+</File>
+
+<File path="domain/users/controller/rest/UsersRestController.ts" kind="controller">
+
+Тот же `UsersService`, но ответ JSON. View здесь нет.
+
+```ts role="c"
+import type { Request, Response } from 'express'
+import type { UsersService } from '../../service/UsersService'
+
+// REST controller: тот же UsersService, но ответ это JSON, а не HTML. View здесь нет.
+export class UsersRestController {
+  constructor(private readonly users: UsersService) {}
+
+  getAll = (_req: Request, res: Response) => {
+    res.json({ users: this.users.getAll() })
+  }
+
+  create = (req: Request, res: Response) => {
+    const user = this.users.create({ username: req.body.username, age: req.body.age })
+    res.status(201).json({ user })
+  }
+
+  removeById = (req: Request, res: Response) => {
+    res.json({ removedId: this.users.removeById({ id: req.params.id }) })
+  }
+}
+```
+
+</File>
+
+<File path="domain/users/views/users/users.hbs" kind="view">
+
+Шаблон страницы со списком и формой.
+
+```html role="b"
+<h1>Users</h1>
+
+<form action="/users/create" method="POST">
+  <input name="username" placeholder="Name" />
+  <input name="age" type="number" min="1" max="110" />
+  <button type="submit">Create</button>
+</form>
+
+{{#each users}}
+  <div>
+    <h3>{{this.username}}</h3>
+    <p>Age: {{this.age}}</p>
+    <form action="/users/remove?id={{this.id}}" method="POST">
+      <button type="submit">Delete</button>
+    </form>
+  </div>
+{{/each}}
+```
+
+</File>
+
+<File path="domain/users/views/users/users-error.hbs" kind="view">
+
+Шаблон страницы ошибки.
+
+```html role="b"
+<h1>Error: {{message}}</h1>
+<a href="/users">Back to users</a>
+```
+
+</File>
+
+<File path="app/http/routes/web.routes.ts" kind="glue">
+
+Адреса для браузера.
+
+```ts role="d"
+import { Router } from 'express'
+import type { UsersWebController } from '../../controller/web/UsersWebController'
+
+export function buildWebRoutes(users: UsersWebController) {
+  const router = Router()
+  router.get('/users', users.getPage)
+  router.post('/users/create', users.create)
+  router.post('/users/remove', users.removeById) // HTML-форма умеет только GET и POST
+  return router
+}
+```
+
+</File>
+
+<File path="app/http/routes/rest.routes.ts" kind="glue">
+
+Адреса для API.
+
+```ts role="d"
+import { Router } from 'express'
+import type { UsersRestController } from '../../controller/rest/UsersRestController'
+
+export function buildRestRoutes(users: UsersRestController) {
+  const router = Router()
+  router.get('/api/users', users.getAll)
+  router.post('/api/users', users.create)
+  router.delete('/api/users/:id', users.removeById)
+  return router
+}
+```
+
+</File>
+
+<File path="app/http/errorHandler.ts" kind="glue">
+
+Один обработчик ошибок на приложение. Для `/api` отвечает JSON, для остального рендерит страницу ошибки.
+
+```ts role="d"
+import type { NextFunction, Request, Response } from 'express'
+import { UsersError } from '../model/UsersErrors'
+
+// Ошибка выходит из потока controller → service → model, поэтому её ловит один обработчик на всё приложение.
+export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
+  const message = err instanceof Error ? err.message : 'Unknown error'
+  const status = err instanceof UsersError ? err.status : 500
+
+  if (req.path.startsWith('/api')) {
+    res.status(status).json({ error: message }) // API отвечает JSON
+  } else {
+    res.status(status).render('users/users-error.hbs', { message }) // web отвечает HTML
+  }
+}
+```
+
+</File>
+
+<File path="app/http/expressApp.ts" kind="glue" side="config">
+
+Composition root: создаёт Model, Service и оба controllers и подключает маршруты.
+
+```ts role="d"
+import express from 'express'
+import path from 'node:path'
+import { UsersRestController } from '../controller/rest/UsersRestController'
+import { UsersWebController } from '../controller/web/UsersWebController'
+import { UsersModel } from '../model/UsersModel'
+import { UsersService } from '../service/UsersService'
+import { errorHandler } from './errorHandler'
+import { buildRestRoutes } from './routes/rest.routes'
+import { buildWebRoutes } from './routes/web.routes'
+
+// Composition root приложения: создаёт Model, Service и оба controllers.
+export function buildExpressApp() {
+  const app = express()
+  app.set('view engine', 'hbs')
+  app.set('views', path.resolve(process.cwd(), 'src/views'))
+  app.use(express.urlencoded({ extended: false }))
+  app.use(express.json())
+
+  const service = new UsersService(new UsersModel())
+  app.use(buildWebRoutes(new UsersWebController(service)))
+  app.use(buildRestRoutes(new UsersRestController(service)))
+
+  app.use(errorHandler)
+  return app
+}
+```
+
+</File>
+
+</Files>
+
+<Toggles>
+<Toggle title="Другие транспорты" sub="GraphQL на том же UsersService">
+
+Resolver это ещё один controller. Он принимает аргументы запроса GraphQL и вызывает те же методы `UsersService`.
+
+```ts role="c"
+export class UsersGraphqlResolver {
+  constructor(private readonly users: UsersService) {}
+
+  Query = { users: () => this.users.getAll() }
+
+  Mutation = {
+    createUser: (_: unknown, args: { username: string; age: number }) => this.users.create(args),
+    removeUser: (_: unknown, args: { id: string }) => this.users.removeById(args),
+  }
+}
+```
+
+</Toggle>
+</Toggles>
+
+## MV* и Clean Architecture
+
+MV* решает локальную задачу: как внутри слоя Interface Adapters организовать общение пользователя и логики. В Clean Architecture он живёт там, но не вкладывается в слой целиком. Controller и View действительно относятся к Interface Adapters и Frameworks, а **Model размазана между Entities, Use Cases и Gateway**.
+
+<Figure caption="Где части MV* лежат в кругах Clean Architecture. Model занимает три круга">
+<svg viewBox="0 0 560 290" width="560" height="290" role="img" aria-label="Четыре слоя Clean Architecture, Model охватывает Entities, Use Cases и Gateway, Controller, Presenter и View лежат в адаптерах и фреймворках.">
+  <rect x="10" y="10" width="190" height="56" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="105" y="44" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Entities</text>
+  <text x="215" y="44" fill="currentColor" font-size="13">бизнес-правила данных</text>
+  <rect x="10" y="76" width="190" height="56" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="105" y="110" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Use Cases</text>
+  <text x="215" y="110" fill="currentColor" font-size="13">сценарии, порты</text>
+  <rect x="10" y="142" width="190" height="56" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="105" y="176" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Interface Adapters</text>
+  <text x="215" y="170" fill="currentColor" font-size="13">Controller, Presenter,</text>
+  <text x="215" y="188" fill="currentColor" font-size="13">ViewModel, Gateway</text>
+  <rect x="10" y="208" width="190" height="56" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="105" y="242" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Frameworks</text>
+  <text x="215" y="242" fill="currentColor" font-size="13">View, ORM, HTTP</text>
+  <path d="M430 14H444V194H430" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="456" y="108" fill="currentColor" font-size="15" font-weight="700">Model</text>
+  <text x="456" y="128" fill="var(--text-muted)" font-size="12">entity, use case,</text>
+  <text x="456" y="144" fill="var(--text-muted)" font-size="12">хранение</text>
+</svg>
+</Figure>
+
+| Часть MV* | Где в Clean Architecture |
+| --- | --- |
+| Model | Entities (смысл данных), Use Cases (сценарии), Gateway (хранение) |
+| Controller | Interface Adapters: принимает ввод, вызывает input port |
+| Presenter, ViewModel | Interface Adapters: готовит данные для View |
+| View | Frameworks and Drivers: humble object, только выводит готовое |
+
+Поэтому в большой системе MV* работает как принцип мышления («отделяй вывод от логики»), а не как физическая структура папок.
+
+В маленьком проекте фреймворк заменяет всю архитектуру: React это и UI, и состояние, и логика. В большом фреймворк становится внешним слоем:
+
+| Роль | Что в React-приложении |
+| --- | --- |
+| View | Компоненты |
+| ViewModel, Presenter | Хук или state manager (например Redux): состояние экрана и команды |
+| Use Cases | Бизнес-операции в чистом TypeScript, без React |
+| Entities | Бизнес-ядро, тоже чистый TypeScript |
+
+```tsx title="Те же роли в коде" role="f"
+// Entity: правило без React и без сети
+export const toggle = (todo: Todo): Todo => ({ ...todo, done: !todo.done })
+
+// Use Case: сценарий через порт
+export const toggleTodo = (repo: TodoRepo) => async (id: string) => {
+  const todo = await repo.get(id)
+  await repo.save(toggle(todo))
+}
+
+// ViewModel: состояние экрана и команды. Знает use case, не знает DOM
+export function useTodos(repo: TodoRepo, toggleUseCase: ReturnType<typeof toggleTodo>) {
+  const [todos, setTodos] = useState<Todo[]>([])
+  const onToggle = async (id: string) => {
+    await toggleUseCase(id)
+    setTodos(await repo.all())
+  }
+  return { todos, onToggle }
+}
+
+// View: только разметка и привязка событий
+export function TodoList({ vm }: { vm: ReturnType<typeof useTodos> }) {
+  return <ul>{vm.todos.map((t) => <li key={t.id} onClick={() => vm.onToggle(t.id)}>{t.title}</li>)}</ul>
+}
+```
+
+Clean Architecture разобрана на странице <PageLink to="computer-science/software-architecture/structure/clean-architecture" />, а устройство front-end приложения целиком на странице <PageLink to="computer-science/software-architecture/applied/frontend" />.
+
+## Итог
+
+<Summary title="MV*">
+<span data-role="a">Model хранит данные и правила,</span> <span data-role="b">View их показывает,</span> <span data-role="c">Controller, Presenter или ViewModel связывает две стороны,</span> <span data-role="d">а варианты различаются тем, кто и как сообщает View об изменении.</span> MV* организует UI внутри большей архитектуры, а в Clean Architecture Model распределена по Entities, Use Cases и Gateway.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="MVC на сервере и MVC в браузере это одно и то же.">
+
+Названия общие, а механика разная. В браузере объекты живут, пока открыт экран, и Model уведомляет View. На сервере всё живёт один запрос, уведомлений нет, View возвращает готовый HTML.
+
+</Toggle>
+<Toggle title="Controller обязательно нужен между View и Model.">
+
+Это зависит от варианта. В MVP его роль играет Presenter, в MVVM ViewModel, а в первом варианте front-end MVC Controller почти ничего не решает и сводится к composition root.
+
+</Toggle>
+<Toggle title="Model это класс с данными из базы.">
+
+Это одна из реализаций. В Clean Architecture Model это распределённая идея: Entity, Use Case и Gateway вместе.
+
+</Toggle>
+<Toggle title="MV* это архитектура всего приложения.">
+
+Он описывает слой UI. В маленьком проекте он может быть всем проектом, в большом занимает часть Interface Adapters и внешнего круга.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="MV*">A family of UI architectures that separate a model, a view and a mediating part.</Term>
+<Term name="Model">The data and the rules about the data; in Clean Architecture it spreads over entities, use cases and gateways.</Term>
+<Term name="View">The part that displays state and forwards user input; it contains no business logic.</Term>
+<Term name="Controller">A mediator that accepts input events or HTTP requests and drives the model.</Term>
+<Term name="Presenter">A mediator that holds all logic between a passive view and the model and pushes values to the view.</Term>
+<Term name="ViewModel">An object that exposes observable state and commands for a view to bind to.</Term>
+<Term name="Observer">A pattern where an object notifies its subscribers about a change without knowing who they are.</Term>
+<Term name="data binding">An automatic link that keeps a view and a viewmodel value in sync.</Term>
+<Term name="humble object">A view that contains no logic, so the logic stays in a testable object.</Term>
+</Glossary>

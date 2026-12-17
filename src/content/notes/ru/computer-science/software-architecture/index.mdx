@@ -1,0 +1,64 @@
+---
+title: Software Architecture
+icon: 📐
+order: 10
+status: draft
+description: "Карта раздела: что такое архитектура и чем она отличается от инфраструктуры, модульность, архитектурные характеристики, структура кода, стили, сквозные оси и прикладная архитектура фронтенда и API."
+---
+
+Раздел собран из двух книг и практики:
+
+- Robert C. Martin «Clean Architecture»: границы, правило зависимостей, принципы компонентов.
+- Mark Richards, Neal Ford «Fundamentals of Software Architecture»: архитектурные характеристики, модульность, стили.
+- Собственные разборы того, как это ложится на фронтенд, API и хранилища.
+
+## Архитектура и инфраструктура
+
+Мысль Мартина: преждевременны все решения, которые не связаны с бизнес-требованиями. Фреймворк, база данных, веб-сервер, библиотека DI это детали. Хорошая архитектура не зависит от них и позволяет выбрать их как можно позже.
+
+Отсюда три понятия, которые легко смешать:
+
+<Figure caption="Архитектура задаёт границы, инфраструктура даёт средства, паттерны связывают одно с другим">
+<svg viewBox="0 0 560 260" width="560" height="260" role="img" aria-label="Архитектура сверху, инфраструктура снизу, паттерны между ними">
+  <rect x="10" y="14" width="540" height="74" rx="12" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="280" y="42" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Архитектура: границы и правила взаимодействия</text>
+  <text x="280" y="68" text-anchor="middle" fill="var(--text-muted)" font-size="13">какие слои есть, кто кого может вызывать, через какие абстракции</text>
+  <rect x="10" y="100" width="540" height="60" rx="12" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <text x="280" y="126" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Паттерны</text>
+  <text x="280" y="148" text-anchor="middle" fill="var(--text-muted)" font-size="13">Adapter, Command, Mediator, интерфейсы между слоями</text>
+  <rect x="10" y="172" width="540" height="74" rx="12" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="280" y="200" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Инфраструктура: средства</text>
+  <text x="280" y="226" text-anchor="middle" fill="var(--text-muted)" font-size="13">библиотеки, фреймворки, внешние системы, composition root</text>
+</svg>
+</Figure>
+
+- **Архитектура** это прежде всего границы и правила взаимодействия: какие ответственности выделены в слои, какие слои существуют и как они могут общаться (сверху вниз, между соседями, только через абстракции).
+- **Инфраструктура** это средства, которыми пользуется приложение: библиотеки, фреймворки, инструменты, внешние системы и composition root, который их собирает и связывает.
+- **Паттерны** связывают одно с другим. Одни организуют взаимодействие архитектурных слоёв (интерфейсы, Adapter, Command, Mediator), другие подключают инфраструктуру к архитектуре, не пуская её детали внутрь.
+
+## Карта раздела
+
+Раздел читается сверху вниз: от того, что такое архитектура, через свойства, которые от неё требуют, к её устройству и применению.
+
+| Группа | О чём | Страницы |
+| --- | --- | --- |
+| Основы | Что такое архитектура, роль архитектора, границы и бизнес-правила | <PageLink to="computer-science/software-architecture/foundations/architect" />, <PageLink to="computer-science/software-architecture/foundations/what-is-architecture" /> |
+| Модульность и компоненты | Cohesion, coupling, connascence, принципы компонентов, выделение компонентов | <PageLink to="computer-science/software-architecture/modularity/modularity" />, <PageLink to="computer-science/software-architecture/modularity/component-cohesion" />, <PageLink to="computer-science/software-architecture/modularity/component-coupling" />, <PageLink to="computer-science/software-architecture/modularity/component-based-thinking" /> |
+| Архитектурные характеристики | Что от системы требуют кроме функций, компромиссы, измерение, область действия | <PageLink to="computer-science/software-architecture/characteristics" />, <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" />, <PageLink to="computer-science/software-architecture/characteristics/identifying" />, <PageLink to="computer-science/software-architecture/characteristics/measuring" />, <PageLink to="computer-science/software-architecture/characteristics/scope" /> |
+| Структура кода | Слои, точки входа, Clean Architecture, MV* | <PageLink to="computer-science/software-architecture/structure/layers-and-levels" />, <PageLink to="computer-science/software-architecture/structure/entry-point" />, <PageLink to="computer-science/software-architecture/structure/clean-architecture" />, <PageLink to="computer-science/software-architecture/structure/mv-star" /> |
+| Стили архитектуры | Монолит и распределённые стили, их рейтинги | <PageLink to="computer-science/software-architecture/styles/architecture-styles" />, <PageLink to="computer-science/software-architecture/styles/layered-monolith" /> |
+| Сквозные оси | Темы, которые проходят через все слои и проектируются отдельно | <PageLink to="computer-science/software-architecture/axes/errors" />, <PageLink to="computer-science/software-architecture/axes/config" /> |
+| Прикладная архитектура | Как всё это выглядит во фронтенде, клиенте API и слое данных | <PageLink to="computer-science/software-architecture/applied/frontend" />, <PageLink to="computer-science/software-architecture/applied/api" />, <PageLink to="computer-science/software-architecture/applied/repository" /> |
+
+Связи между группами:
+
+- **Характеристики выбирают стиль.** Сначала находят три главные характеристики и их область действия (quantum), потом выбирают стиль, который их даёт.
+- **Модульность измеряет структуру.** Cohesion, coupling и connascence показывают, насколько код соответствует выбранной структуре, а fitness functions проверяют это автоматически.
+- **Структура кода и оси перпендикулярны.** Слои делят код по горизонтали, а ошибки и конфигурация проходят через все слои по вертикали и проектируются отдельно.
+
+## Материалы
+
+<Video url="https://www.youtube.com/watch?v=9-r0RuX0pqk" title="Every Front-End Architecture Pattern" />
+<Video url="https://www.youtube.com/watch?v=tHbrjCtNx7Q" title="Senior System Design Concepts" />
+
+Термины Мартина Фаулера, которые встречаются рядом с темой: [Event Sourcing](https://martinfowler.com/eaaDev/EventSourcing.html) (состояние как последовательность событий) и [CQRS](https://martinfowler.com/bliki/CQRS.html) (разные модели для записи и чтения).

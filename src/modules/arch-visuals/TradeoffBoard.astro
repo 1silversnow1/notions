@@ -1,0 +1,225 @@
+---
+/**
+ * Интерактивная доска компромиссов архитектурных характеристик.
+ * Ползунок задаёт приоритет характеристики (0 не важна … 3 primary). Расчёт в tradeoffs.ts:
+ * каждая связь conflict или synergy передаёт давление соседям, на круге видно, кто проседает,
+ * а список «Почему» объясняет каждое давление и называет источник (книга или открытые источники).
+ * Клик по узлу показывает все его связи без ползунков.
+ */
+import './arch-vis.css'
+import { CHARACTERISTICS, GROUPS, PRESETS } from './tradeoffs'
+
+interface Props {
+  /** id пресета, который включается при загрузке. */
+  preset?: string
+}
+const { preset = '' } = Astro.props
+const groups = Object.entries(GROUPS) as [keyof typeof GROUPS, string][]
+---
+
+<div class="arch-vis tradeoff" data-tradeoff data-preset={preset}>
+  <div class="arch-vis__bar">
+    <span class="arch-vis__label">Бизнес-требование</span>
+    <div class="arch-vis__chips" role="group" aria-label="Бизнес-требования из книги">
+      {PRESETS.filter((p) => p.kind === 'concern').map((p) => <button type="button" class="arch-vis__chip" data-preset-id={p.id}>{p.label}</button>)}
+    </div>
+    <span class="arch-vis__label">Домен</span>
+    <div class="arch-vis__chips" role="group" aria-label="Примеры доменов">
+      {PRESETS.filter((p) => p.kind === 'domain').map((p) => <button type="button" class="arch-vis__chip" data-preset-id={p.id}>{p.label}</button>)}
+      <button type="button" class="arch-vis__chip arch-vis__chip--reset" data-reset>Сбросить</button>
+    </div>
+    <p class="arch-vis__note" data-preset-note hidden></p>
+  </div>
+
+  <div class="tradeoff__body">
+    <div class="tradeoff__graph">
+      <svg viewBox="-70 -6 660 532" role="img" aria-label="Круг характеристик: красные связи конфликтуют, зелёные помогают" data-svg></svg>
+      <ul class="arch-vis__legend">
+        <li><span class="sw sw--bad"></span>conflict</li>
+        <li><span class="sw sw--good"></span>synergy</li>
+        <li><span class="sw sw--solid"></span>книга</li>
+        <li><span class="sw sw--dash"></span>открытые источники</li>
+      </ul>
+    </div>
+
+    <div class="tradeoff__controls">
+      {
+        groups.map(([g, title]) => (
+          <fieldset class="tradeoff__group">
+            <legend>{title}</legend>
+            {CHARACTERISTICS.filter((c) => c.group === g).map((c) => (
+              <div class="tradeoff__row" data-row={c.id}>
+                <label for={`tr-${c.id}`} class="tradeoff__name" title={c.hint}>
+                  {c.name}
+                </label>
+                <input id={`tr-${c.id}`} type="range" min="0" max="3" step="1" value="0" data-ctl={c.id} aria-describedby={`tr-${c.id}-p`} />
+                <output class="tradeoff__lvl" data-lvl={c.id}>—</output>
+                <span class="tradeoff__pressure" id={`tr-${c.id}-p`} data-p={c.id}>
+                  <span class="tradeoff__meter" data-meter />
+                </span>
+              </div>
+            ))}
+          </fieldset>
+        ))
+      }
+    </div>
+  </div>
+
+  <div class="tradeoff__out" aria-live="polite">
+    <p class="arch-vis__warn" data-warn hidden></p>
+    <div data-focus hidden></div>
+    <ol class="tradeoff__why" data-why></ol>
+  </div>
+</div>
+
+<script>
+  import { CHARACTERISTICS, GROUPS, PRESETS, RELATIONS, evaluate, relationsOf, type Levels, type Level } from './tradeoffs'
+
+  const LEVEL_NAME = ['—', 'tertiary', 'secondary', 'primary']
+  const byId = new Map(CHARACTERISTICS.map((c) => [c.id, c]))
+  const groupKeys = Object.keys(GROUPS)
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-tradeoff]')) {
+    const svg = root.querySelector<SVGSVGElement>('[data-svg]')!
+    const why = root.querySelector<HTMLElement>('[data-why]')!
+    const warn = root.querySelector<HTMLElement>('[data-warn]')!
+    const focusBox = root.querySelector<HTMLElement>('[data-focus]')!
+    const presetNote = root.querySelector<HTMLElement>('[data-preset-note]')!
+    const inputs = new Map([...root.querySelectorAll<HTMLInputElement>('[data-ctl]')].map((i) => [i.dataset.ctl!, i]))
+    let focus = ''
+
+    // Узлы по кругу, группа за группой
+    const C = 260
+    const R = 190
+    const pos = new Map<string, { x: number; y: number; a: number }>()
+    CHARACTERISTICS.forEach((c, i) => {
+      const a = (i / CHARACTERISTICS.length) * Math.PI * 2 - Math.PI / 2
+      pos.set(c.id, { x: C + R * Math.cos(a), y: C + R * Math.sin(a), a })
+    })
+
+    function levels(): Levels {
+      const out: Levels = {}
+      for (const [id, input] of inputs) out[id] = Number(input.value) as Level
+      return out
+    }
+
+    function draw() {
+      const lv = levels()
+      const ev = evaluate(lv)
+      const active = new Set(Object.entries(lv).filter(([, v]) => v > 0).map(([k]) => k))
+      let s = ''
+
+      // Связи: все тонко, активные (от поднятых или выбранного узла) ярко
+      for (const r of RELATIONS) {
+        const p = pos.get(r.a)!
+        const q = pos.get(r.b)!
+        const on = active.has(r.a) || active.has(r.b) || focus === r.a || focus === r.b
+        const cls = `edge ${r.sign < 0 ? 'edge--bad' : 'edge--good'} ${r.source === 'open' ? 'edge--open' : ''} ${on ? 'edge--on' : ''}`
+        s += `<path class="${cls}" stroke-width="${on ? r.weight * 1.6 : 1}" d="M${p.x},${p.y} Q${C},${C} ${q.x},${q.y}"/>`
+      }
+
+      // Узлы
+      for (const c of CHARACTERISTICS) {
+        const p = pos.get(c.id)!
+        const level = lv[c.id] ?? 0
+        const pr = ev.pressure[c.id]
+        const tone = pr < 0 ? 'node--bad' : pr > 0 ? 'node--good' : ''
+        const r = 9 + level * 4
+        const g = groupKeys.indexOf(c.group)
+        s += `<g class="node ${tone} ${level ? 'node--raised' : ''} ${focus === c.id ? 'node--focus' : ''}" data-node="${c.id}" tabindex="0" role="button" aria-label="${c.name}">`
+        s += `<circle class="node__dot node__dot--g${g}" cx="${p.x}" cy="${p.y}" r="${r}"/>`
+        if (level) s += `<text class="node__lvl" x="${p.x}" y="${p.y + 4}" text-anchor="middle">${level}</text>`
+        const lx = C + (R + 26 + level * 3) * Math.cos(p.a)
+        const ly = C + (R + 26 + level * 3) * Math.sin(p.a)
+        const anchor = Math.abs(Math.cos(p.a)) < 0.25 ? 'middle' : Math.cos(p.a) > 0 ? 'start' : 'end'
+        s += `<text class="node__name" x="${lx}" y="${ly + 4}" text-anchor="${anchor}">${c.name}</text>`
+        if (pr !== 0) s += `<text class="node__pr" x="${lx}" y="${ly + 19}" text-anchor="${anchor}">${pr > 0 ? '+' : ''}${pr}</text>`
+        s += `</g>`
+      }
+      svg.innerHTML = s
+
+      // Строки управления: уровень и шкала давления
+      const maxAbs = Math.max(6, ...Object.values(ev.pressure).map(Math.abs))
+      for (const c of CHARACTERISTICS) {
+        const level = lv[c.id] ?? 0
+        root.querySelector(`[data-lvl="${c.id}"]`)!.textContent = LEVEL_NAME[level]
+        const pr = ev.pressure[c.id]
+        const meter = root.querySelector<HTMLElement>(`[data-p="${c.id}"] [data-meter]`)!
+        meter.style.setProperty('--w', `${(Math.abs(pr) / maxAbs) * 50}%`)
+        meter.dataset.sign = pr < 0 ? 'bad' : pr > 0 ? 'good' : ''
+        meter.title = pr === 0 ? 'Нет давления' : `Давление ${pr > 0 ? '+' : ''}${pr}`
+        root.querySelector(`[data-row="${c.id}"]`)!.toggleAttribute('data-raised', level > 0)
+      }
+
+      // Предупреждение о числе primary
+      if (ev.primaries.length > 3) {
+        warn.hidden = false
+        warn.textContent = `Primary-характеристик ${ev.primaries.length}: ${ev.primaries.map((id) => byId.get(id)!.name).join(', ')}. Книга советует оставить три: каждая лишняя усложняет систему ещё до того, как решена задача домена.`
+      } else warn.hidden = true
+
+      // Почему: сначала связи между поднятыми характеристиками (настоящий конфликт), потом давление на остальные
+      const clash = ev.effects.filter((e) => e.sign < 0 && active.has(e.to) && e.from < e.to)
+      const rest = ev.effects.filter((e) => !active.has(e.to)).slice(0, 10)
+      const item = (e: (typeof ev.effects)[number], both = false) =>
+        `<li class="why ${e.sign < 0 ? 'why--bad' : 'why--good'}"><b>${byId.get(e.from)!.name} ${both ? '⟷' : '→'} ${byId.get(e.to)!.name}</b> <span class="why__amt">${e.amount > 0 ? '+' : ''}${both ? '' : e.amount}</span> <span class="badge badge--${e.source}">${e.source === 'book' ? 'книга' : 'открытые источники'}</span><span class="why__text">${esc(e.why)}</span></li>`
+      why.innerHTML =
+        (clash.length ? `<li class="why__head">Конфликты между выбранными</li>` + clash.map((e) => item(e, true)).join('') : '') +
+        (rest.length ? `<li class="why__head">Давление на остальные</li>` + rest.map((e) => item(e)).join('') : '') ||
+        `<li class="why__head">Поднимите ползунок или нажмите на характеристику на круге</li>`
+
+      // Режим изучения узла
+      if (focus) {
+        const c = byId.get(focus)!
+        const rel = relationsOf(focus)
+        const list = rel
+          .map((r) => {
+            const other = byId.get(r.a === focus ? r.b : r.a)!
+            return `<li class="why ${r.sign < 0 ? 'why--bad' : 'why--good'}"><b>${r.sign < 0 ? 'мешает' : 'помогает'}: ${other.name}</b> <span class="badge badge--${r.source}">${r.source === 'book' ? 'книга' : 'открытые источники'}</span><span class="why__text">${esc(r.why)}</span></li>`
+          })
+          .join('')
+        const comp = c.composite ? `<p class="arch-vis__note">Составная: ${c.composite.map((id) => byId.get(id)!.name).join(' + ')}.</p>` : ''
+        focusBox.hidden = false
+        focusBox.innerHTML = `<p class="focus__title"><b>${c.name}</b>: ${esc(c.hint)}</p>${comp}<ul class="tradeoff__why">${list}</ul>`
+      } else focusBox.hidden = true
+    }
+
+    function applyPreset(id: string) {
+      const p = PRESETS.find((x) => x.id === id)
+      if (!p) return
+      for (const [cid, input] of inputs) input.value = String(p.levels[cid] ?? 0)
+      presetNote.hidden = false
+      presetNote.textContent = p.note
+      root.querySelectorAll<HTMLElement>('[data-preset-id]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.presetId === id)))
+      focus = ''
+      draw()
+    }
+
+    root.querySelectorAll<HTMLElement>('[data-preset-id]').forEach((b) => b.addEventListener('click', () => applyPreset(b.dataset.presetId!)))
+    root.querySelector('[data-reset]')!.addEventListener('click', () => {
+      for (const input of inputs.values()) input.value = '0'
+      presetNote.hidden = true
+      root.querySelectorAll('[data-preset-id]').forEach((b) => b.setAttribute('aria-pressed', 'false'))
+      focus = ''
+      draw()
+    })
+    for (const input of inputs.values()) input.addEventListener('input', draw)
+
+    const pick = (t: EventTarget | null) => {
+      const node = (t as Element | null)?.closest?.('[data-node]') as HTMLElement | null
+      if (!node) return
+      focus = focus === node.dataset.node ? '' : node.dataset.node!
+      draw()
+    }
+    svg.addEventListener('click', (e) => pick(e.target))
+    svg.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault()
+        pick(e.target)
+      }
+    })
+
+    if (root.dataset.preset) applyPreset(root.dataset.preset)
+    else draw()
+  }
+</script>

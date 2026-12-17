@@ -1,0 +1,899 @@
+---
+title: API Architecture
+icon: 🔌
+order: 20
+status: draft
+description: "Как устроен клиент внешнего API (Transport Tool, Driver, Endpoint API Client, Gateway) и как контракт OpenAPI превращается в код."
+legend:
+  - role: a
+    label: "Конфигурация и composition root"
+  - role: b
+    label: "Приложение и домен"
+  - role: c
+    label: "Gateway и mapper"
+  - role: d
+    label: "Endpoint API Client и DTO"
+  - role: e
+    label: "Driver и ошибки транспорта"
+  - role: f
+    label: "Контракт и генерация"
+---
+
+Внешний API (HTTP, GraphQL, SOAP) это граница приложения: за ней чужая система со своими адресами, форматами и сбоями. Клиент API делится на слои, чтобы ни одна из этих подробностей не доходила до use case. Контракт описывает, что именно чужая система обещает.
+
+## URL
+
+URL состоит из двух частей с разной ответственностью. Они меняются по разным причинам и принадлежат разным слоям.
+
+| Часть | Пример | Вопрос | Что это в архитектуре |
+| --- | --- | --- | --- |
+| Base URL | `https://api.example.com` | Куда вообще подключаться? | Конфигурация подключения, того же рода, что `postgres://…` или `redis://…` |
+| Path | `/users/:id`, `/auth/login` | Куда стучаться внутри этой системы? | Адресация внутри чужого API, часть его предметной области |
+
+Аналогия с базой данных. Connection string это base URL: он зависит от окружения (локально, staging, production) и приходит снаружи. Таблицы и колонки это path: они зависят от устройства самой системы и меняются только вместе с ней.
+
+```ts title="Две части URL" role="a"
+// Конфигурация подключения: своя в каждом окружении, читается один раз в composition root
+const baseUrl = 'https://api.example.com' // process.env.API_URL, import.meta.env.VITE_API_URL
+
+// Адресация: одна на все окружения, живёт рядом с описанием формы ответа
+const path = `/users/${id}`
+
+// Склеивает их Driver, ни один вызывающий код не собирает полный URL сам
+```
+
+<Note title="Откуда приходит конфигурация">Base URL, таймаут и заголовок авторизации не лежат в Driver константами. Они создаются в composition root и передаются в Driver готовым объектом. Как конфигурация доходит до слоёв и почему её читают в одном месте, описано на странице <PageLink to="computer-science/software-architecture/axes/config" />, а сам composition root на странице <PageLink to="computer-science/software-architecture/structure/entry-point" />.</Note>
+
+## Слои клиента API
+
+### Простая версия
+
+Начинается всё с одного объекта на axios. Он делает всё сразу: знает base URL, пути, форму ответа и вытаскивает заголовок пагинации.
+
+```ts title="api.ts" role="d"
+import axios from 'axios'
+
+export const api = axios.create({ baseURL: import.meta.env.VITE_API_URL })
+```
+
+```ts title="usersApi.ts" role="d"
+import { api } from './api'
+
+export type User = { id: string; username: string; age: number }
+
+export const usersApi = {
+  getUsers: ({ page, limit }: { page: number; limit: number }) =>
+    api
+      .get<User[]>('/users', { params: { _page: page, _limit: limit } })
+      .then((res) => ({
+        data: res.data,
+        total: Number(res.headers['x-total-count'] ?? 0), // форма ответа бэкенда просочилась в приложение
+      })),
+  createUser: (user: Omit<User, 'id'>) => api.post<User>('/users', user).then((res) => res.data),
+  deleteUser: (id: string) => api.delete<User>(`/users/${id}`).then((res) => res.data),
+}
+```
+
+Для небольшого приложения этого достаточно. Слои появляются не заранее, а когда возникает конкретная боль.
+
+| Что случилось | Какой слой выделяется |
+| --- | --- |
+| Таймаут, токен или обработка сетевых ошибок понадобились в каждом запросе | Driver |
+| Пути и форма ответа разъехались по компонентам | Endpoint API Client с DTO |
+| Бэкенд называет поля иначе, чем нужно приложению, или отдаёт данные не так, как нужно сценарию | Gateway с mapper |
+| Тест use case приходится запускать с сетью, или транспорт меняется (REST на GraphQL) | Порт приложения и Gateway, который его реализует |
+
+### Пять слоёв
+
+<Figure caption="Слои клиента API: каждый знает только соседа снизу, конфигурация приходит в Driver из composition root">
+<svg viewBox="0 0 430 430" width="430" height="430" role="img" aria-label="Use case, Gateway, Endpoint API Client, Driver, Transport Tool, Backend и composition root">
+<defs><marker id="ar-api" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="10" y="10" width="250" height="56" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+<text x="135" y="35" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Use case</text>
+<text x="135" y="53" text-anchor="middle" fill="var(--text-muted)" font-size="12">Сценарий приложения</text>
+<path d="M135 66V80" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-api)"/>
+<rect x="10" y="80" width="250" height="56" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+<text x="135" y="105" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Gateway</text>
+<text x="135" y="123" text-anchor="middle" fill="var(--text-muted)" font-size="12">Порт приложения, mapper</text>
+<path d="M135 136V150" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-api)"/>
+<rect x="10" y="150" width="250" height="56" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+<text x="135" y="175" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Endpoint API Client</text>
+<text x="135" y="193" text-anchor="middle" fill="var(--text-muted)" font-size="12">Пути и DTO</text>
+<path d="M135 206V220" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-api)"/>
+<rect x="10" y="220" width="250" height="56" rx="8" fill="none" stroke="var(--role-e)" stroke-width="2"/>
+<text x="135" y="245" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Driver</text>
+<text x="135" y="263" text-anchor="middle" fill="var(--text-muted)" font-size="12">Base URL, токен, ошибки</text>
+<path d="M135 276V290" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-api)"/>
+<rect x="10" y="290" width="250" height="56" rx="8" fill="none" stroke="var(--border-strong)" stroke-width="2"/>
+<text x="135" y="315" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Transport Tool</text>
+<text x="135" y="333" text-anchor="middle" fill="var(--text-muted)" font-size="12">axios, fetch</text>
+<path d="M135 346V360" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-api)"/>
+<rect x="10" y="360" width="250" height="56" rx="8" fill="none" stroke="var(--border-strong)" stroke-width="2" stroke-dasharray="5 4"/>
+<text x="135" y="385" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Backend</text>
+<text x="135" y="403" text-anchor="middle" fill="var(--text-muted)" font-size="12">Внешний API</text>
+<rect x="290" y="188" width="130" height="104" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+<text x="355" y="212" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Composition root</text>
+<text x="355" y="236" text-anchor="middle" fill="var(--text-muted)" font-size="12">baseUrl</text>
+<text x="355" y="254" text-anchor="middle" fill="var(--text-muted)" font-size="12">timeoutMs</text>
+<text x="355" y="272" text-anchor="middle" fill="var(--text-muted)" font-size="12">getToken</text>
+<path d="M290 248H262" stroke="var(--role-a)" stroke-width="1.5" marker-end="url(#ar-api)"/>
+</svg>
+</Figure>
+
+Каждый слой отвечает на свой вопрос и знает только о соседе снизу.
+
+| Слой | Вопрос | Что знает | Чего не знает |
+| --- | --- | --- | --- |
+| Transport Tool | Чем отправить байты? | Протокол | Что-либо о приложении. Это инструмент (`fetch`, `axios`, `graphql-request`, SOAP-библиотека), а не слой архитектуры |
+| Driver | Как технически делать запросы? | Base URL, таймаут, заголовок авторизации, retry, нормализация ошибок транспорта | Какие бывают endpoint и что значит ответ |
+| Endpoint API Client (HTTP DAO) | Куда и в каком формате стучаться? | Пути, методы, DTO, GraphQL-запросы, SOAP-envelope | Domain-сущности и use case |
+| Gateway | Что приложению нужно от внешней системы? | Порт приложения, mapper из DTO в сущность, смысл ответов (404 значит «пользователя нет») | Что за транспорт под ним |
+| Use case | Какой сценарий выполняется? | Порт Gateway и сущности | Что Gateway ходит по сети |
+
+Endpoint API Client чаще всего пропускают и пишут Gateway прямо поверх Driver. Это работает, пока в Gateway помещаются и адреса, и mapper. Когда один и тот же endpoint нужен двум Gateway, либо транспорт может смениться, клиент выделяется отдельно.
+
+Gateway реализует интерфейс, который объявлен в слое приложения. Поэтому зависимость направлена от инфраструктуры к приложению, а не наоборот, как в <PageLink to="computer-science/software-architecture/structure/clean-architecture" />. Если порт Gateway выглядит как коллекция сущностей (`get`, `save`, `remove`), такой Gateway называют Repository. Если порт описывает потребности одного сценария (`verifyCredentials`, `chargePayment`), это обычный Gateway. Разница разобрана на странице <PageLink to="computer-science/software-architecture/applied/repository" />.
+
+### Код слоёв
+
+Запрос «профиль пользователя» проходит через все слои. Домен, порт и use case вверху, Gateway посередине, два Driver (axios и fetch) внизу. Выбирает Driver composition root.
+
+<Files>
+
+<FileKind name="domain" title="domain и application">
+
+**domain** и **application** это слои, которые ничего не знают про сеть. Сущность описывает, что такое пользователь для приложения. Порт описывает, что приложению нужно от внешней системы. Use case использует только порт.
+
+</FileKind>
+
+<FileKind name="gateway" title="Gateway и mapper">
+
+**Gateway** реализует порт приложения поверх Endpoint API Client. **Mapper** переводит DTO (форму ответа бэкенда) в сущность (форму, нужную приложению). Оба лежат в инфраструктуре и знают, что смысл ответа 404 для приложения «пользователя нет».
+
+</FileKind>
+
+<FileKind name="client" title="Endpoint API Client">
+
+**Endpoint API Client** знает адреса и формы ответа внешнего API: пути, методы, DTO. Токены, таймауты и base URL ему не видны: он получает готовый Driver.
+
+</FileKind>
+
+<FileKind name="driver" title="Driver">
+
+**Driver** обёртка над Transport Tool. Здесь одно место для base URL, таймаута, заголовка авторизации и нормализации ошибок. Два Driver (axios и fetch) реализуют один интерфейс `HttpDriver`, поэтому Endpoint API Client менять не приходится.
+
+</FileKind>
+
+<FileKind name="errors" title="Ошибки транспорта">
+
+**ApiError** единый вид ошибки, которую видит всё выше Driver. Исходные `AxiosError` и `Response` дальше границы Driver не уходят. Как ошибки обрабатываются по слоям, описано на странице <PageLink to="computer-science/software-architecture/axes/errors" />.
+
+</FileKind>
+
+<FileKind name="config" title="Конфигурация и composition root">
+
+**ApiConfig** описание подключения, **composition root** единственное место, где читается окружение и собираются слои. Gateway и Endpoint API Client про окружение не знают.
+
+</FileKind>
+
+<File path="src/domain/User.ts" kind="domain">
+
+Сущность. Поля названы так, как нужно приложению, а не бэкенду (`name` вместо `full_name`).
+
+```ts role="b"
+export type User = {
+  id: string
+  email: string
+  name: string
+  isActive: boolean
+}
+```
+
+</File>
+
+<File path="src/application/ports/UserProfileGateway.ts" kind="domain">
+
+Порт. Use case знает только этот контракт.
+
+```ts role="b"
+import type { User } from '../../domain/User.ts'
+
+export interface UserProfileGateway {
+  getById(userId: string): Promise<User | null>
+}
+```
+
+</File>
+
+<File path="src/application/use-cases/GetUserProfile.ts" kind="domain">
+
+Use case. Про HTTP, URL и DTO он не знает ничего: `null` из порта означает бизнес-факт «пользователя нет».
+
+```ts role="b"
+import type { UserProfileGateway } from '../ports/UserProfileGateway.ts'
+import type { User } from '../../domain/User.ts'
+
+export class GetUserProfile {
+  private readonly gateway: UserProfileGateway
+
+  constructor(gateway: UserProfileGateway) {
+    this.gateway = gateway
+  }
+
+  async execute(userId: string): Promise<User> {
+    const user = await this.gateway.getById(userId)
+    if (!user) throw new Error(`User ${userId} not found`)
+    return user
+  }
+}
+```
+
+</File>
+
+<File path="src/infra/api/users/HttpUserProfileGateway.ts" kind="gateway">
+
+Gateway решает, что значит 404 для приложения. `ApiError` с видом `not-found` превращается в `null`, любая другая ошибка идёт дальше без изменений.
+
+```ts role="c"
+import type { UserProfileGateway } from '../../../application/ports/UserProfileGateway.ts'
+import type { User } from '../../../domain/User.ts'
+import { ApiError } from '../errors.ts'
+import type { UsersApiClient } from './UsersApiClient.ts'
+import { userFromDto } from './userMapper.ts'
+
+export class HttpUserProfileGateway implements UserProfileGateway {
+  private readonly client: UsersApiClient
+
+  constructor(client: UsersApiClient) {
+    this.client = client
+  }
+
+  async getById(userId: string): Promise<User | null> {
+    try {
+      return userFromDto(await this.client.getById(userId))
+    } catch (e) {
+      if (e instanceof ApiError && e.kind === 'not-found') return null
+      throw e
+    }
+  }
+}
+```
+
+</File>
+
+<File path="src/infra/api/users/userMapper.ts" kind="gateway">
+
+Mapper. Единственное место, где `full_name` становится `name`. Если бэкенд переименует поле, меняется эта функция и DTO, а приложение не замечает.
+
+```ts role="c"
+import type { User } from '../../../domain/User.ts'
+import type { UserDto } from './UsersApiClient.ts'
+
+export function userFromDto(dto: UserDto): User {
+  return { id: dto.id, email: dto.email, name: dto.full_name, isActive: dto.active }
+}
+```
+
+</File>
+
+<File path="src/infra/api/users/UsersApiClient.ts" kind="client">
+
+Адрес `/users/:id` и форма ответа. Клиент получает `HttpDriver`, то есть интерфейс, а не axios.
+
+```ts role="d"
+import type { HttpDriver } from '../http/HttpDriver.ts'
+
+// DTO: форма данных так, как её отдаёт внешний API
+export type UserDto = {
+  id: string
+  email: string
+  full_name: string
+  active: boolean
+}
+
+export class UsersApiClient {
+  private readonly driver: HttpDriver
+
+  constructor(driver: HttpDriver) {
+    this.driver = driver
+  }
+
+  async getById(id: string): Promise<UserDto> {
+    const res = await this.driver.request<UserDto>({ method: 'GET', path: `/users/${encodeURIComponent(id)}` })
+    return res.data
+  }
+}
+```
+
+</File>
+
+<File path="src/infra/api/http/HttpDriver.ts" kind="driver">
+
+Контракт Driver. Всё, что выше, зависит от него, а не от конкретной библиотеки.
+
+```ts role="e"
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+
+// path относительный: base URL добавляет Driver
+export type HttpRequest = {
+  method: HttpMethod
+  path: string
+  query?: Record<string, string | number | undefined>
+  body?: unknown
+}
+
+export type HttpResponse<T> = {
+  status: number
+  data: T
+  headers: Record<string, string>
+}
+
+export interface HttpDriver {
+  request<T>(req: HttpRequest): Promise<HttpResponse<T>>
+}
+```
+
+</File>
+
+<File path="src/infra/api/http/AxiosDriver.ts" kind="driver">
+
+Driver на axios. Base URL, таймаут и токен приходят из `config`. Все ошибки axios превращаются в `ApiError` на границе: выше этого файла `AxiosError` не существует.
+
+```ts role="e"
+import axios from 'axios'
+import type { ApiConfig } from '../ApiConfig.ts'
+import { ApiError, kindFromStatus } from '../errors.ts'
+import type { HttpDriver } from './HttpDriver.ts'
+
+export function createAxiosDriver(config: ApiConfig): HttpDriver {
+  const client = axios.create({ baseURL: config.baseUrl, timeout: config.timeoutMs })
+
+  // Заголовок авторизации ставится здесь, Endpoint API Client про токен не знает
+  client.interceptors.request.use((req) => {
+    const token = config.getToken()
+    if (token) req.headers.set('Authorization', `Bearer ${token}`)
+    return req
+  })
+
+  return {
+    async request({ method, path, query, body }) {
+      try {
+        // axios сам бросает исключение на любой статус вне 2xx
+        const res = await client.request({ method, url: path, params: query, data: body })
+        const headers = Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, String(v)]))
+        return { status: res.status, data: res.data, headers }
+      } catch (e) {
+        throw toApiError(e)
+      }
+    },
+  }
+}
+
+function toApiError(e: unknown): ApiError {
+  if (axios.isAxiosError(e)) {
+    if (e.response) return new ApiError(kindFromStatus(e.response.status), e.message, e.response.status)
+    if (e.code === 'ECONNABORTED' || e.code === 'ETIMEDOUT') return new ApiError('timeout', e.message)
+    return new ApiError('network', e.message)
+  }
+  return new ApiError('network', String(e))
+}
+```
+
+</File>
+
+<File path="src/infra/api/http/FetchDriver.ts" kind="driver">
+
+Driver на `fetch`: тот же интерфейс, другой инструмент. У `fetch` нет таймаута и нет исключения на 404 или 500, поэтому и то и другое Driver делает сам. Axios это умеет из коробки, и это главная причина держать различие внутри Driver, а не в коде выше.
+
+```ts role="e"
+import type { ApiConfig } from '../ApiConfig.ts'
+import { ApiError, kindFromStatus } from '../errors.ts'
+import type { HttpDriver } from './HttpDriver.ts'
+
+export function createFetchDriver(config: ApiConfig): HttpDriver {
+  return {
+    async request({ method, path, query, body }) {
+      const url = new URL(config.baseUrl.replace(/\/$/, '') + path)
+      for (const [key, value] of Object.entries(query ?? {})) {
+        if (value !== undefined) url.searchParams.set(key, String(value))
+      }
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      const token = config.getToken()
+      if (token) headers.Authorization = `Bearer ${token}`
+
+      let res: Response
+      try {
+        res = await fetch(url, {
+          method,
+          headers,
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(config.timeoutMs), // таймаут у fetch задаёт сигнал
+        })
+      } catch (e) {
+        const isTimeout = e instanceof DOMException && e.name === 'TimeoutError'
+        throw new ApiError(isTimeout ? 'timeout' : 'network', String(e))
+      }
+
+      // fetch не бросает исключение на 404 и 500: статус проверяется вручную
+      if (!res.ok) throw new ApiError(kindFromStatus(res.status), `HTTP ${res.status}`, res.status)
+
+      return { status: res.status, data: await res.json(), headers: Object.fromEntries(res.headers) }
+    },
+  }
+}
+```
+
+</File>
+
+<File path="src/infra/api/errors.ts" kind="errors">
+
+Единый вид ошибки. Вид (`kind`) отвечает на вопрос «что делать дальше» (повторить, разлогинить, показать «не найдено»), статус остаётся для логов.
+
+```ts role="e"
+export type ApiErrorKind = 'network' | 'timeout' | 'unauthorized' | 'forbidden' | 'not-found' | 'client' | 'server'
+
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind
+  readonly status: number | null
+
+  constructor(kind: ApiErrorKind, message: string, status: number | null = null) {
+    super(message)
+    this.name = 'ApiError'
+    this.kind = kind
+    this.status = status
+  }
+}
+
+export function kindFromStatus(status: number): ApiErrorKind {
+  if (status === 401) return 'unauthorized'
+  if (status === 403) return 'forbidden'
+  if (status === 404) return 'not-found'
+  return status >= 500 ? 'server' : 'client'
+}
+```
+
+</File>
+
+<File path="src/infra/api/ApiConfig.ts" kind="config">
+
+Конфигурация подключения. Токен передаётся функцией, а не строкой: после refresh он меняется, и Driver должен каждый раз читать актуальный. Объект неизменяемый, поэтому ни один слой не может «подкрутить» base URL на лету.
+
+```ts role="a"
+export type ApiConfig = {
+  readonly baseUrl: string // куда подключаться
+  readonly timeoutMs: number // сколько ждать ответ
+  readonly getToken: () => string | null // откуда брать актуальный токен
+}
+```
+
+</File>
+
+<File path="src/main/compositionRoot.ts" kind="config">
+
+Composition root. Единственное место, где читается окружение, создаётся `ApiConfig` и выбираются реализации. Смена axios на fetch это одно значение `HTTP_DRIVER`.
+
+```ts role="a"
+import { GetUserProfile } from '../application/use-cases/GetUserProfile.ts'
+import type { ApiConfig } from '../infra/api/ApiConfig.ts'
+import { createAxiosDriver } from '../infra/api/http/AxiosDriver.ts'
+import { createFetchDriver } from '../infra/api/http/FetchDriver.ts'
+import { HttpUserProfileGateway } from '../infra/api/users/HttpUserProfileGateway.ts'
+import { UsersApiClient } from '../infra/api/users/UsersApiClient.ts'
+
+export type Env = { API_URL: string; API_TIMEOUT_MS?: string; HTTP_DRIVER?: 'axios' | 'fetch' }
+
+export function createApp(env: Env, getToken: () => string | null) {
+  const config: ApiConfig = {
+    baseUrl: env.API_URL,
+    timeoutMs: Number(env.API_TIMEOUT_MS ?? 5000),
+    getToken,
+  }
+
+  const driver = env.HTTP_DRIVER === 'fetch' ? createFetchDriver(config) : createAxiosDriver(config)
+  const gateway = new HttpUserProfileGateway(new UsersApiClient(driver))
+
+  return { getUserProfile: new GetUserProfile(gateway), driver }
+}
+```
+
+</File>
+
+</Files>
+
+Код запущен против локального HTTP-сервера, для обоих Driver результат одинаковый (axios 1.x, Node.js 26).
+
+| Что отвечает сервер | Что видит use case |
+| --- | --- |
+| 200 с JSON | `User` с полями `id`, `email`, `name`, `isActive` |
+| 404 | Gateway вернул `null`, use case бросил «User not found» |
+| 500 | `ApiError` с видом `server` и статусом 500 |
+| Ответ дольше таймаута | `ApiError` с видом `timeout` |
+| Сервер недоступен | `ApiError` с видом `network` |
+
+### Другой транспорт под тем же портом
+
+Когда транспорт меняется (REST на GraphQL), use case и порт остаются теми же. Новый Gateway реализует тот же порт, а нижние слои заменяются целиком.
+
+<Tabs>
+<Tab label="HTTP">
+
+```ts title="HttpUserProfileGateway.ts" role="c"
+// Endpoint API Client знает путь и DTO, Gateway переводит DTO в User
+async getById(userId: string): Promise<User | null> {
+  try {
+    return userFromDto(await this.client.getById(userId)) // GET /users/:id
+  } catch (e) {
+    if (e instanceof ApiError && e.kind === 'not-found') return null
+    throw e
+  }
+}
+```
+
+</Tab>
+<Tab label="GraphQL">
+
+```ts title="GraphqlUserProfileGateway.ts" role="c"
+const GET_USER = `query GetUser($id: ID!) { user(id: $id) { id email fullName active } }`
+
+type GetUserData = { data: { user: { id: string; email: string; fullName: string; active: boolean } | null } }
+
+// Тот же порт UserProfileGateway, тот же Driver: все запросы идут POST на /graphql
+export class GraphqlUserProfileGateway implements UserProfileGateway {
+  private readonly driver: HttpDriver
+
+  constructor(driver: HttpDriver) {
+    this.driver = driver
+  }
+
+  async getById(userId: string): Promise<User | null> {
+    const res = await this.driver.request<GetUserData>({
+      method: 'POST',
+      path: '/graphql',
+      body: { query: GET_USER, variables: { id: userId } },
+    })
+    const u = res.data.data.user // для GraphQL «нет пользователя» это null в ответе 200, а не 404
+    return u && { id: u.id, email: u.email, name: u.fullName, isActive: u.active }
+  }
+}
+```
+
+</Tab>
+</Tabs>
+
+Один и тот же вопрос («пользователя нет») в REST выражается статусом 404, а в GraphQL значением `null` внутри ответа 200. Смысл ответа решает Gateway, поэтому use case остаётся неизменным.
+
+### Раскладка папок
+
+Gateway, клиенты и mapper можно группировать двумя способами. Выбор тот же, что между domain partitioning и technical partitioning из <PageLink to="computer-science/software-architecture/styles/architecture-styles" />.
+
+<Tabs>
+<Tab label="По предметной области">
+
+```txt
+src/infra/api/
+├── core/                  # ApiConfig, ApiError, интерфейсы транспорта
+├── http/                  # Driver для HTTP
+├── users/
+│   ├── UsersApiClient.ts  # Endpoint API Client + DTO
+│   ├── userMapper.ts
+│   └── HttpUserProfileGateway.ts
+└── auth/
+    ├── AuthApiClient.ts
+    ├── authMapper.ts
+    └── HttpUserAuthGateway.ts
+```
+
+Всё, что относится к `users`, лежит в одной папке: чтобы поменять способ получения профиля, открывается одно место. Платой становится то, что транспорт (HTTP, GraphQL) не виден в структуре.
+
+</Tab>
+<Tab label="По технической роли">
+
+```txt
+src/infra/api/
+├── clients/               # UsersApiClient.ts, AuthApiClient.ts
+├── gateways/              # HttpUserProfileGateway.ts, HttpUserAuthGateway.ts
+├── mappers/               # userMapper.ts, authMapper.ts
+└── dtos/                  # UserDto.ts, AuthLoginDto.ts
+```
+
+Видно, какие бывают слои, но одна функциональность размазана по четырём папкам. Подходит, когда слоёв мало, а транспортов несколько и нужно видеть, чем они различаются.
+
+</Tab>
+<Tab label="По транспорту">
+
+```txt
+src/infra/api/
+├── core/                  # ApiConfig, ApiError
+├── http/
+│   ├── drivers/           # AxiosDriver.ts, FetchDriver.ts
+│   └── users/             # UsersApiClient.ts, userMapper.ts, HttpUserProfileGateway.ts
+└── graphql/
+    ├── client/            # GraphqlClient.ts
+    └── users/             # GetUserQuery.ts, userMapper.ts, GraphqlUserProfileGateway.ts
+```
+
+Две реализации одного порта лежат рядом и отличаются только папкой. Выбор между ними делает composition root.
+
+</Tab>
+</Tabs>
+
+### Слой данных в React
+
+Над Gateway стоит слой, который знает про состояние интерфейса: React Query, RTK Query или собственный хук. Он вызывает use case и хранит результат в кэше, а про Driver, URL и DTO не знает.
+
+```tsx title="useUserProfile.ts" role="b"
+import { useQuery } from '@tanstack/react-query'
+import { app } from '../main/app' // результат createApp(), собранный в composition root
+
+export function useUserProfile(userId: string) {
+  return useQuery({
+    queryKey: ['user-profile', userId],
+    queryFn: () => app.getUserProfile.execute(userId), // use case → Gateway → Endpoint API Client → Driver
+  })
+}
+```
+
+## Контракт API
+
+Контракт это описание того, что внешняя система обещает. Для REST стандартом стал OpenAPI (прежнее название Swagger). По нему получают документацию, типы и клиент, поэтому изменение на бэкенде видно в компиляторе, а не в браузере.
+
+### Сущности
+
+| Сущность | Что это |
+| --- | --- |
+| OpenAPI spec | Файл `openapi.yaml` или `openapi.json`: источник истины о контракте |
+| Swagger UI | Визуальная документация и песочница: показывает spec и позволяет отправлять запросы |
+| Swagger Editor | Редактор и валидатор самого spec |
+| Code generator | Инструмент, который по spec создаёт код: DTO, клиент, хуки |
+
+### Путь изменения контракта
+
+<Flow
+  lanes={[
+    { id: 'b', label: 'Backend', where: 'Бэкенд-команда', role: 'b' },
+    { id: 'f', label: 'Spec', where: 'OpenAPI spec', role: 'f' },
+    { id: 'g', label: 'Generator', where: 'Frontend-репозиторий', role: 'd' },
+    { id: 'c', label: 'App', where: 'Код приложения и CI', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'change',
+      label: 'Контракт изменился',
+      steps: [
+        { lane: 'b', t: 'endpoint', h: 'Бэкенд меняет API', p: 'Добавляет поле или endpoint и обновляет spec. Spec лежит в репозитории (<code>contracts/openapi.yaml</code>) или отдаётся по адресу (<code>/openapi.json</code>).' },
+        { lane: 'f', t: 'openapi.yaml', h: 'Spec становится источником истины', p: 'Фронтенд открывает Swagger UI, чтобы понять изменение, и читает тот же файл генератором.' },
+        { lane: 'g', t: 'generate:api', h: 'Разработчик запускает генерацию', p: 'Генератор читает spec и создаёт DTO, клиент или хуки по своему конфигу.' },
+        { lane: 'c', t: 'commit', h: 'Сгенерированные файлы коммитятся', p: 'Разница в сгенерированных файлах видна в pull request вместе с изменением кода приложения.' },
+        { lane: 'c', t: 'CI + tsc', h: 'CI проверяет актуальность', p: 'CI запускает генерацию ещё раз и падает, если файлы в репозитории отличаются от результата. Сборка TypeScript падает там, где код приложения не совпадает с новыми типами.' },
+      ],
+    },
+  ]}
+/>
+
+### Откуда берётся spec
+
+<Tabs>
+<Tab label="Spec-first">
+
+Spec пишут руками раньше кода. Бэкенд реализует API по нему, фронтенд генерирует типы и клиент из него же и может работать параллельно, не дожидаясь готового бэкенда.
+
+```yaml title="contracts/openapi.yaml" role="f"
+openapi: 3.0.3
+info:
+  title: Users API
+  version: 1.0.0
+paths:
+  /users/{id}:
+    get:
+      operationId: getUser
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Профиль пользователя
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserDto' }
+        '404':
+          description: Пользователя нет
+components:
+  schemas:
+    UserDto:
+      type: object
+      required: [id, email, full_name, active]
+      properties:
+        id: { type: string }
+        email: { type: string }
+        full_name: { type: string }
+        active: { type: boolean }
+```
+
+Spec редактируют в Swagger Editor, в Postman или как обычный YAML.
+
+- **Даёт:** контракт согласован до реализации, расхождения видны на review spec, а не при интеграции.
+- **Ломается:** spec и реализация расходятся, если нет проверки на стороне бэкенда (валидатор ответов или contract tests). Пока ничто их не сравнивает, spec врёт так же легко, как комментарий.
+
+</Tab>
+<Tab label="Code-first">
+
+Spec порождается из кода бэкенда: фреймворк читает маршруты, DTO и аннотации и собирает `openapi.json`.
+
+```ts title="users/user.dto.ts (NestJS)" role="f"
+import { ApiProperty } from '@nestjs/swagger'
+
+export class UserDto {
+  @ApiProperty() id!: string
+  @ApiProperty() email!: string
+  @ApiProperty({ name: 'full_name' }) fullName!: string
+  @ApiProperty() active!: boolean
+}
+```
+
+```ts title="main.ts (NestJS)" role="f"
+import { writeFileSync } from 'node:fs'
+import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger'
+
+const document = SwaggerModule.createDocument(app, new DocumentBuilder().setTitle('Users API').build())
+writeFileSync('openapi.json', JSON.stringify(document)) // Swagger UI отдаётся из того же документа
+```
+
+Для NestJS это `@nestjs/swagger`, для Express `swagger-jsdoc`, `tsoa` или `zod-to-openapi`.
+
+- **Даёт:** spec не может отстать от кода, потому что получается из него.
+- **Ломается:** контракт появляется только после реализации, поэтому фронтенд ждёт бэкенд. Изменение кода случайно меняет контракт, и это заметно лишь по разнице в сгенерированных файлах.
+
+</Tab>
+</Tabs>
+
+### Когда генерируется код
+
+<Toggles>
+<Toggle title="Вручную при разработке, результат коммитится" sub="Самый частый способ">
+
+Разработчик подтягивает свежий spec, запускает генерацию, и сгенерированные файлы входят в pull request.
+
+```json title="package.json" role="f"
+{
+  "scripts": {
+    "generate:api": "openapi-typescript ./contracts/openapi.yaml -o src/shared/api/generated/schema.ts"
+  }
+}
+```
+
+Разница в сгенерированных файлах попадает на review, поэтому изменение контракта видно вместе с кодом, который на него реагирует.
+
+</Toggle>
+<Toggle title="В CI как проверка" sub="Не создаёт код, только сверяет">
+
+CI запускает ту же генерацию и сравнивает результат с закоммиченным. Если они отличаются, сборка падает. CI не коммитит сгенерированный код обратно в pull request: перегенерирует и коммитит разработчик.
+
+```bash
+npm run generate:api
+git diff --exit-code src/shared/api/generated # ненулевой код, если файлы устарели
+```
+
+</Toggle>
+<Toggle title="При сборке, без коммита" sub="Чище репозиторий, но нет diff на review">
+
+```bash
+npm install
+npm run generate:api
+npm run build
+```
+
+Сгенерированные файлы лежат в `.gitignore`. Репозиторий чище, но изменение контракта не видно на review, а генерация требует доступа к spec на каждой сборке.
+
+</Toggle>
+<Toggle title="Контрактный пакет" sub="Спека и клиент публикуются как npm-пакет">
+
+Контракт меняется на бэкенде, пакет генерируется и публикуется, фронтенд обновляет версию.
+
+```bash
+npm install @your-scope/api-client@latest
+```
+
+Версия пакета становится версией контракта: несовместимые изменения видны как major.
+
+</Toggle>
+</Toggles>
+
+### Генераторы
+
+| Инструмент | Что генерирует | Для чего |
+| --- | --- | --- |
+| OpenAPI Generator (`openapi-generator-cli`) | Модели, клиенты на TypeScript (axios, fetch, Angular), серверные заглушки, документацию | Полный клиент, когда нужны разные языки или готовый Angular-клиент |
+| `openapi-typescript` | Только типы: `paths`, `components` | Типы без рантайма, поверх своего Driver или `openapi-fetch` |
+| Orval | Типы, функции клиента, хуки React Query и SWR, моки MSW, схемы Zod | Приложение на React Query и SWR, где хуки не пишутся вручную |
+| `@rtk-query/codegen-openapi` | Endpoint-ы RTK Query: хуки вроде `useGetUsersQuery()` | Приложение на Redux Toolkit |
+
+Сгенерированный код занимает часть слоёв, но не все. Сверху остаётся то, что генератор знать не может.
+
+| Что сгенерировано | Какой слой заменяет | Что остаётся писать |
+| --- | --- | --- |
+| Типы схем | DTO | Mapper в сущность |
+| Клиент с функциями по endpoint-ам | Endpoint API Client | Gateway, который реализует порт приложения |
+| Хуки React Query или RTK Query | Endpoint API Client и слой данных одновременно | Gateway, если интерфейс должен знать только домен, а не DTO |
+
+Типы, сгенерированные `openapi-typescript`, становятся DTO. Клиент `openapi-fetch` принимает Base URL снаружи, как и любой Driver: конфигурация приходит из composition root, а не из сгенерированных файлов.
+
+```ts title="users/UsersApiClient.ts" role="d"
+import createClient from 'openapi-fetch'
+import type { components, paths } from '../../shared/api/generated/schema'
+import type { ApiConfig } from '../ApiConfig'
+import { ApiError, kindFromStatus } from '../errors'
+
+// DTO больше не пишется руками: он следует за spec
+export type UserDto = components['schemas']['UserDto']
+
+export function createUsersApiClient(config: ApiConfig) {
+  // baseUrl приходит из composition root, а не из сгенерированного кода
+  const client = createClient<paths>({ baseUrl: config.baseUrl })
+
+  return {
+    async getById(id: string): Promise<UserDto | null> {
+      const { data, response } = await client.GET('/users/{id}', { params: { path: { id } } })
+      if (response.status === 404) return null
+      if (!data) throw new ApiError(kindFromStatus(response.status), `HTTP ${response.status}`, response.status)
+      return data
+    },
+  }
+}
+```
+
+Orval подключает собственный Driver через `mutator`: это функция, через которую проходят все сгенерированные запросы. В ней живут base URL, заголовок авторизации и нормализация ошибок, то есть всё, что в этой странице отнесено к Driver.
+
+## Итог
+
+<Summary title="Клиент API по слоям">
+<span data-role="a">Base URL, таймаут и токен создаются в composition root и приходят в Driver готовым объектом.</span> <span data-role="e">Driver оборачивает Transport Tool и превращает все ошибки транспорта в `ApiError`.</span> <span data-role="d">Endpoint API Client знает адреса и DTO.</span> <span data-role="c">Gateway реализует порт приложения, переводит DTO в сущность и решает, что значит ответ.</span> <span data-role="b">Use case зависит только от порта.</span> <span data-role="f">Контракт OpenAPI даёт DTO и клиент генерацией, но Gateway и mapper остаются ручными.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Base URL это часть пути, и его место рядом с endpoint-ами.">
+
+Base URL зависит от окружения, path зависит от устройства внешнего API. Первое приходит из конфигурации, второе живёт в Endpoint API Client. Склеивает их Driver.
+
+</Toggle>
+<Toggle title="Driver это просто axios.create.">
+
+`axios.create` это Transport Tool. Driver это ваш слой над ним с интерфейсом, который не упоминает axios: в нём одно место для токена, таймаута и нормализации ошибок. Без интерфейса axios просачивается в каждый Endpoint API Client.
+
+</Toggle>
+<Toggle title="Сгенерированный клиент заменяет Gateway.">
+
+Генератор знает spec, но не знает, что приложению нужно от системы. Он создаёт DTO и вызовы, а перевод в сущности и смысл ответов остаются за Gateway и mapper.
+
+</Toggle>
+<Toggle title="Слои клиента API нужны в каждом приложении.">
+
+Для небольшого приложения хватает одного объекта на axios. Слои выделяются, когда появляется конкретная боль: общий токен, расходящиеся форматы, смена транспорта, тесты без сети.
+
+</Toggle>
+<Toggle title="Spec-first значит, что код и spec не расходятся.">
+
+Расхождение исчезает только там, где что-то сравнивает spec с реализацией: валидатор ответов или contract tests. Без этого spec остаётся договорённостью на бумаге.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Base URL">The address of an external system (scheme, host, optional prefix). It is connection configuration and differs between environments.</Term>
+<Term name="Path">The address of a resource inside an external API, for example <code>/users/:id</code>. It belongs to the API itself.</Term>
+<Term name="Transport Tool">A low-level library that sends requests, such as <code>fetch</code> or <code>axios</code>. It is a tool, not an architectural layer.</Term>
+<Term name="Driver">An own wrapper over a Transport Tool. It owns base URL, timeout, authorization header, retries and the normalization of transport errors.</Term>
+<Term name="Endpoint API Client">A layer that knows the concrete addresses and response shapes of an external API. Also called HTTP DAO.</Term>
+<Term name="DTO">Data Transfer Object: the shape of data exactly as the external API sends it.</Term>
+<Term name="Gateway">An application-facing layer that implements a port and hides transport, URLs and DTO from use cases.</Term>
+<Term name="Port">An interface declared by the application layer that describes what the application needs from the outside world.</Term>
+<Term name="Composition root">The single place where configuration is read and all layers are created and wired together.</Term>
+<Term name="ApiError">A single error type produced at the Driver boundary, with a <code>kind</code> that tells what to do next.</Term>
+<Term name="OpenAPI spec">A machine-readable description of a REST API (paths, parameters, schemas) that serves as the contract.</Term>
+<Term name="Spec-first">Writing the OpenAPI spec before the code, then implementing and generating from it.</Term>
+<Term name="Code-first">Generating the OpenAPI spec from backend code, routes and annotations.</Term>
+<Term name="Mutator">An Orval setting that routes every generated request through a custom function, where an own Driver can live.</Term>
+</Glossary>

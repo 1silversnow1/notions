@@ -1,0 +1,466 @@
+---
+title: Архитектура и архитектор
+icon: 🧑‍💼
+order: 10
+status: draft
+description: "Из каких четырёх частей состоит архитектура системы, два закона архитектуры, что ждут от архитектора и как он думает: компромиссы, бизнес-драйверы, риски, работа с кодом."
+legend:
+  - role: a
+    label: "Структура и решения"
+  - role: b
+    label: "Принципы и правила"
+  - role: c
+    label: "Реализация"
+  - role: f
+    label: "Вывод запуска"
+---
+
+Архитектура системы описывает, из чего она состоит и почему устроена именно так. Архитектор отвечает за то, чтобы это «почему» было осознанным и записанным.
+
+## Архитектура
+
+### Контекст
+
+Любая архитектура является продуктом своего контекста. Хорошая архитектура не повторяет идеальный паттерн, а отвечает на требования среды, в которой система создана. Среда меняется, поэтому архитектура тоже не бывает окончательной.
+
+| Фактор контекста | Как он меняет решение |
+| --- | --- |
+| Бизнес-цели | Выйти на рынок за квартал важнее, чем масштабироваться на миллион пользователей, поэтому берётся одно приложение вместо десяти сервисов |
+| Организация | Три команды с отдельными релизами получают отдельные модули с понятным public API |
+| Технологический стек | Команда пишет на TypeScript, поэтому тяжёлая интеграция на другом языке стоит дороже, чем кажется |
+| Люди | Если никто не работал с Kafka, цена ошибки в ней выше, чем в очереди из знакомой библиотеки |
+| Время | Дедлайн в месяц снимает с повестки вариант, который строится полгода, даже если он лучше |
+
+### Четыре измерения
+
+Архитектуру описывают четыре независимых части. Каждая отвечает на свой вопрос, и ни одна из них не заменяет другую.
+
+<Figure caption="Четыре измерения архитектуры">
+<svg viewBox="0 0 360 370" width="360" height="370" role="img" aria-label="Structure, architecture characteristics, architecture decisions, design principles">
+  <rect x="10" y="10" width="340" height="80" rx="8" fill="var(--role-a)" fill-opacity="0.12" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="26" y="40" fill="currentColor" font-size="15" font-weight="700">Structure</text>
+  <text x="26" y="62" fill="currentColor" font-size="13">Из каких частей состоит система.</text>
+  <text x="26" y="80" fill="var(--text-muted)" font-size="13">Стиль: layered, microservices и т. д.</text>
+  <rect x="10" y="100" width="340" height="80" rx="8" fill="var(--role-b)" fill-opacity="0.12" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="26" y="130" fill="currentColor" font-size="15" font-weight="700">Architecture characteristics</text>
+  <text x="26" y="152" fill="currentColor" font-size="13">Что система должна уметь помимо</text>
+  <text x="26" y="170" fill="var(--text-muted)" font-size="13">функций: performance, scalability.</text>
+  <rect x="10" y="190" width="340" height="80" rx="8" fill="var(--role-c)" fill-opacity="0.12" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="26" y="220" fill="currentColor" font-size="15" font-weight="700">Architecture decisions</text>
+  <text x="26" y="242" fill="currentColor" font-size="13">Правила этой системы: что обязательно,</text>
+  <text x="26" y="260" fill="var(--text-muted)" font-size="13">а что запрещено.</text>
+  <rect x="10" y="280" width="340" height="80" rx="8" fill="var(--role-d)" fill-opacity="0.12" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="26" y="310" fill="currentColor" font-size="15" font-weight="700">Design principles</text>
+  <text x="26" y="332" fill="currentColor" font-size="13">Ориентиры на случай, когда правила</text>
+  <text x="26" y="350" fill="var(--text-muted)" font-size="13">не отвечают: separation of concerns.</text>
+</svg>
+</Figure>
+
+Тот же набор, записанный кодом для небольшой библиотеки книг:
+
+```ts title="architecture.ts" role="a"
+type ArchitectureStyle = 'layered' | 'modular-monolith' | 'microkernel' | 'microservices'
+
+type Architecture = {
+  // Структура: из чего система состоит
+  structure: { style: ArchitectureStyle; components: string[] }
+  // Характеристики: что она должна уметь кроме функций, с целью, которую можно проверить
+  characteristics: { name: string; target: string }[]
+  // Решения: правила для этой системы и причина каждого
+  decisions: { rule: string; why: string }[]
+  // Принципы: общие ориентиры, к системе они не привязаны
+  principles: string[]
+}
+
+export const library: Architecture = {
+  structure: { style: 'modular-monolith', components: ['catalog', 'lending', 'membership'] },
+  characteristics: [
+    { name: 'Testability', target: 'use cases проходят тесты без базы и сети' },
+    { name: 'Deployability', target: 'релиз целиком, до трёх раз в неделю' },
+  ],
+  decisions: [
+    { rule: 'Модули общаются через public API модуля', why: 'один модуль можно позже вынести в сервис' },
+  ],
+  principles: ['Separation of concerns', 'Dependency Rule'],
+}
+```
+
+Если убрать любое измерение, картина становится неполной. Без характеристик непонятно, ради чего выбран стиль. Без решений нечего проверять в коде. Без принципов команда не знает, как действовать там, где решения нет.
+
+### Decision и design principle
+
+Architecture decision относится к конкретной системе и обычно разрешает компромисс: monolith или microservices, REST или сообщения, какая база. Design principle общий для любых систем и подсказывает направление, но ничего не предписывает.
+
+<Cols>
+
+```ts cap="Architecture decision: конкретное, проверяемое" role="a"
+// Решение для этой системы.
+// Его можно нарушить, и нарушение находит проверка в CI.
+export const decision = {
+  rule: 'Код в domain/ не импортирует infrastructure/',
+  why: 'Домен должен пережить смену базы',
+}
+```
+
+```ts cap="Design principle: общее, без адреса" role="b"
+// Separation of concerns. Принцип не говорит, где именно резать,
+// он говорит, что резать нужно.
+
+// Расчёт и разметка в одной функции
+const renderTotalMixed = (items: number[]) =>
+  `<b>${items.reduce((a, b) => a + b, 0)}</b>`
+
+// Расчёт отдельно, разметка отдельно
+const total = (items: number[]) => items.reduce((a, b) => a + b, 0)
+const renderTotal = (value: number) => `<b>${value}</b>`
+```
+
+</Cols>
+
+## Два закона архитектуры
+
+### Первый закон
+
+<Note title="Everything in software architecture is a trade-off">Идеального решения нет. Каждый выбор технологии, структуры или принципа покупает одно свойство ценой другого: производительность ценой гибкости, масштабируемость ценой простоты, безопасность ценой скорости разработки. Задача архитектора найти баланс для данного контекста.</Note>
+
+Простой пример: кеш цены ускоряет чтение, но допускает устаревшие данные.
+
+```ts title="cache.ts" role="c"
+// Кеш цены: быстрее чтение, но данные могут устареть до ttlMs
+function cached<T>(load: () => T, ttlMs: number, now: () => number) {
+  let entry: { value: T; at: number } | undefined
+  return () => {
+    if (!entry || now() - entry.at >= ttlMs) entry = { value: load(), at: now() }
+    return entry.value
+  }
+}
+
+let priceInDb = 10 // «настоящая» цена в базе
+let dbReads = 0
+let clock = 0
+
+const price = cached(() => { dbReads++; return priceInDb }, 1000, () => clock)
+
+console.log(price(), dbReads) // 10 1
+priceInDb = 12                // цену поменяли
+clock = 500
+console.log(price(), dbReads) // 10 1: чтение из базы не повторилось, но цена устарела
+clock = 1000
+console.log(price(), dbReads) // 12 2: ttl истёк, база прочитана снова
+```
+
+```text title="Вывод" role="f"
+10 1
+10 1
+12 2
+```
+
+Выигрыш: за тысячу миллисекунд база читается один раз. Цена: покупатель видит старую цену до половины секунды, а `ttlMs` задаёт максимум этой неточности. Если для магазина с редкими изменениями цен это нормально, решение хорошее. Если цена обновляется каждую секунду, решение неверное. Ответ зависит от контекста, а не от кеша.
+
+### Второй закон
+
+<Note title="Why is more important than how">Понять, почему принято архитектурное решение, важнее, чем знать, как оно реализовано. Причины (бизнес-требование, техническое ограничение) нужно записывать: по ним позже решают, всё ли ещё актуально решение.</Note>
+
+Код показывает «как»: письмо уходит через очередь. «Почему» в нём не видно, поэтому через год никто не скажет, нужна ли очередь. Запись решения хранит причину и условия, при которых она верна.
+
+```ts title="decision.ts" role="a"
+type Assumption = { text: string; holds: () => boolean }
+type Decision = {
+  title: string
+  why: string
+  assumptions: Assumption[]
+  consequences: string[]
+}
+
+// Измеряемые факты, от которых зависит решение
+const facts = { smtpLatencyMs: 2800 }
+
+const emailsViaQueue: Decision = {
+  title: 'Письма отправляются через очередь, а не из обработчика запроса',
+  why: 'SMTP отвечает до трёх секунд, пользователь не должен ждать письмо',
+  assumptions: [
+    { text: 'SMTP отвечает дольше 500 мс', holds: () => facts.smtpLatencyMs > 500 },
+    { text: 'Потеря письма при сбое допустима', holds: () => true },
+  ],
+  consequences: ['Нужен worker и очередь', 'Письмо приходит с задержкой'],
+}
+
+// Если причина записана, решение можно проверить.
+// Если известно только «как», проверять нечего.
+const broken = (d: Decision) => d.assumptions.filter((a) => !a.holds()).map((a) => a.text)
+
+console.log(broken(emailsViaQueue)) // []
+facts.smtpLatencyMs = 80            // сменили провайдера, он отвечает за 80 мс
+console.log(broken(emailsViaQueue)) // [ 'SMTP отвечает дольше 500 мс' ]
+```
+
+```text title="Вывод" role="f"
+[]
+[ 'SMTP отвечает дольше 500 мс' ]
+```
+
+После смены провайдера решение само показывает, какая причина перестала быть верной. Команда может пересмотреть очередь осознанно, а не потому, что «кому-то она не нравится».
+
+## Ожидания от архитектора
+
+| Группа | Ожидание | Что это значит на практике |
+| --- | --- | --- |
+| Решения | Принимать архитектурные решения | Выбрать структуру, технологии и паттерны под бизнес-цели и технические требования |
+| Решения | Постоянно анализировать архитектуру | Проверять, что система отвечает текущим требованиям и не отстала от них |
+| Решения | Следить за соблюдением решений | Убеждаться, что реализация держится принятых решений и стандартов |
+| Знания | Следить за новыми технологиями | Знать новые подходы, чтобы решения не устарели |
+| Знания | Иметь разностороннюю практику | Опыт в разных доменах и технологиях даёт больше вариантов |
+| Знания | Знать бизнес-домен | Понимать цели бизнеса и пользователей, чтобы система им соответствовала |
+| Люди | Уметь общаться | Договариваться со stakeholders, командой и клиентами |
+| Люди | Ориентироваться в политике организации | Влиять на решения и выстраивать отношения вокруг архитектурного видения |
+
+### Проверка соответствия решениям
+
+Решение, которое никто не проверяет, со временем нарушают. Архитектор превращает его в проверку, которая выполняется автоматически. Подробнее такие проверки описаны на странице <PageLink to="computer-science/software-architecture/characteristics/measuring" />.
+
+```ts title="check-dependencies.ts" role="b"
+// Файл → его импорты. В реальном проекте карту строит парсер или dependency-cruiser.
+const graph: Record<string, string[]> = {
+  'domain/Order.ts': ['domain/Money.ts'],
+  'domain/Money.ts': [],
+  'app/PlaceOrder.ts': ['domain/Order.ts'],
+  'infrastructure/PgOrders.ts': ['domain/Order.ts', 'pg'],
+  'domain/Invoice.ts': ['infrastructure/PgOrders.ts'], // нарушение
+}
+
+// Решение архитектора как проверка: domain не знает про infrastructure
+function violations(g: Record<string, string[]>) {
+  return Object.entries(g).flatMap(([file, imports]) =>
+    file.startsWith('domain/')
+      ? imports.filter((i) => i.startsWith('infrastructure/')).map((i) => `${file} -> ${i}`)
+      : [],
+  )
+}
+
+console.log(violations(graph)) // [ 'domain/Invoice.ts -> infrastructure/PgOrders.ts' ]
+```
+
+```text title="Вывод" role="f"
+[ 'domain/Invoice.ts -> infrastructure/PgOrders.ts' ]
+```
+
+## Архитектурное мышление
+
+### Architecture и design
+
+Architecture задаёт высокоуровневую структуру системы и определяет её характеристики. Design детальнее: он описывает, как реализована конкретная часть. Чёткой линии между ними нет, это один спектр. Архитектор и разработчик работают вместе, потому что решение приводит к дизайну, а проблемы дизайна возвращаются к решению.
+
+| Уровень | Вопрос | Пример |
+| --- | --- | --- |
+| Architecture | Какие части и как они связаны | Стиль, границы между модулями, способ интеграции |
+| Architecture и design | Как устроен модуль снаружи | Public API модуля, формат событий |
+| Design | Как устроен модуль внутри | Классы, функции, структуры данных |
+
+<Cols>
+
+```ts cap="Architecture: граница модуля" role="a"
+// lending/index.ts: единственный вход в модуль.
+// Решение трудно менять, на него опираются другие модули.
+export { borrowBook } from './borrowBook'
+export type { Loan } from './Loan'
+```
+
+```ts cap="Design: устройство функции внутри" role="c"
+// lending/borrowBook.ts: как работает функция.
+// Её можно переписать, не трогая соседние модули.
+export function borrowBook(member: Member, book: Book): Loan {
+  if (member.loans.length >= 3) throw new Error('Limit reached')
+  return { memberId: member.id, bookId: book.id }
+}
+```
+
+</Cols>
+
+### Technical breadth
+
+Разработчик углубляется в один стек. Архитектору важнее широта: знать много технологий достаточно, чтобы видеть решения, которых не видно из одного стека, и глубоко разбираться в ключевых аспектах. Знания делятся на три слоя.
+
+<Figure caption="Три слоя знаний">
+<svg viewBox="0 0 360 250" width="360" height="250" role="img" aria-label="Пирамида знаний: что знаю, знаю что не знаю, не знаю что не знаю">
+  <polygon points="95,20 123.3,90 66.7,90" fill="var(--role-a)" fill-opacity="0.3" stroke="var(--role-a)" stroke-width="2"/>
+  <polygon points="66.7,90 123.3,90 151.7,160 38.3,160" fill="var(--role-b)" fill-opacity="0.3" stroke="var(--role-b)" stroke-width="2"/>
+  <polygon points="38.3,160 151.7,160 180,230 10,230" fill="var(--role-d)" fill-opacity="0.3" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="196" y="48" fill="currentColor" font-size="13" font-weight="700">Stuff you know</text>
+  <text x="196" y="66" fill="var(--text-muted)" font-size="13">Знаю хорошо</text>
+  <text x="196" y="110" fill="currentColor" font-size="13" font-weight="700">Stuff you know</text>
+  <text x="196" y="126" fill="currentColor" font-size="13" font-weight="700">you don't know</text>
+  <text x="196" y="144" fill="var(--text-muted)" font-size="13">Знаю, что не знаю</text>
+  <text x="196" y="188" fill="currentColor" font-size="13" font-weight="700">Stuff you don't know</text>
+  <text x="196" y="204" fill="currentColor" font-size="13" font-weight="700">you don't know</text>
+  <text x="196" y="222" fill="var(--text-muted)" font-size="13">Не знаю, что не знаю</text>
+</svg>
+</Figure>
+
+Второй слой это знания, о которых известно, что они существуют. Архитектор не владеет ими в глубину, но знает, что такая технология есть, зачем она нужна и когда к ней обращаться. Третий слой опасен: о его существовании неизвестно, поэтому нельзя ни изучить его, ни хотя бы спросить. Широкий опыт сокращает третий слой и расширяет второй.
+
+<Figure caption="Схема профиля знаний. Пропорции условные, это не измерение">
+<svg viewBox="0 0 360 215" width="360" height="215" role="img" aria-label="Профили знаний разработчика и архитектора">
+  <text x="10" y="22" fill="currentColor" font-size="14" font-weight="700">Разработчик: глубина</text>
+  <rect x="10" y="30" width="187" height="28" fill="var(--role-a)" fill-opacity="0.3" stroke="var(--role-a)" stroke-width="1.5"/>
+  <rect x="197" y="30" width="34" height="28" fill="var(--role-b)" fill-opacity="0.3" stroke="var(--role-b)" stroke-width="1.5"/>
+  <rect x="231" y="30" width="119" height="28" fill="var(--role-d)" fill-opacity="0.3" stroke="var(--role-d)" stroke-width="1.5"/>
+  <text x="10" y="86" fill="currentColor" font-size="14" font-weight="700">Архитектор: широта</text>
+  <rect x="10" y="94" width="68" height="28" fill="var(--role-a)" fill-opacity="0.3" stroke="var(--role-a)" stroke-width="1.5"/>
+  <rect x="78" y="94" width="170" height="28" fill="var(--role-b)" fill-opacity="0.3" stroke="var(--role-b)" stroke-width="1.5"/>
+  <rect x="248" y="94" width="102" height="28" fill="var(--role-d)" fill-opacity="0.3" stroke="var(--role-d)" stroke-width="1.5"/>
+  <rect x="10" y="146" width="14" height="14" fill="var(--role-a)" fill-opacity="0.3" stroke="var(--role-a)" stroke-width="1.5"/>
+  <text x="32" y="158" fill="currentColor" font-size="13">Stuff you know</text>
+  <rect x="10" y="168" width="14" height="14" fill="var(--role-b)" fill-opacity="0.3" stroke="var(--role-b)" stroke-width="1.5"/>
+  <text x="32" y="180" fill="currentColor" font-size="13">Stuff you know you don't know</text>
+  <rect x="10" y="190" width="14" height="14" fill="var(--role-d)" fill-opacity="0.3" stroke="var(--role-d)" stroke-width="1.5"/>
+  <text x="32" y="202" fill="currentColor" font-size="13">Stuff you don't know you don't know</text>
+</svg>
+</Figure>
+
+Архитектор отдаёт часть глубины, чтобы выросла широта. Для архитектора ценнее знать пять способов хранить данные и уметь выбрать, чем знать один способ в совершенстве.
+
+### Анализ trade-offs
+
+Разработчик знает достоинства каждой технологии, но компромиссы часто не видит. Архитектор должен знать оба списка. Для любого выбора он отвечает на три вопроса: что я получаю, чем плачу и при каком контексте цена приемлема.
+
+| Выбор | Что получаем | Чем платим |
+| --- | --- | --- |
+| Кеш | Меньше чтений из базы, быстрее ответ | Устаревшие данные, инвалидация |
+| Microservices | Независимые релизы и масштабирование | Сетевые вызовы, распределённые транзакции, operational cost |
+| Monolith | Простой деплой и локальные вызовы | Одно приложение на всех, общий релизный цикл |
+| Очередь сообщений | Развязка по времени и пик нагрузки | Eventual consistency, дублирование и порядок сообщений |
+| Строгие типы и валидация | Ошибки находятся раньше | Больше кода и медленнее первый прототип |
+
+Какие характеристики конфликтуют между собой и как это видно на примерах, показано на странице <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" />.
+
+### Бизнес-драйверы
+
+Архитектор переводит требования бизнеса в технические решения. Бизнес не говорит «нужна elasticity», он говорит «в праздники трафик вырастет в десять раз». Перевод проходит три шага: требование, характеристика, решение.
+
+| Требование бизнеса | Характеристика | Решение |
+| --- | --- | --- |
+| Выйти на рынок за квартал | Time to market | Одно приложение, готовые библиотеки, без лишних границ |
+| В праздники трафик вырастет в десять раз | Elasticity | Горизонтальное масштабирование, кеш на чтении |
+| Платежи нужно разбирать после инцидентов | Auditability | Журнал событий, неизменяемые записи |
+| Команда из двух человек | Simplicity | Не больше одного репозитория и одной базы |
+
+Откуда берутся характеристики из требований, описано на странице <PageLink to="computer-science/software-architecture/characteristics/identifying" />.
+
+### Риски
+
+Оценка риска должна быть реалистичной. Настоящий технический риск отличается от кажущегося: кажущийся вырастает из воспоминаний о прошлой неудаче, настоящий из вероятности и последствий в текущем контексте.
+
+<Note kind="warn" title="Frozen caveman">Так называют разработчика или архитектора, который держится за устаревшие технологии и подходы или боится решения, которое однажды не получилось. Из-за этого система не получает новых возможностей и становится хрупкой. Мышление архитектора начинается с отказа от этой привычки: нужно видеть другие решения и задавать более точные вопросы.</Note>
+
+```ts title="risk.ts" role="b"
+type Risk = { what: string; likelihood: number; impact: 1 | 2 | 3 }
+const score = (r: Risk) => +(r.likelihood * r.impact).toFixed(2)
+
+// Один и тот же риск: оценка по памяти о неудаче и оценка по текущему контексту
+const fromMemory: Risk = { what: 'Микросервисы не взлетят: в прошлый раз не вышло', likelihood: 0.8, impact: 3 }
+const fromContext: Risk = { what: 'Микросервисы не взлетят: есть platform-команда и CI', likelihood: 0.2, impact: 3 }
+
+console.log(score(fromMemory))  // 2.4
+console.log(score(fromContext)) // 0.6
+```
+
+```text title="Вывод" role="f"
+2.4
+0.6
+```
+
+Последствия у риска те же, но вероятность другая, потому что изменились команда и инструменты. Опыт прошлой неудачи полезен как список вопросов («что тогда сломалось и есть ли это сейчас»), а не как готовая оценка.
+
+### Процесс разработки и инженерные практики
+
+Процесс разработки (Agile, Scrum, Kanban, Waterfall) организует задачи, работу команд и планирование. Инженерные практики (CI/CD, TDD, code review, pair programming) касаются тестирования, деплоя и качества кода. Раньше практики зависели от процесса: в Waterfall тестирование стояло в конце. Теперь часть практик не привязана к процессу и работает при любой методологии.
+
+| Практики | Связь с процессом | Примеры |
+| --- | --- | --- |
+| Независимые | Применяются при любом процессе | CI/CD, автоматизированное тестирование, Infrastructure as Code, feature flags, version control |
+| Связанные | Зависят от структуры процесса | Итеративное тестирование, инкрементальная разработка |
+| Командные | Зависят от организации работы | Pair programming, mob programming, code review, refactoring |
+
+## Баланс архитектуры и кода
+
+Архитектор, который перестал писать код, теряет технические знания и со временем отрывается от реальности. Совмещать работу с кодом можно так, чтобы не стать узким местом команды.
+
+| Что берёт архитектор | Почему это безопасно для проекта |
+| --- | --- |
+| Код некритичных задач | Срок этих задач не держит релиз |
+| Автоматизация: утилиты командной строки, автотесты, проверки решений | Работа повышает качество команды и не блокирует других |
+| Мелкие баги без срочности | Можно отложить, если архитектор занят |
+| Технический долг | Позволяет исправить последствия старых решений |
+| Code review | Вовлекает в код, не отнимая задачи у команды |
+
+Так архитектор видит, как его решения реализуются, и проверяет их соблюдение. Он на практике проходит компромиссы, которые закладывал на бумаге. Так возникает обратная связь между архитектором и командой.
+
+<Flow
+  lanes={[
+    { id: 'a', label: 'Архитектор', where: 'Решения и проверки', role: 'a' },
+    { id: 'c', label: 'Команда', where: 'Реализация', role: 'c' },
+    { id: 'b', label: 'Код', where: 'Репозиторий', role: 'b' },
+  ]}
+  scenarios={[
+    {
+      id: 'loop',
+      label: 'Обратная связь',
+      steps: [
+        { lane: 'a', t: 'decision', h: 'Решение записано', p: 'Код в <code>domain/</code> не импортирует <code>infrastructure/</code>, причина записана рядом.' },
+        { lane: 'c', t: 'implement', h: 'Команда пишет фичу', p: 'Для отчёта нужны данные из базы, и разработчик импортирует репозиторий прямо в домен.' },
+        { lane: 'b', t: 'review', h: 'Архитектор читает pull request', p: 'Как участник code review он видит нарушение сразу, а не через месяц на схеме.' },
+        { lane: 'a', t: 'adjust', h: 'Решение дополняется', p: 'Причина нарушения реальная, поэтому в домене появляется port для отчётов, а в проверку добавляется исключение для старого кода.' },
+        { lane: 'c', t: 'continue', h: 'Команда работает по новому правилу', p: 'Решение стало точнее, потому что архитектор сам встретил проблему в коде.' },
+      ],
+    },
+  ]}
+/>
+
+## Итог
+
+<Summary title="Архитектура и архитектор">
+<span data-role="a">Архитектура состоит из четырёх частей: структура, характеристики, решения и принципы.</span> <span data-role="b">Каждое решение покупает одно свойство ценой другого, поэтому первый закон учит считать цену, а второй закон учит записывать причину.</span> <span data-role="c">Архитектор принимает решения, проверяет их соблюдение, переводит бизнес-драйверы в характеристики и остаётся в коде, чтобы видеть последствия своих решений.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Для задачи есть правильная архитектура, надо её найти.">
+
+Архитектура является продуктом контекста: целей бизнеса, команды, стека и времени. Один и тот же выбор верен в одном контексте и неверен в другом, потому что у любого решения есть цена.
+
+</Toggle>
+<Toggle title="Архитектор рисует схемы, а код пишут другие.">
+
+Архитектор без кода теряет технические знания и не видит последствий своих решений. Он берёт задачи, которые не блокируют команду: автоматизацию, технический долг, code review.
+
+</Toggle>
+<Toggle title="Architecture и design это два разных этапа с чёткой границей.">
+
+Это один спектр. Архитектурное решение порождает дизайн, а проблемы дизайна возвращаются к решению, поэтому архитектор и разработчик работают вместе.
+
+</Toggle>
+<Toggle title="Если риск однажды сбылся, он сбудется снова.">
+
+Оценка риска зависит от текущей вероятности и последствий, а не от памяти о прошлой неудаче. Команда, инструменты и требования с тех пор изменились.
+
+</Toggle>
+<Toggle title="Главное в решении — как оно реализовано.">
+
+Реализация видна в коде, а причина нет. Без записанной причины нельзя проверить, актуально ли решение после изменения контекста.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="architecture characteristics">Non-functional properties a system must have beyond its features, such as performance, scalability or testability. Also called the "-ilities".</Term>
+<Term name="architecture decision">A system-specific rule that settles a trade-off, for example "domain code never imports infrastructure code".</Term>
+<Term name="design principle">A general guideline that shapes design choices but does not dictate a specific decision, for example separation of concerns.</Term>
+<Term name="trade-off">A choice where gaining one property costs another.</Term>
+<Term name="frozen caveman">An anti-pattern: clinging to outdated technology or to the fear of a decision that failed once, regardless of how the context has changed.</Term>
+<Term name="technical breadth">Knowledge of many technologies deep enough to recognize when each fits, at the cost of depth in any single one.</Term>
+<Term name="business driver">A business need (market date, traffic peak, audit requirement) that the architecture must satisfy.</Term>
+<Term name="engineering practice">A technical habit of building software (CI/CD, TDD, code review) as opposed to the process that organizes the work (Scrum, Kanban).</Term>
+</Glossary>

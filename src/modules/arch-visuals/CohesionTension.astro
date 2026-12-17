@@ -1,0 +1,70 @@
+---
+/**
+ * Треугольник напряжения принципов cohesion компонентов (Clean Architecture, глава 13).
+ * Вершины REP, CCP, CRP включаются кликом. Ребро напротив выключенной вершины подсвечивается:
+ * это цена отказа от принципа. Расчёт в modularity.ts.
+ */
+import './arch-vis.css'
+---
+
+<div class="arch-vis" data-cohesion>
+  <div class="arch-vis__chips" role="group" aria-label="Принципы">
+    <button type="button" class="arch-vis__chip" data-p="REP" aria-pressed="false">REP: группируй, что выпускается и переиспользуется вместе</button>
+    <button type="button" class="arch-vis__chip" data-p="CCP" aria-pressed="true">CCP: группируй, что меняется вместе</button>
+    <button type="button" class="arch-vis__chip" data-p="CRP" aria-pressed="true">CRP: не заставляй зависеть от ненужного</button>
+  </div>
+  <div class="stage">
+    <svg viewBox="0 0 620 330" role="img" aria-label="Треугольник REP, CCP, CRP" data-svg></svg>
+  </div>
+  <p class="arch-vis__read" data-read aria-live="polite"></p>
+</div>
+
+<script>
+  import { tension, ABANDON_COST, type Principle } from './modularity'
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-cohesion]')) {
+    const svg = root.querySelector<SVGSVGElement>('[data-svg]')!
+    const read = root.querySelector<HTMLElement>('[data-read]')!
+    const btn = (p: Principle) => root.querySelector<HTMLElement>(`[data-p="${p}"]`)!
+    const V: Record<Principle, { x: number; y: number }> = { REP: { x: 310, y: 40 }, CCP: { x: 150, y: 290 }, CRP: { x: 470, y: 290 } }
+    const opposite: Record<Principle, [Principle, Principle]> = { REP: ['CCP', 'CRP'], CCP: ['REP', 'CRP'], CRP: ['REP', 'CCP'] }
+
+    function draw() {
+      const kept = (['REP', 'CCP', 'CRP'] as Principle[]).filter((p) => btn(p).getAttribute('aria-pressed') === 'true')
+      const t = tension(kept)
+      let s = `<polygon class="tri" points="${V.REP.x},${V.REP.y} ${V.CCP.x},${V.CCP.y} ${V.CRP.x},${V.CRP.y}"/>`
+      for (const p of ['REP', 'CCP', 'CRP'] as Principle[]) {
+        const [a, b] = opposite[p]
+        const lost = t.lost.includes(p)
+        s += `<line class="tri-edge ${lost ? 'tri-edge--on' : 'tri-edge--off'}" x1="${V[a].x}" y1="${V[a].y}" x2="${V[b].x}" y2="${V[b].y}"/>`
+        const mx = (V[a].x + V[b].x) / 2
+        const my = (V[a].y + V[b].y) / 2
+        // REP напротив нижнего ребра, CCP напротив правого, CRP напротив левого
+        const dx = p === 'REP' ? 0 : p === 'CCP' ? 14 : -14
+        const dy = p === 'REP' ? 30 : 4
+        const anchor = p === 'REP' ? 'middle' : p === 'CCP' ? 'start' : 'end'
+        s += `<text class="t ${lost ? 't--bad' : 't--muted'}" x="${mx + dx}" y="${my + dy}" text-anchor="${anchor}">${ABANDON_COST[p]}</text>`
+      }
+      for (const p of ['REP', 'CCP', 'CRP'] as Principle[]) {
+        const on = kept.includes(p)
+        s += `<g data-v="${p}" role="button" tabindex="0" aria-label="${p}"><circle class="vertex ${on ? 'vertex--on' : 'vertex--off'}" cx="${V[p].x}" cy="${V[p].y}" r="26"/><text class="t" x="${V[p].x}" y="${V[p].y + 5}" text-anchor="middle" style="pointer-events:none">${p}</text></g>`
+      }
+      svg.innerHTML = s
+      read.innerHTML = t.lost.length
+        ? `<span>Выбрано: <b>${kept.join(' + ') || 'ничего'}</b>. Цена: ${t.costs.map((c) => `<b>${c}</b>`).join(', ')}.</span>`
+        : `<span>Все три принципа сразу не выполняются: они тянут границы компонента в разные стороны. Выключите один.</span>`
+    }
+
+    const toggle = (p: Principle) => {
+      const b = btn(p)
+      b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'))
+      draw()
+    }
+    root.querySelectorAll<HTMLElement>('[data-p]').forEach((b) => b.addEventListener('click', () => toggle(b.dataset.p as Principle)))
+    svg.addEventListener('click', (e) => {
+      const g = (e.target as Element).closest('[data-v]') as HTMLElement | null
+      if (g) toggle(g.dataset.v as Principle)
+    })
+    draw()
+  }
+</script>

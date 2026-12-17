@@ -1,0 +1,51 @@
+---
+title: Сквозные оси
+icon: ✳️
+order: 60
+status: draft
+description: "Ось это тема, которая проходит через все слои архитектуры: ошибки, конфигурация. Её проектируют отдельно, а в каждый слой попадает только его срез."
+---
+
+Слои архитектуры делят код по горизонтали: transport, API, domain, UI. Но некоторые темы касаются каждого слоя сразу. Ошибка рождается в транспорте, получает смысл в домене и показывается в UI. Конфигурация задаёт адрес API в транспорте, лимиты в домене и feature flags в UI. Такую тему удобно считать отдельной **осью**: она идёт поперёк слоёв.
+
+<Figure caption="Слои идут горизонтально, оси вертикально: в каждой клетке свой срез оси">
+<svg viewBox="0 0 560 300" width="560" height="300" role="img" aria-label="Пять слоёв и две оси, ошибки и конфигурация, пересекают все слои">
+  <g font-size="13" fill="currentColor">
+    <rect x="10" y="20" width="540" height="44" rx="8" fill="var(--role-f-bg)" stroke="var(--border-strong)" />
+    <text x="24" y="47">UI</text>
+    <rect x="10" y="74" width="540" height="44" rx="8" fill="var(--role-f-bg)" stroke="var(--border-strong)" />
+    <text x="24" y="101">Feature domain</text>
+    <rect x="10" y="128" width="540" height="44" rx="8" fill="var(--role-f-bg)" stroke="var(--border-strong)" />
+    <text x="24" y="155">Entity</text>
+    <rect x="10" y="182" width="540" height="44" rx="8" fill="var(--role-f-bg)" stroke="var(--border-strong)" />
+    <text x="24" y="209">API</text>
+    <rect x="10" y="236" width="540" height="44" rx="8" fill="var(--role-f-bg)" stroke="var(--border-strong)" />
+    <text x="24" y="263">Transport</text>
+  </g>
+  <rect x="200" y="8" width="150" height="284" rx="12" fill="color-mix(in oklab, var(--bad) 14%, transparent)" stroke="var(--bad)" stroke-width="2" />
+  <text x="275" y="47" text-anchor="middle" fill="var(--bad)" font-size="12">текст и место показа</text>
+  <text x="275" y="101" text-anchor="middle" fill="var(--bad)" font-size="12">отказ сценария</text>
+  <text x="275" y="155" text-anchor="middle" fill="var(--bad)" font-size="12">коды сущности</text>
+  <text x="275" y="209" text-anchor="middle" fill="var(--bad)" font-size="12">ApiFailure</text>
+  <text x="275" y="263" text-anchor="middle" fill="var(--bad)" font-size="12">status, timeout</text>
+  <rect x="380" y="8" width="160" height="284" rx="12" fill="color-mix(in oklab, var(--role-d) 14%, transparent)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="460" y="47" text-anchor="middle" fill="var(--role-d)" font-size="12">feature flags</text>
+  <text x="460" y="101" text-anchor="middle" fill="var(--role-d)" font-size="12">лимиты, правила</text>
+  <text x="460" y="155" text-anchor="middle" fill="var(--role-d)" font-size="12">—</text>
+  <text x="460" y="209" text-anchor="middle" fill="var(--role-d)" font-size="12">retry, headers</text>
+  <text x="460" y="263" text-anchor="middle" fill="var(--role-d)" font-size="12">base URL, timeout</text>
+</svg>
+</Figure>
+
+У любой оси одни и те же три вопроса:
+
+- **Какие измерения у оси.** Ошибку описывает не один «тип», а несколько независимых измерений: серьёзность, источник, место показа. Конфигурацию тоже: когда известно значение, кто его меняет, насколько оно секретно.
+- **Что факт, а что решение.** Факт знает тот, кто его получил (HTTP status, значение переменной окружения). Решение принимает слой, который за него отвечает (где показать ошибку, включить ли функцию). Факты хранятся в данных, решения вычисляются функциями.
+- **Какой слой знает какой срез.** Внешний формат переводится в свой один раз, на границе. Дальше каждый слой видит только свой срез и ничего не знает о соседях через один.
+
+Ось проектируют один раз для всего приложения, а не заново в каждой фиче. Тогда новая фича не изобретает свою обработку ошибок и своё чтение настроек, а получает готовый срез через зависимости из composition root (<PageLink to="computer-science/software-architecture/structure/entry-point" />).
+
+Страницы раздела:
+
+- <PageLink to="computer-science/software-architecture/axes/errors" />: семь осей ошибки, ступени серьёзности, слои ответственности и механизмы в коде.
+- <PageLink to="computer-science/software-architecture/axes/config" />: виды конфигурации, время связывания, слои и внедрение через composition root.

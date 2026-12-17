@@ -1,0 +1,349 @@
+---
+title: Типы и стили архитектуры
+icon: 🏛️
+order: 10
+status: draft
+description: "Что такое архитектурный стиль, чем он отличается от паттерна, как стили делятся на монолитные и распределённые, почему distributed стоит дороже и какие характеристики выигрывают у какого стиля."
+---
+
+Архитектурный стиль (architecture style) это именованный способ связать компоненты между собой, подобранный под набор архитектурных характеристик. Название стиля работает как сокращение между архитекторами: «service-based» сразу говорит про топологию, границы деплоя и то, чего ждать от масштабирования.
+
+Стиль отличается от паттерна проектирования (design pattern) масштабом. Паттерн решает локальную задачу внутри кода (Strategy, Observer). Стиль задаёт форму всей системы или всего приложения и определяет, какие характеристики получатся дёшево, а какие дорого.
+
+## Три уровня архитектуры
+
+Слово «архитектура» относится к трём разным уровням. Стили и паттерны на разных уровнях не конкурируют, потому что отвечают на разные вопросы.
+
+| Уровень | Вопрос | Примеры |
+| --- | --- | --- |
+| Код (code level) | Как устроен код внутри модуля | Структурное программирование, FP, OOP, паттерны проектирования |
+| Приложение (application level) | Как устроен один сервис или один клиент | Layered, Clean, Hexagonal, MV\* в слое presentation |
+| Система (system level) | Как связаны приложения между собой | Monolith, Modular Monolith, Microservices, Event-Driven, CQRS |
+
+Структуру слоёв и уровней подробно описывает <PageLink to="computer-science/software-architecture/structure/layers-and-levels" />, а правило зависимостей внутри приложения <PageLink to="computer-science/software-architecture/structure/clean-architecture" />.
+
+### Стили уровня приложения как слои эволюции
+
+Каждый следующий подход не отменяет предыдущий, а встраивает его идеи и расширяет контекст. Настоящий выбор между вариантами бывает только внутри одной строки таблицы: MVVM или MVP, Clean или Hexagonal, CQRS или Event Sourcing.
+
+| Подход | Что добавляет | Что остаётся от предыдущего |
+| --- | --- | --- |
+| Layered | Разделение по уровням ответственности | Основа почти любой архитектуры |
+| MV\* (MVC, MVP, MVVM, MVU) | Отделяет отображение от бизнес-логики на стороне пользовательского интерфейса | Слой presentation остаётся слоем |
+| Component-based и reactive | View становится деревом компонентов и функцией от состояния | Идея MV\* сохраняется, меняется техника |
+| Clean, Hexagonal, Onion | Зависимости направлены внутрь, к домену. Вместо цепочки Presentation, Business, Data получаются Frameworks, Adapters, Use Cases, Domain | Слоистость |
+| DDD | Наполняет центр Clean смыслом: Bounded Contexts, Aggregates, Ubiquitous Language | Clean говорит, как отделять, DDD говорит, что отделять |
+| CQRS, Event Sourcing, EDA | Ось времени: команды и запросы раздельно, события, асинхронность | Все предыдущие слои |
+
+### Что выбирать
+
+| Ситуация | Подход |
+| --- | --- |
+| Маленький продукт, один стек, простая предметная область | Layered и аккуратный MV\*, без лишней церемонии |
+| Растущая команда, технологии меняются | Clean или Hexagonal с явными портами и тестируемыми use cases |
+| Богатый домен, сложные инварианты | Clean и DDD (агрегаты, события, репозитории) |
+| Высокая нагрузка, много интеграций, асинхронность | EDA или CQRS точечно, только там, где нагрузка этого требует |
+| Много команд, разные домены | Microservices, но после того, как внутри сервисов освоена Clean |
+
+## Client/Server
+
+Базовый стиль разделяет техническую функциональность между клиентом и сервером. Он называется two-tier, то есть двухуровневой архитектурой. Её формы зависят от эпохи.
+
+<Tabs>
+<Tab label="Desktop и сервер БД">
+
+Толстое desktop-приложение с пользовательским интерфейсом и логикой ходит напрямую в сервер базы данных. Бизнес-логика живёт на клиенте.
+
+</Tab>
+<Tab label="Browser и web-сервер">
+
+Пользовательский интерфейс исполняется в браузере, а web-сервер и база работают в дата-центре. Архитекторы считают это двумя уровнями, хотя база и web-сервер разнесены: оба входят в один класс машин, которыми управляет эксплуатация.
+
+</Tab>
+<Tab label="Three-tier">
+
+Три уровня: сервер БД, сервер приложений и клиент. Клиент сначала генерировал HTML, а по мере роста возможностей браузера всё чаще писался на JavaScript.
+
+</Tab>
+</Tabs>
+
+Чистые одноуровневые (unitary) архитектуры встречаются почти только во встроенных системах. Обычное приложение со временем растёт, и функциональность приходится разделять, иначе страдают производительность и масштабируемость.
+
+## Монолит и distributed
+
+Главное деление стилей идёт по числу единиц развёртывания (deployment unit):
+
+- Монолитные стили: весь код живёт в одной deployment unit. К ним относятся Layered, Pipeline и Microkernel.
+- Распределённые стили (distributed): несколько deployment unit общаются по сети через протоколы удалённого доступа. К ним относятся Service-based, Event-driven, Space-based, Service-oriented (SOA) и Microservices.
+
+<Figure caption="Единицы развёртывания: один процесс, модули внутри одного процесса, отдельные процессы с сетью между ними">
+<svg viewBox="0 0 360 330" width="360" height="330" role="img" aria-label="Monolith, Modular Monolith и Distributed: число deployment unit">
+  <text x="10" y="20" fill="currentColor" font-size="14" font-weight="600">Monolith</text>
+  <rect x="10" y="30" width="340" height="50" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <text x="180" y="60" text-anchor="middle" fill="currentColor" font-size="13">Один deployment unit, весь код</text>
+
+  <text x="10" y="116" fill="currentColor" font-size="14" font-weight="600">Modular Monolith</text>
+  <rect x="10" y="126" width="340" height="70" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="24" y="142" width="96" height="40" rx="6" fill="none" stroke="var(--role-b)" stroke-width="1.5" />
+  <rect x="132" y="142" width="96" height="40" rx="6" fill="none" stroke="var(--role-b)" stroke-width="1.5" />
+  <rect x="240" y="142" width="96" height="40" rx="6" fill="none" stroke="var(--role-b)" stroke-width="1.5" />
+  <text x="72" y="167" text-anchor="middle" fill="currentColor" font-size="13">Catalog</text>
+  <text x="180" y="167" text-anchor="middle" fill="currentColor" font-size="13">Checkout</text>
+  <text x="288" y="167" text-anchor="middle" fill="currentColor" font-size="13">Shipping</text>
+
+  <text x="10" y="232" fill="currentColor" font-size="14" font-weight="600">Distributed</text>
+  <rect x="10" y="244" width="90" height="46" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <rect x="135" y="244" width="90" height="46" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <rect x="260" y="244" width="90" height="46" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <text x="55" y="272" text-anchor="middle" fill="currentColor" font-size="13">Catalog</text>
+  <text x="180" y="272" text-anchor="middle" fill="currentColor" font-size="13">Checkout</text>
+  <text x="305" y="272" text-anchor="middle" fill="currentColor" font-size="13">Shipping</text>
+  <path d="M100 267h35M225 267h35" stroke="var(--warn)" stroke-width="2" stroke-dasharray="4 3" />
+  <text x="180" y="316" text-anchor="middle" fill="var(--text-muted)" font-size="12">Пунктир: вызовы по сети (REST, gRPC, очереди)</text>
+</svg>
+</Figure>
+
+Monolith держит всё приложение в одном процессе и одной кодовой базе: один deploy, одно хранилище данных, один pipeline. Транзакции атомарные, отладка прозрачная, вызовы синхронные. Цена видна, когда домен растёт: модули «жиреют», цепочки зависимостей удлиняются, а правка в одном месте непредсказуемо ломает другое. Хороший монолит это не ошибка. Он даёт быстрый старт и остаётся удобным, пока релизы не начнут мешать друг другу.
+
+Modular Monolith режет код на модули или bounded contexts внутри одного deploy. У каждого модуля есть явный интерфейс, своя доменная модель и своя часть данных. Изменения изолируются, тесты ускоряются, а позже модуль можно вынести в отдельный сервис. Подходит команде, которой нужна дисциплина границ, но сеть сервисов пока избыточна.
+
+Microservices это тот же modular monolith, разнесённый по процессам и репозиториям. Каждый сервис получает свой deploy, свои данные и свой жизненный цикл. Выигрыш организационный: команды владеют доменами и выпускают релизы независимо. Цена: координация, мониторинг, согласованность данных. Типичные ошибки: общая база данных (ломает независимость), центральный оркестратор (возвращает монолит) и слишком много сервисов для маленькой команды.
+
+Event-Driven добавляет ось времени: сервис не вызывает другой («сделай отчёт»), а публикует факт («отчёт готов»). Подписчики сами решают, реагировать ли. Связанность падает: участники знают протокол, но не друг друга. События идут через брокер (Kafka, RabbitMQ, NATS, Pulsar). Риск: «суп из событий» без контрактов, дублирование логики и сложная отладка. Спасают схемы (Avro, JSON Schema) и версионирование.
+
+### Восемь ошибочных допущений о распределённых системах
+
+Fallacy это то, что считают истинным, хотя оно ложно. Список восьми ошибочных допущений о распределённых системах составил Peter Deutsch и коллеги. Каждое допущение звучит безобидно в монолите, где всё это правда по умолчанию. Как только вызов уходит в сеть, оно ломается. Раскрой допущение, чтобы увидеть, что именно ломается.
+
+<Toggles kind="myth">
+<Toggle title="Сеть надёжна" sub="Fallacy 1">
+
+Пакеты теряются, соединения рвутся, соседний сервис падает. Чем сильнее система зависит от сети, тем она потенциально ненадёжнее: у microservices таких вызовов больше всего.
+
+Что делать: таймауты, повторы с идемпотентными операциями, circuit breaker.
+
+</Toggle>
+<Toggle title="Latency равна нулю" sub="Fallacy 2">
+
+Локальный вызов метода занимает наносекунды или микросекунды (`t_local`). Тот же вызов через REST, messaging или RPC занимает миллисекунды (`t_remote`). Всегда `t_remote > t_local`.
+
+Пример: средняя latency 100 мс на вызов. Бизнес-функция, которая цепочкой дёргает 10 сервисов, добавляет к запросу 1000 мс.
+
+</Toggle>
+<Toggle title="Пропускная способность сети бесконечна" sub="Fallacy 3">
+
+В монолите после входа в процесс запрос почти не использует сеть. В microservices сервисы обмениваются данными постоянно, и объём становится заметным.
+
+Особенно дорог stamp coupling: сервис возвращает больше данных, чем нужно потребителю. Пример: сервис профиля клиента отдаёт 500 КБ, а сервису списка желаний нужны 200 байт. При 2000 запросов в секунду это около 1 ГБ/с вместо 400 КБ/с.
+
+Как лечить:
+
+- Приватные REST-эндпоинты под конкретного потребителя.
+- Селекторы полей в контракте.
+- GraphQL, чтобы потребитель сам выбирал поля.
+- Consumer-driven contracts (CDC).
+- Внутренние messaging-эндпоинты.
+
+</Toggle>
+<Toggle title="Сеть защищена" sub="Fallacy 4">
+
+VPN, доверенные сети и firewall создают ощущение безопасности. Но при переходе от монолита к distributed поверхность атаки вырастает на порядки. Защищать приходится каждый эндпоинт, в том числе при общении сервисов между собой. Это ещё одна причина, почему синхронные сильно распределённые архитектуры (microservices, service-based) медленнее.
+
+</Toggle>
+<Toggle title="Топология не меняется" sub="Fallacy 5">
+
+Топология включает маршрутизаторы, коммутаторы, firewall и все сети. Она меняется постоянно.
+
+Пример: в понедельник утром сервисы в production массово падают по таймауту, хотя в выходные ничего не деплоили. Оказывается, в 2 часа ночи прошло «небольшое» обновление сети. Оно сломало все допущения о latency, и сработали таймауты и circuit breaker.
+
+Что делать: архитектор постоянно общается с эксплуатацией и сетевыми администраторами, чтобы знать, что и когда меняется.
+
+</Toggle>
+<Toggle title="Администратор один" sub="Fallacy 6">
+
+В распределённой системе развёртыванием, сетью, базами и доступами занимаются разные люди. Чтобы всё заработало, нужно много согласований. Чем больше сервисов и окружений, тем сложнее координация.
+
+</Toggle>
+<Toggle title="Стоимость транспорта равна нулю" sub="Fallacy 7">
+
+Речь не о latency, а о деньгах. Простой RESTful-вызов предполагает инфраструктуру: серверы, gateway, firewall, подсети, прокси. Обычно её приходится докупать и настраивать. Distributed значительно дороже монолита, главным образом из-за дополнительного оборудования и инфраструктуры.
+
+</Toggle>
+<Toggle title="Сеть однородна" sub="Fallacy 8">
+
+В компании почти всегда несколько производителей сетевого оборудования. Стандарты сети с годами подтянулись, но не все нагрузки и ситуации проверены, и пакеты по-прежнему иногда теряются.
+
+</Toggle>
+</Toggles>
+
+## Technical и domain partitioning
+
+Помимо числа deployment unit, у стиля есть тип разбиения (partitioning), то есть по какому признаку система нарезана на верхнем уровне.
+
+- Technical partitioning: верхний уровень это техническая роль (presentation, business, persistence). Одна бизнес-функция размазана по всем слоям.
+- Domain partitioning: верхний уровень это предметная область (Catalog, Checkout, Shipping). Каждая область содержит свои слои.
+
+<Figure caption="Одна функция (Checkout) при двух разбиениях">
+<svg viewBox="0 0 360 350" width="360" height="350" role="img" aria-label="Technical partitioning против domain partitioning для функции Checkout">
+  <text x="10" y="20" fill="currentColor" font-size="14" font-weight="600">Technical partitioning</text>
+  <rect x="10" y="30" width="340" height="34" rx="6" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="10" y="70" width="340" height="34" rx="6" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="10" y="110" width="340" height="34" rx="6" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <text x="22" y="52" fill="currentColor" font-size="13">Presentation</text>
+  <text x="22" y="92" fill="currentColor" font-size="13">Business</text>
+  <text x="22" y="132" fill="currentColor" font-size="13">Persistence</text>
+  <rect x="236" y="35" width="100" height="24" rx="4" fill="none" stroke="var(--warn)" stroke-width="2" />
+  <rect x="236" y="75" width="100" height="24" rx="4" fill="none" stroke="var(--warn)" stroke-width="2" />
+  <rect x="236" y="115" width="100" height="24" rx="4" fill="none" stroke="var(--warn)" stroke-width="2" />
+  <text x="286" y="52" text-anchor="middle" fill="currentColor" font-size="12">checkout</text>
+  <text x="286" y="92" text-anchor="middle" fill="currentColor" font-size="12">checkout</text>
+  <text x="286" y="132" text-anchor="middle" fill="currentColor" font-size="12">checkout</text>
+
+  <text x="10" y="190" fill="currentColor" font-size="14" font-weight="600">Domain partitioning</text>
+  <rect x="10" y="200" width="106" height="130" rx="6" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <rect x="127" y="200" width="106" height="130" rx="6" fill="none" stroke="var(--warn)" stroke-width="2" />
+  <rect x="244" y="200" width="106" height="130" rx="6" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <text x="63" y="220" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Catalog</text>
+  <text x="180" y="220" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Checkout</text>
+  <text x="297" y="220" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Shipping</text>
+  <g fill="none" stroke-width="1.5">
+    <rect x="20" y="232" width="86" height="26" rx="4" stroke="var(--role-a)" />
+    <rect x="20" y="264" width="86" height="26" rx="4" stroke="var(--role-b)" />
+    <rect x="20" y="296" width="86" height="26" rx="4" stroke="var(--role-d)" />
+    <rect x="137" y="232" width="86" height="26" rx="4" stroke="var(--role-a)" />
+    <rect x="137" y="264" width="86" height="26" rx="4" stroke="var(--role-b)" />
+    <rect x="137" y="296" width="86" height="26" rx="4" stroke="var(--role-d)" />
+    <rect x="254" y="232" width="86" height="26" rx="4" stroke="var(--role-a)" />
+    <rect x="254" y="264" width="86" height="26" rx="4" stroke="var(--role-b)" />
+    <rect x="254" y="296" width="86" height="26" rx="4" stroke="var(--role-d)" />
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="middle">
+    <text x="63" y="250">UI</text><text x="63" y="282">Logic</text><text x="63" y="314">Data</text>
+    <text x="180" y="250">UI</text><text x="180" y="282">Logic</text><text x="180" y="314">Data</text>
+    <text x="297" y="250">UI</text><text x="297" y="282">Logic</text><text x="297" y="314">Data</text>
+  </g>
+</svg>
+</Figure>
+
+Практическое следствие видно на одном изменении: «добавить способ оплаты в Checkout».
+
+<Tabs>
+<Tab label="Technical">
+
+```txt cap="Изменение проходит через все три папки"
+src/
+├── presentation/   ← CheckoutForm.tsx          правится
+├── business/       ← CheckoutService.ts        правится
+└── persistence/    ← CheckoutRepository.ts     правится
+```
+
+Изменение домена касается каждого слоя. Зато замена всего слоя (например, React вместо старой шаблонизации) локальна.
+
+</Tab>
+<Tab label="Domain">
+
+```txt cap="Изменение лежит в одной папке"
+src/
+├── catalog/
+├── checkout/       ← UI, логика и данные вместе, правится только она
+└── shipping/
+```
+
+Изменение домена остаётся внутри области. Зато замена технологии (например, ORM) затрагивает каждую область.
+
+</Tab>
+</Tabs>
+
+Тип разбиения совпадает с тем, как устроены команды. Технические стили (layered, pipeline, microkernel, event-driven) удобны, когда команды собраны по специализациям: frontend, backend, DBA. Доменные стили (service-based, microservices, space-based) удобны, когда команды собраны вокруг продуктовых областей. Выбор типа разбиения влияет на то, какие изменения стоят дёшево.
+
+## Обзор стилей
+
+| Стиль | Разбиение | Единицы развёртывания | Идея |
+| --- | --- | --- | --- |
+| Layered | Technical | Одна | Слои presentation, business, persistence, database. Подробно: <PageLink to="computer-science/software-architecture/styles/layered-monolith" /> |
+| Pipeline | Technical | Одна | Цепочка фильтров, соединённых каналами. Каждый фильтр делает одно действие |
+| Microkernel | Technical | Одна | Минимальное ядро и подключаемые плагины |
+| Service-based | Domain | Несколько крупных сервисов | Укрупнённые доменные сервисы, часто с одной общей базой |
+| Event-driven | Technical | Несколько | Сервисы публикуют события и слушают их через брокер |
+| Space-based | Domain и technical | Несколько | Данные в памяти, распределённые по узлам (processing units), чтобы убрать базу из узкого места |
+| Orchestration-driven SOA | Technical | Несколько | Бизнес-сервисы, общие сервисы и центральный оркестратор |
+| Microservices | Domain | Много мелких | Каждый сервис владеет своими данными и деплоится независимо |
+
+## Рейтинги стилей по характеристикам
+
+Книга Fundamentals of Software Architecture (первое издание, 2020) оценивает стили в звёздах от одной до пяти. Больше звёзд значит лучше: для `Overall cost` это «дешевле», для `Simplicity` это «проще». Оценки относительные, они сравнивают стили между собой, а не измеряют систему.
+
+| Характеристика | Layered | Pipeline | Microkernel | Service-based | Event-driven | Space-based | Orchestration SOA | Microservices |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Partitioning | Technical | Technical | Domain и technical | Domain | Technical | Domain и technical | Technical | Domain |
+| Quanta | 1 | 1 | 1 | 1 и больше | 1 и больше | 1 | 1 | 1 и больше |
+| Deployability | ★☆☆☆☆ | ★★☆☆☆ | ★★★☆☆ | ★★★★☆ | ★★★☆☆ | ★★★☆☆ | ★☆☆☆☆ | ★★★★☆ |
+| Elasticity | ★☆☆☆☆ | ★☆☆☆☆ | ★☆☆☆☆ | ★★☆☆☆ | ★★★☆☆ | ★★★★★ | ★★★☆☆ | ★★★★★ |
+| Evolutionary | ★☆☆☆☆ | ★★★☆☆ | ★★★☆☆ | ★★★☆☆ | ★★★★★ | ★★★☆☆ | ★☆☆☆☆ | ★★★★★ |
+| Fault tolerance | ★☆☆☆☆ | ★☆☆☆☆ | ★☆☆☆☆ | ★★★★☆ | ★★★★★ | ★★★☆☆ | ★★★☆☆ | ★★★★☆ |
+| Modularity | ★☆☆☆☆ | ★★★☆☆ | ★★★☆☆ | ★★★★☆ | ★★★★☆ | ★★★☆☆ | ★★★☆☆ | ★★★★★ |
+| Overall cost | ★★★★★ | ★★★★★ | ★★★★★ | ★★★★☆ | ★★★☆☆ | ★★☆☆☆ | ★☆☆☆☆ | ★☆☆☆☆ |
+| Performance | ★★☆☆☆ | ★★☆☆☆ | ★★★☆☆ | ★★★☆☆ | ★★★★★ | ★★★★★ | ★★☆☆☆ | ★★☆☆☆ |
+| Reliability | ★★★☆☆ | ★★★☆☆ | ★★★☆☆ | ★★★★☆ | ★★★☆☆ | ★★★★☆ | ★★☆☆☆ | ★★★★☆ |
+| Scalability | ★☆☆☆☆ | ★☆☆☆☆ | ★☆☆☆☆ | ★★★☆☆ | ★★★★★ | ★★★★★ | ★★★★☆ | ★★★★★ |
+| Simplicity | ★★★★★ | ★★★★★ | ★★★★☆ | ★★★☆☆ | ★☆☆☆☆ | ★☆☆☆☆ | ★☆☆☆☆ | ★☆☆☆☆ |
+| Testability | ★★☆☆☆ | ★★★☆☆ | ★★★☆☆ | ★★★★☆ | ★★☆☆☆ | ★☆☆☆☆ | ★☆☆☆☆ | ★★★★☆ |
+
+Таблица широкая: на узком экране она прокручивается вбок.
+
+Как читать таблицу:
+
+- Звёзды растут по одним характеристикам и падают по другим. Microservices выигрывают по deployability, elasticity, evolutionary, fault tolerance, modularity и scalability, но проигрывают по cost, simplicity и performance.
+- Layered наоборот дёшев и прост, но слаб почти по всем остальным.
+- Монолитные стили (первые три) почти одинаковы: просты и дёшевы, но у них один quantum, поэтому elasticity, scalability и fault tolerance низкие.
+- Нет стиля, у которого всё пять звёзд: улучшение одной характеристики обычно оплачивается другой.
+
+Как характеристики конфликтуют друг с другом и как выбирать, разобрано в <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" />.
+
+## Итог
+
+<Summary title="Как читать стили">
+Стиль называет форму системы и задаёт, какие характеристики получаются дёшево. <span data-role="a">Монолитные стили держат код в одной deployment unit, поэтому просты и дёшевы,</span> <span data-role="d">а распределённые платят сетью (latency, надёжность, безопасность, деньги) за независимое развёртывание и масштабирование.</span> <span data-role="b">Тип разбиения решает, какие изменения локальны: technical разбиение локализует замену технологии, domain разбиение локализует изменение функции.</span> Выбор стиля это выбор характеристик, которые нужны системе, и признание тех, которыми она платит.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Монолит это плохо, а microservices это зрелость.">
+
+Монолит даёт атомарные транзакции, прозрачную отладку и быстрый старт. Microservices дают независимые команды и масштабирование, но стоят координации, мониторинга и согласованности данных. Если домен небольшой, а команда одна, microservices чаще вредят. Промежуточный вариант это modular monolith.
+
+</Toggle>
+<Toggle title="Сеть внутри VPN надёжна и безопасна.">
+
+Это сразу два из восьми ошибочных допущений. VPN не отменяет потерь пакетов и не делает безопасным вызов между сервисами: каждый эндпоинт приходится защищать отдельно.
+
+</Toggle>
+<Toggle title="Стили Clean, MV* и Layered конкурируют.">
+
+Они лежат на разных уровнях и встраиваются друг в друга: MV\* решает слой presentation, Layered задаёт слои, Clean направляет зависимости внутрь. Выбирать приходится только внутри одной ветки, например MVP или MVVM.
+
+</Toggle>
+<Toggle title="Если разнести код по сервисам, получится независимость.">
+
+Независимость даёт не число процессов, а границы данных. Общая база данных или центральный оркестратор возвращают связанность: сервисы по-прежнему нельзя менять и развёртывать по отдельности.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="architecture style">A named relationship of components that covers a set of architecture characteristics. The name works as shorthand between architects.</Term>
+<Term name="design pattern">A local solution to a recurring code-level problem. Smaller in scope than an architecture style.</Term>
+<Term name="deployment unit">The smallest part of a system that is built, released and started as one piece.</Term>
+<Term name="monolithic">A style where all code lives in a single deployment unit.</Term>
+<Term name="distributed">A style where several deployment units communicate over a network through remote access protocols.</Term>
+<Term name="modular monolith">A monolith split into modules with explicit interfaces inside one deployment unit.</Term>
+<Term name="technical partitioning">Splitting the top level of a system by technical role, such as presentation, business and persistence.</Term>
+<Term name="domain partitioning">Splitting the top level of a system by business area, where each area contains its own layers.</Term>
+<Term name="fallacies of distributed computing">Eight assumptions about networks that feel true in a monolith and are false in a distributed system.</Term>
+<Term name="stamp coupling">A service returns a large data structure when the consumer needs only a few fields, which wastes bandwidth.</Term>
+<Term name="circuit breaker">A guard that stops calls to a failing service for a while instead of waiting on every timeout.</Term>
+<Term name="idempotent operation">An operation that gives the same result when it is repeated, so a retry after a network failure is safe.</Term>
+</Glossary>

@@ -1,0 +1,186 @@
+---
+title: Architecture Quantum
+icon: ⚛️
+order: 40
+status: draft
+description: "Область действия характеристик: architecture quantum, static и dynamic coupling, синхронные и асинхронные зависимости, пример аукциона и выбор между монолитом и распределённой системой."
+---
+
+Раньше характеристики задавали для всей системы сразу: «система должна быть масштабируемой». В монолите иначе и нельзя: он один процесс и одна база, его масштабируют целиком. Но в распределённой системе части живут отдельно, и у каждой могут быть свои характеристики. Каталогу товаров нужна elasticity в распродажу, а модулю отчётов для бухгалтерии нет. Книга вводит единицу, к которой характеристики привязаны: **architecture quantum**.
+
+## Определение
+
+Architecture quantum это независимо развёртываемый артефакт с высокой функциональной связностью и синхронными связями внутри. Три части определения:
+
+<Toggles>
+<Toggle title="Independently deployable" sub="Включает всё, что нужно для работы, вместе с базой данных">
+
+Quantum разворачивается сам по себе, без других частей. Отсюда неочевидное следствие: если пять сервисов пишут в одну базу, это **один** quantum. Остановить базу значит остановить всех пятерых, поэтому их operational характеристики не могут различаться. Пять сервисов с общей базой это распределённый монолит.
+
+</Toggle>
+<Toggle title="High functional cohesion" sub="Делает одну цельную работу">
+
+Части quantum служат одной цели домена. В терминах domain-driven design это обычно bounded context: «оформление заказа», «каталог», «оплата». Если quantum обслуживает клиентов, всё внутри связано с клиентами.
+
+</Toggle>
+<Toggle title="Synchronous connascence" sub="Синхронные вызовы связывают части в одно целое">
+
+Если часть A синхронно вызывает часть B и ждёт ответа, во время этого вызова у них общие operational характеристики. A не может быть доступнее или быстрее, чем B: когда B тормозит, A ждёт; когда B лежит, A возвращает ошибку. Поэтому синхронно связанные части считаются одним quantum, даже если развёрнуты отдельно.
+
+</Toggle>
+</Toggles>
+
+Во второй книге авторов («Software Architecture: The Hard Parts») определение уточнено через два вида связанности:
+
+- **Static coupling** это то, что нужно части, чтобы запуститься: база, брокер сообщений, общие библиотеки, контракты. Общая база делает части одним quantum уже на этом уровне.
+- **Dynamic coupling** это то, как части общаются во время работы: синхронно или асинхронно, с какой согласованностью, кто координирует процесс.
+
+## Синхронные и асинхронные зависимости
+
+Как именно части вызывают друг друга, решает, сколько у системы quantum. Пример: аукцион закончился, и сервис аукционов передаёт победителя в сервис платежей.
+
+<Tabs>
+<Tab label="Синхронно">
+
+<Figure caption="Auction ждёт ответа Payment: у них общие availability и performance">
+<svg viewBox="0 0 560 190" width="560" height="190" role="img" aria-label="Auction Service синхронно вызывает Payment Service и ждёт; оба входят в один quantum">
+  <rect x="8" y="10" width="544" height="120" rx="14" fill="none" stroke="var(--bad)" stroke-width="2" stroke-dasharray="6 4" />
+  <text x="280" y="30" text-anchor="middle" fill="var(--bad)" font-size="13">один quantum</text>
+  <rect x="30" y="46" width="180" height="64" rx="10" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="120" y="74" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Auction Service</text>
+  <text x="120" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="12">ждёт ответа</text>
+  <rect x="350" y="46" width="180" height="64" rx="10" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="440" y="74" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Payment Service</text>
+  <text x="440" y="96" text-anchor="middle" fill="var(--text-muted)" font-size="12">медленный или упал</text>
+  <path d="M210 68 H346" stroke="currentColor" stroke-width="2" />
+  <path d="M338 62 l8 6 -8 6" fill="none" stroke="currentColor" stroke-width="2" />
+  <path d="M350 92 H214" stroke="var(--text-muted)" stroke-width="2" stroke-dasharray="4 3" />
+  <text x="280" y="60" text-anchor="middle" fill="currentColor" font-size="12">POST /charge</text>
+  <text x="280" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="12">ответ или timeout</text>
+  <text x="280" y="160" text-anchor="middle" fill="currentColor" font-size="13">Payment перегружен → Auction ждёт → ставки не закрываются</text>
+</svg>
+</Figure>
+
+Синхронная зависимость:
+
+- делает связь жёсткой: два сервиса живут как один;
+- требует согласованных характеристик: если Auction держит 10 000 RPS, а Payment 1 000, то система держит 1 000;
+- порождает timeouts и каскадные сбои, когда одна сторона медленнее другой.
+
+</Tab>
+<Tab label="Асинхронно">
+
+<Figure caption="Auction кладёт событие в очередь и продолжает работу: quantum два">
+<svg viewBox="0 0 560 190" width="560" height="190" role="img" aria-label="Auction Service публикует событие в очередь, Payment Service читает его в своём темпе; это два quantum">
+  <rect x="8" y="14" width="214" height="110" rx="14" fill="none" stroke="var(--good)" stroke-width="2" stroke-dasharray="6 4" />
+  <rect x="338" y="14" width="214" height="110" rx="14" fill="none" stroke="var(--good)" stroke-width="2" stroke-dasharray="6 4" />
+  <text x="115" y="34" text-anchor="middle" fill="var(--good)" font-size="13">quantum 1</text>
+  <text x="445" y="34" text-anchor="middle" fill="var(--good)" font-size="13">quantum 2</text>
+  <rect x="25" y="46" width="180" height="62" rx="10" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="115" y="74" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Auction Service</text>
+  <text x="115" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="12">не ждёт</text>
+  <rect x="236" y="56" width="88" height="42" rx="6" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <text x="280" y="82" text-anchor="middle" fill="currentColor" font-size="13">queue</text>
+  <rect x="355" y="46" width="180" height="62" rx="10" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="445" y="74" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Payment Service</text>
+  <text x="445" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="12">в своём темпе</text>
+  <path d="M205 77 H234 M324 77 H353" stroke="currentColor" stroke-width="2" />
+  <path d="M226 71 l8 6 -8 6 M345 71 l8 6 -8 6" fill="none" stroke="currentColor" stroke-width="2" />
+  <text x="280" y="160" text-anchor="middle" fill="currentColor" font-size="13">Payment перегружен → сообщения копятся → ставки работают</text>
+</svg>
+</Figure>
+
+Асинхронная зависимость:
+
+- делает связь слабой: сервисы работают с разной скоростью;
+- убирает timeouts: Auction не ждёт ответа;
+- позволяет каждой части иметь свои характеристики: Auction масштабируют под пик торгов, Payment под средний поток.
+
+Цена асинхронности: eventual consistency (оплата завершится позже, чем аукцион) и сложность (очередь, повторы, обработка сообщений, которые не удалось доставить).
+
+</Tab>
+</Tabs>
+
+## Пример: онлайн-аукцион
+
+Пример по мотивам каты «Going, Going, Gone» из книги: аукционы с живым видео, участники делают ставки онлайн, ведущий принимает ставки из зала и из сети. Части системы требуют очень разного:
+
+| Часть | Что делает | Главные характеристики |
+| --- | --- | --- |
+| Bidder feedback | Видео и поток ставок для участников онлайн | Availability, scalability, elasticity, performance |
+| Auctioneer | Ведущий принимает ставки и закрывает лоты | Reliability, availability |
+| Bid capture | Принимает ставки участников | Elasticity, performance, reliability |
+| Payment | Списывает деньги с победителя | Security, reliability, consistency |
+
+Если собрать всё в один quantum, придётся выполнить объединение всех требований сразу: и elasticity под тысячи зрителей, и consistency с security для платежей. Это дорого и сложно. Если разделить на несколько quantum с асинхронными связями, каждая часть получает свой набор характеристик: bid capture масштабируется под всплеск последних секунд лота, а payment остаётся маленьким, строгим и безопасным.
+
+<Figure caption="Quantum задают границу, внутри которой характеристики одинаковы">
+<svg viewBox="0 0 560 250" width="560" height="250" role="img" aria-label="Три quantum аукциона со своими характеристиками, связанные асинхронно">
+  <rect x="10" y="20" width="170" height="130" rx="12" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="95" y="46" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Bidding</text>
+  <text x="95" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="12">bidder feedback</text>
+  <text x="95" y="88" text-anchor="middle" fill="var(--text-muted)" font-size="12">bid capture</text>
+  <text x="95" y="118" text-anchor="middle" fill="currentColor" font-size="12">elasticity, performance</text>
+  <text x="95" y="136" text-anchor="middle" fill="currentColor" font-size="12">availability</text>
+  <rect x="195" y="20" width="170" height="130" rx="12" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="280" y="46" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Auctioneer</text>
+  <text x="280" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="12">лоты, закрытие</text>
+  <text x="280" y="118" text-anchor="middle" fill="currentColor" font-size="12">reliability</text>
+  <text x="280" y="136" text-anchor="middle" fill="currentColor" font-size="12">availability</text>
+  <rect x="380" y="20" width="170" height="130" rx="12" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="2" />
+  <text x="465" y="46" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Payment</text>
+  <text x="465" y="70" text-anchor="middle" fill="var(--text-muted)" font-size="12">списание, счета</text>
+  <text x="465" y="118" text-anchor="middle" fill="currentColor" font-size="12">security, consistency</text>
+  <text x="465" y="136" text-anchor="middle" fill="currentColor" font-size="12">reliability</text>
+  <path d="M180 85 H195 M365 85 H380" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" />
+  <text x="280" y="190" text-anchor="middle" fill="currentColor" font-size="13">Пунктир: асинхронные события (bid placed, lot closed)</text>
+  <text x="280" y="214" text-anchor="middle" fill="var(--text-muted)" font-size="12">У каждого quantum свои база, масштабирование и выкладка</text>
+</svg>
+</Figure>
+
+## Что quantum решает
+
+Число quantum отвечает на вопрос, монолит или распределённая система:
+
+- **Один quantum**: у всех частей общие характеристики, система разворачивается целиком. Подходит, когда требования однородны: layered, modular monolith, microkernel. Проще и дешевле.
+- **Несколько quantum**: характеристики частей сильно различаются, и платить за максимум во всех частях дорого. Подходят распределённые стили: service-based, event-driven, microservices. Гибче, но сложнее и дороже.
+
+Поэтому характеристики выясняют до выбора стиля, и выясняют по частям: какие части требуют чего. Если различия большие, это довод разделить систему на quantum. Как выделять сами части, разбирает следующая глава книги, <PageLink to="computer-science/software-architecture/modularity/component-based-thinking" />, а обзор стилей и их сильных сторон есть на странице <PageLink to="computer-science/software-architecture/styles/architecture-styles" />.
+
+<Note kind="warn" title="Распределённый монолит">Микросервисы с общей базой данных или с цепочками синхронных вызовов остаются одним quantum. Они платят всю цену распределённой системы (сеть, выкладка, отладка), но не получают её выгоды: разных характеристик для разных частей.</Note>
+
+## Итог
+
+<Summary title="Architecture quantum">
+Характеристики задаются не для системы целиком, а для quantum: независимо развёртываемой части с высокой функциональной связностью и синхронными связями внутри. Общая база и синхронные вызовы склеивают части в один quantum, асинхронные события разделяют их. Один quantum значит монолитный стиль, несколько значит распределённый, и выбор зависит от того, насколько разных характеристик требуют части.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Каждый микросервис это отдельный quantum.">
+
+Только если он разворачивается независимо и не связан с другими синхронно. Сервисы с общей базой или с синхронной цепочкой вызовов составляют один quantum.
+
+</Toggle>
+<Toggle title="Асинхронность бесплатна.">
+
+Асинхронная связь даёт независимые характеристики, но приносит eventual consistency, очереди, повторы и сложную отладку. Это компромисс, а не улучшение.
+
+</Toggle>
+<Toggle title="Характеристики задаются один раз на всю систему.">
+
+Это верно только для монолита. В распределённой системе каждый quantum получает свой набор, и в этом главная причина делить систему.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="architecture quantum">An independently deployable artifact with high functional cohesion and synchronous connascence; the scope of a set of architecture characteristics.</Term>
+<Term name="static coupling">What a part needs to start: databases, brokers, libraries, contracts.</Term>
+<Term name="dynamic coupling">How parts communicate at runtime: synchronously or asynchronously, with what consistency and coordination.</Term>
+<Term name="bounded context">A domain-driven design boundary within which a model has one meaning.</Term>
+<Term name="distributed monolith">A system deployed as separate services that still behaves as one quantum.</Term>
+</Glossary>

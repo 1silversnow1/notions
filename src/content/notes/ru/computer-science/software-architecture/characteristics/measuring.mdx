@@ -1,0 +1,265 @@
+---
+title: Измерение и fitness functions
+icon: 📏
+order: 30
+status: draft
+description: "Как превратить характеристику в число: operational, structural и process метрики, cyclomatic complexity, fitness functions как автоматические стражи архитектуры."
+legend:
+  - role: a
+    label: Fitness function
+  - role: c
+    label: Код, который проверяют
+  - role: f
+    label: Вывод
+---
+
+Характеристика, которую нельзя измерить, остаётся пожеланием. «Система должна быть быстрой» нельзя ни проверить, ни нарушить. «95% запросов к каталогу отвечают быстрее 200 мс» можно проверить в CI и на мониторинге. Поэтому после того, как характеристики найдены, каждой дают определение через число.
+
+## Три вида метрик
+
+<Tabs>
+<Tab label="Operational">
+
+Измеряют, как система работает в production. Снимаются в реальном времени мониторингом и нагрузочными тестами.
+
+| Characteristic | Метрика | Как не ошибиться |
+| --- | --- | --- |
+| Performance | Время ответа: p50, p95, p99; пропускная способность (RPS) | Среднее время прячет хвост: 1% медленных запросов это тысячи злых пользователей. Смотрят перцентили |
+| Scalability | Как меняется время ответа при росте нагрузки | Нагрузочный тест с растущим числом пользователей, а не замер на одной точке |
+| Elasticity | Время от всплеска до добавления мощности | Тест с резким скачком, а не плавным ростом |
+| Reliability | Доля ошибок, mean time between failures | Ошибки считают по типам: 4xx от клиента не говорят о надёжности системы |
+| Availability | Uptime в процентах за период | Считают по ответам пользователям, а не по статусу сервера |
+
+</Tab>
+<Tab label="Structural">
+
+Измеряют устройство кода. Снимаются статическим анализом на каждом коммите.
+
+| Characteristic | Метрика |
+| --- | --- |
+| Maintainability | Cyclomatic complexity функций, размер модулей, дублирование |
+| Modularity | Coupling (Ca, Ce), instability, distance from main sequence, циклы между модулями |
+| Testability | Покрытие тестами, число зависимостей, которые нужно подменить в тесте |
+
+Метрики модульности разобраны на странице <PageLink to="computer-science/software-architecture/modularity/modularity" />.
+
+</Tab>
+<Tab label="Process">
+
+Измеряют процесс разработки и выкладки.
+
+| Characteristic | Метрика |
+| --- | --- |
+| Agility | Lead time: от коммита до production; доля значимых тестов |
+| Deployability | Частота выкладок, доля неудачных выкладок, время отката |
+| Testability | Время прогона тестов, доля нестабильных (flaky) тестов |
+
+Процессные метрики совпадают с метриками DORA: deployment frequency, lead time for changes, change failure rate, time to restore service.
+
+</Tab>
+</Tabs>
+
+## Cyclomatic complexity
+
+Cyclomatic complexity (CC) это число независимых путей через функцию. Для графа управления CC = E − N + 2P, где E рёбра, N узлы, P число связных компонент (для одной функции 1). На практике проще: CC = число точек ветвления + 1. Каждое `if`, цикл, `case`, `catch`, `&&`, `||` и тернарный оператор добавляют путь.
+
+```ts title="cyclomatic.ts" role="a"
+// Упрощённый подсчёт: точки ветвления + 1. Настоящие инструменты (ESLint rule complexity) строят AST
+const DECISIONS = /\b(if|for|while|case|catch)\b|&&|\|\||\?\?|\?(?!\.)/g
+
+function cyclomatic(source: string): number {
+  // Убираем комментарии и строки, чтобы не считать слова внутри них
+  const code = source.replace(/\/\/.*$/gm, '').replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '""')
+  return (code.match(DECISIONS)?.length ?? 0) + 1
+}
+```
+
+<Cols>
+
+```ts cap="CC = 5: три if и одно ||" role="c"
+function shipping(order) {
+  if (order.total > 100) {
+    if (order.country === 'UA') return 0
+    else return 5
+  } else {
+    if (order.express || order.fragile) return 20
+    return 10
+  }
+}
+```
+
+```ts cap="CC = 4: правило вынесено в isSpecial" role="c"
+function shipping(order) {
+  if (order.total > 100) return order.country === 'UA' ? 0 : 5
+  return isSpecial(order) ? 20 : 10
+}
+```
+
+</Cols>
+
+CC важна для архитектуры по двум причинам. Чем больше путей, тем больше тестов нужно, чтобы пройти каждый: CC это нижняя граница числа тестов для полного покрытия ветвей. И чем больше путей, тем труднее удержать функцию в голове. Принятые пороги: до 10 нормально, 10–20 сложно, больше 20 функцию надо делить.
+
+Что повышает CC:
+
+- **Вложенные условия**: каждый уровень вложенности умножает сценарии, которые надо держать в голове.
+- **Длинные функции**, которые делают слишком много: решения накапливаются.
+- **Плохая модульность**: нет маленьких связных функций, и вся логика собирается в одной.
+
+Как снижать:
+
+- **Guard clauses и ранний return** убирают вложенность.
+- **Выделение функций** по одной ответственности (SRP) раскладывает решения по местам с понятными именами.
+- **Таблица вместо switch**: объект `{ ua: 0, pl: 5 }` вместо десяти `case` переносит ветвление в данные.
+
+## Fitness functions
+
+Метрика показывает число, но не защищает архитектуру. Разработчик под давлением сроков добавит импорт из слоя UI в domain «на минутку», и через полгода слои останутся только на схеме. Книга (вслед за «Building Evolutionary Architectures») предлагает **fitness function**: любой автоматический механизм, который проверяет, что архитектурная характеристика или правило соблюдены.
+
+Fitness function это не инструмент, а роль. Её выполняют:
+
+- **Тест** на правила структуры: нет циклов, слои импортируют только разрешённое.
+- **Метрика с порогом** в CI: CC функции не больше 15, размер бандла не больше 200 КБ.
+- **Мониторинг с алертом**: p95 каталога больше 200 мс пять минут подряд.
+- **Chaos engineering**: случайно выключить сервис в production и проверить, что система работает (Chaos Monkey в Netflix).
+
+<Tabs>
+<Tab label="Нет циклов">
+
+Правило Acyclic Dependencies Principle (<PageLink to="computer-science/software-architecture/modularity/component-coupling" />) проверяется обходом графа импортов в глубину. Граф строит инструмент (dependency-cruiser, madge), проверку пишем сами.
+
+```ts title="no-cycles.test.ts" role="a"
+type Graph = Record<string, string[]>
+
+function findCycle(graph: Graph): string[] | null {
+  const state = new Map<string, 'visiting' | 'done'>()
+  const path: string[] = []
+  function visit(node: string): string[] | null {
+    if (state.get(node) === 'done') return null
+    // Вернулись в узел, который ещё обходим: это цикл
+    if (state.get(node) === 'visiting') return [...path.slice(path.indexOf(node)), node]
+    state.set(node, 'visiting')
+    path.push(node)
+    for (const next of graph[node] ?? []) {
+      const cycle = visit(next)
+      if (cycle) return cycle
+    }
+    path.pop()
+    state.set(node, 'done')
+    return null
+  }
+  for (const node of Object.keys(graph)) {
+    const cycle = visit(node)
+    if (cycle) return cycle
+  }
+  return null
+}
+
+const graph: Graph = {
+  orders: ['payments', 'users'],
+  payments: ['notifications'],
+  notifications: ['orders'], // кто-то добавил импорт «на минутку»
+  users: [],
+}
+
+console.log(findCycle(graph)) // [ 'orders', 'payments', 'notifications', 'orders' ]
+console.log(findCycle({ ...graph, notifications: [] })) // null
+```
+
+</Tab>
+<Tab label="Направление слоёв">
+
+Правило Clean Architecture: зависимости смотрят внутрь, domain не знает об инфраструктуре. Проверка берёт список импортов и сверяет его с таблицей разрешённых направлений.
+
+```ts title="layers.test.ts" role="a"
+const allowed: Record<string, string[]> = {
+  ui: ['application', 'domain'],
+  application: ['domain'],
+  infrastructure: ['application', 'domain'],
+  domain: [],
+}
+
+type Import = { from: string; to: string; file: string }
+
+function layerOf(path: string): string {
+  return path.split('/')[1] // src/<layer>/...
+}
+
+function violations(imports: Import[]): string[] {
+  return imports
+    .filter((i) => layerOf(i.from) !== layerOf(i.to))
+    .filter((i) => !allowed[layerOf(i.from)].includes(layerOf(i.to)))
+    .map((i) => `${i.file}: ${layerOf(i.from)} → ${layerOf(i.to)}`)
+}
+
+console.log(
+  violations([
+    { from: 'src/ui/OrderPage.tsx', to: 'src/application/placeOrder.ts', file: 'OrderPage.tsx' },
+    { from: 'src/domain/order.ts', to: 'src/infrastructure/db.ts', file: 'order.ts' },
+  ]),
+) // [ 'order.ts: domain → infrastructure' ]
+```
+
+</Tab>
+<Tab label="Бюджет performance">
+
+Operational характеристику проверяют порогом на метрике: тест падает, если перцентиль вышел за бюджет.
+
+```ts title="latency-budget.ts" role="a"
+function percentile(values: number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  const index = Math.ceil((p / 100) * sorted.length) - 1
+  return sorted[Math.max(0, index)]
+}
+
+// Замеры времени ответа каталога в мс из нагрузочного теста
+const samples = [120, 95, 180, 140, 110, 650, 130, 105, 160, 125]
+
+const p50 = percentile(samples, 50)
+const p95 = percentile(samples, 95)
+console.log({ p50, p95 }) // { p50: 125, p95: 650 }
+console.log(p95 <= 200 ? 'ok' : 'budget exceeded') // budget exceeded: среднее 181.5 мс в бюджете, p95 нет
+```
+
+</Tab>
+</Tabs>
+
+Fitness functions нужны потому, что у разработчиков всегда есть причины отступить от архитектуры. Кто-то не понимает, зачем правило; кто-то сознательно выбирает «проще попросить прощения, чем разрешения» ради локальной задачи. Каждое отступление по отдельности безобидно, вместе они разрушают архитектуру. Fitness function переносит проверку из головы архитектора в CI: governance становится автоматическим, архитектору не нужно смотреть каждый pull request.
+
+<Note title="Chaos engineering">Chaos engineering меняет вопрос с «сломается ли» на «когда сломается». Если сбой неизбежен, его надо вызывать самим, в известное время и под наблюдением, и проверять, что fault tolerance работает на деле, а не на схеме.</Note>
+
+## Итог
+
+<Summary title="Измерение">
+Каждой характеристике дают определение через число: operational метрики снимает мониторинг, structural метрики статический анализ, process метрики CI и выкладка. Fitness function это любой автоматический механизм, который проверяет архитектурное правило: тест, порог метрики, алерт, chaos-эксперимент. Он защищает архитектуру от постепенного размывания.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Среднее время ответа показывает performance.">
+
+Среднее прячет хвост. Один медленный запрос из ста не двигает среднее, но это тысячи пользователей в сутки. Смотрят p95 и p99.
+
+</Toggle>
+<Toggle title="Fitness function это отдельный инструмент или фреймворк.">
+
+Это роль, а не инструмент. Unit-тест на направление импортов, порог в линтере, алерт мониторинга и chaos-эксперимент одинаково являются fitness functions.
+
+</Toggle>
+<Toggle title="Низкая cyclomatic complexity значит хороший код.">
+
+CC считает пути внутри функции и ничего не знает о связях между модулями. Тысяча функций с CC = 1, которые зависят друг от друга по кругу, это плохая архитектура.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="fitness function">Any automated mechanism that checks an architecture characteristic or rule.</Term>
+<Term name="cyclomatic complexity">The number of independent paths through a function: decision points + 1.</Term>
+<Term name="percentile (p95)">The value below which 95% of measurements fall.</Term>
+<Term name="governance">Making sure the architecture is followed as the code changes.</Term>
+<Term name="chaos engineering">Injecting failures on purpose to verify that the system survives them.</Term>
+<Term name="DORA metrics">Deployment frequency, lead time for changes, change failure rate, time to restore service.</Term>
+</Glossary>

@@ -1,5 +1,6 @@
 import { mdxComponents as contentComponents } from '../components/content'
 import { FlexGrowDiagram, GridFitDiagram } from '../modules/css-visuals'
+import { TradeoffBoard, MainSequenceDiagram, CohesionTension } from '../modules/arch-visuals'
 import { FlexPlayground, GridPlayground } from '../modules/playground'
 
 /**
@@ -14,4 +15,7 @@ export const mdxComponents = {
   GridFitDiagram,
   FlexPlayground,
   GridPlayground,
+  TradeoffBoard,
+  MainSequenceDiagram,
+  CohesionTension,
 }
