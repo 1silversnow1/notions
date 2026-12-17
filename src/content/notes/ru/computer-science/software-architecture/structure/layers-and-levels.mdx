@@ -1,0 +1,594 @@
+---
+title: Layers and Levels
+icon: 🪜
+order: 10
+status: draft
+description: Level измеряет расстояние модуля от ввода-вывода, layer описывает его роль. Относительность уровней, layers в Clean, Hexagonal, DDD, GoF и React, flow of control против направления зависимостей.
+legend:
+  - role: a
+    label: High-level, policy
+  - role: b
+    label: Boundary
+  - role: c
+    label: Low-level, IO
+  - role: d
+    label: Entry point и composition root
+  - role: f
+    label: Общее
+---
+
+Модуль можно описать двумя независимыми признаками. **Level** показывает, насколько далеко модуль от ввода-вывода (IO), и поэтому насколько он важен. **Layer** показывает роль модуля: он решает, исполняет или соединяет одно с другим.
+
+## Level и layer
+
+**Level** это расстояние от входов и выходов системы. Чем дальше правило от IO, тем выше его level. Правила, которые управляют вводом-выводом, самые низкие в системе.
+
+Низкие правила меняются чаще и срочнее, но по менее важным причинам. В программе шифрования чаще заменят устройство ввода, чем алгоритм. Если алгоритм всё же поменяют, причина будет весомее, чем смена устройства.
+
+**Layer** это роль модуля в паре «кто просит» и «кто делает». High-level код выражает намерение: он просит «сохрани пользователя». Low-level код исполняет: он знает, как сохранить в конкретную базу. Между ними стоит boundary.
+
+| | Level | Layer |
+| --- | --- | --- |
+| Что измеряет | Расстояние от IO | Роль в связке «просит и делает» |
+| Значения | Выше и ниже | High-level, boundary, low-level, а также composition root |
+| Что из этого следует | Зависимости смотрят в сторону модуля с высшим приоритетом (core) | Запреты на прямые связи между layers |
+
+<Figure caption="Три layer и composition root. Стрелки показывают направление зависимости в коде">
+<svg viewBox="0 0 560 340" width="560" height="340" role="img" aria-label="Composition root над тремя layers: high-level, boundary, low-level. Зависимости направлены вверх.">
+  <defs>
+    <marker id="la1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <rect x="10" y="10" width="420" height="46" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="220" y="30" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Composition root</text>
+  <text x="220" y="48" text-anchor="middle" fill="currentColor" font-size="12">знает все конкретные реализации</text>
+
+  <rect x="10" y="80" width="420" height="68" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="26" y="104" fill="currentColor" font-size="15" font-weight="700">High-level layer</text>
+  <text x="26" y="126" fill="currentColor" font-size="13">Бизнес-правила и use cases: что и зачем</text>
+  <text x="26" y="142" fill="var(--text-muted)" font-size="12">Level: самый высокий</text>
+
+  <rect x="10" y="176" width="420" height="68" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="26" y="200" fill="currentColor" font-size="15" font-weight="700">Middle layer, boundary</text>
+  <text x="26" y="222" fill="currentColor" font-size="13">Interfaces, adapters, mappers, presenters</text>
+  <text x="26" y="238" fill="var(--text-muted)" font-size="12">Переводит форматы и разворачивает зависимость</text>
+
+  <rect x="10" y="272" width="420" height="58" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="26" y="296" fill="currentColor" font-size="15" font-weight="700">Low-level layer</text>
+  <text x="26" y="316" fill="currentColor" font-size="13">База, сеть, диск, UI-фреймворк, логи</text>
+
+  <path d="M470 272V250" stroke="currentColor" stroke-width="2" marker-end="url(#la1)"/>
+  <path d="M470 176V154" stroke="currentColor" stroke-width="2" marker-end="url(#la1)"/>
+  <text x="490" y="214" fill="currentColor" font-size="12">зависит</text>
+  <text x="490" y="228" fill="currentColor" font-size="12">от</text>
+  <text x="490" y="118" fill="currentColor" font-size="12">зависит</text>
+  <text x="490" y="132" fill="currentColor" font-size="12">от</text>
+</svg>
+</Figure>
+
+Из этого следуют три запрета:
+
+- **High-level не вызывает low-level напрямую.** Между ними стоит boundary. Тогда замена базы не затрагивает бизнес-правила.
+- **Low-level не управляет high-level.** Исполнитель не решает, что делать, а только выполняет.
+- **Модули одного layer не обращаются друг к другу напрямую.** У них один приоритет, поэтому нет правила, кто кому подчиняется. Если один изменится, сломается второй, и никто не вправе отказаться. Это хуже прямого вызова low-level из high-level, где у связи хотя бы есть направление.
+
+<Note title="IO не определяет систему">Заказчики и разработчики часто принимают GUI за саму систему и ждут, что работающий интерфейс появится первым. Система это правила. Ввод-вывод для них сменный плагин.</Note>
+
+## Три layer и composition root
+
+| Layer | Что выражает | Что входит | Ответственность |
+| --- | --- | --- | --- |
+| High-level | Намерение: что система делает и зачем | Бизнес-логика, правила, use cases | Формулирует поведение и инварианты, не зная деталей реализации |
+| Middle (boundary) | Граница между смыслом и исполнением | Interfaces, adapters, mappers, facades, proxies, entry points, composition roots | Переводит формат данных и разворачивает зависимость |
+| Low-level | Исполнение | IO, frameworks, libraries, glue-код | Работает с реальным миром: протоколы, диск, сеть |
+
+Boundary это не отдельный паттерн, а принцип. Boundary может быть простым `interface`, adapter, mapper или целым слоем. В Clean Architecture слой Interface Adapters по сути один большой boundary со своим внутренним устройством (например, MVC). Сам факт, что high-level отделён от low-level контрактом, уже делает контракт boundary.
+
+Composition root не входит в иерархию, а стоит рядом с ней. Он единственный видит все layers сразу и собирает из них программу. Подробности на странице <PageLink to="computer-science/software-architecture/structure/entry-point" />.
+
+## Относительность уровней
+
+Level зависит от того, с чем сравнивать. Один и тот же класс high-level по отношению к одному соседу и low-level по отношению к другому.
+
+```ts role="a" cap="Одна цепочка, четыре роли"
+// OrderController: low-level для PlaceOrder (он ближе к HTTP)
+class OrderController {
+  constructor(private readonly placeOrder: PlaceOrder) {}
+  handle(body: { items: string[] }) { return this.placeOrder.execute(body.items) }
+}
+
+// PlaceOrder: high-level для PaymentGateway, low-level для правил домена
+class PlaceOrder {
+  constructor(private readonly payments: PaymentGateway) {}
+  execute(items: string[]) { return this.payments.charge(items.length * 100) }
+}
+
+// PaymentGateway: контракт между ними. Он принадлежит PlaceOrder
+interface PaymentGateway { charge(cents: number): Promise<void> }
+
+// StripePaymentGateway: low-level для PaymentGateway, но high-level для SDK Stripe
+class StripePaymentGateway implements PaymentGateway {
+  constructor(private readonly sdk: { charges: { create(a: { amount: number }): Promise<unknown> } }) {}
+  async charge(cents: number) { await this.sdk.charges.create({ amount: cents }) }
+}
+```
+
+Так устроена вся архитектура: abstraction, затем implementation, затем снова abstraction, и так далее. Каждая implementation сама прячет контракт для следующего уровня.
+
+<Figure caption="Лестница абстракций: каждая ступень скрывает детали следующей">
+<svg viewBox="0 0 520 250" width="520" height="250" role="img" aria-label="Чередование abstraction и implementation">
+  <rect x="10" y="10" width="200" height="40" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="110" y="35" text-anchor="middle" fill="currentColor" font-size="14">PaymentGateway</text>
+  <text x="230" y="35" fill="var(--text-muted)" font-size="12">abstraction</text>
+  <rect x="60" y="66" width="200" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="160" y="91" text-anchor="middle" fill="currentColor" font-size="14">StripePaymentGateway</text>
+  <text x="280" y="91" fill="var(--text-muted)" font-size="12">implementation</text>
+  <rect x="110" y="122" width="200" height="40" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="210" y="147" text-anchor="middle" fill="currentColor" font-size="14">StripeSdk (типы SDK)</text>
+  <text x="330" y="147" fill="var(--text-muted)" font-size="12">abstraction</text>
+  <rect x="160" y="178" width="200" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="260" y="203" text-anchor="middle" fill="currentColor" font-size="14">HTTPS-запрос</text>
+  <text x="380" y="203" fill="var(--text-muted)" font-size="12">implementation</text>
+  <path d="M110 50v16M160 106v16M210 162v16" stroke="currentColor" stroke-width="1.5"/>
+</svg>
+</Figure>
+
+Идея layers это способ мыслить, а не набор папок. Она применима на любом масштабе: от функций внутри одного алгоритма до микросервисов на разных узлах сети.
+
+## Layers в разных подходах
+
+Одни и те же три роли в разных школах называются по-разному. Выбирай вкладку той школы, в терминах которой думаешь.
+
+<Tabs>
+<Tab label="Clean Architecture">
+
+| Layer | Как называется |
+| --- | --- |
+| High-level | Use Case, Interactor, Policy, Domain |
+| Boundary | Port (interface) и Adapter (реализация порта) |
+| Low-level | Detail, Driver, Framework, Database, IO |
+
+</Tab>
+<Tab label="Hexagonal">
+
+| Layer | Как называется |
+| --- | --- |
+| High-level | Core, Application Logic |
+| Boundary | Primary Port и Secondary Port |
+| Low-level | Secondary Adapter, Infrastructure |
+
+</Tab>
+<Tab label="DDD">
+
+| Layer | Как называется |
+| --- | --- |
+| High-level | Domain Logic, Aggregate, Service |
+| Boundary | Application Service, Repository Interface |
+| Low-level | Infrastructure, Persistence Adapter |
+
+</Tab>
+<Tab label="GoF">
+
+| Layer | Как называется |
+| --- | --- |
+| High-level | Client, Invoker, Context, Abstraction |
+| Boundary | Strategy, Command, Adapter, Bridge |
+| Low-level | Implementation, Handler, Receiver, Product, Element |
+
+</Tab>
+<Tab label="Frontend и React">
+
+| Layer | Как называется |
+| --- | --- |
+| High-level | Page, Feature, Container |
+| Boundary | Context, Presenter, Mapper, Interface |
+| Low-level | UI Component, Hook, API module, Store Adapter |
+
+</Tab>
+</Tabs>
+
+## Flow of control и направление зависимостей
+
+Поток исполнения и направление зависимостей в коде это два разных направления. Архитектура не обязана повторять путь, по которому идёт вызов, и часто не должна.
+
+Вызов идёт слева направо: Controller вызывает Service, Service вызывает Database. Зависимость в коде при этом идёт к сервису с обеих сторон. Это возможно потому, что сервис объявляет интерфейс, а реализация базы его выполняет.
+
+<Figure caption="Верхний ряд: кто кого вызывает во время работы. Нижний ряд: кто от кого зависит в исходном коде">
+<svg viewBox="0 0 600 330" width="600" height="330" role="img" aria-label="Flow of control идёт от Controller через Service к Database. Зависимость от Database направлена к Service через interface.">
+  <defs>
+    <marker id="la2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <text x="10" y="22" fill="currentColor" font-size="14" font-weight="700">Flow of control</text>
+  <rect x="10" y="36" width="150" height="50" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="85" y="66" text-anchor="middle" fill="currentColor" font-size="14">Controller</text>
+  <rect x="225" y="36" width="150" height="50" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="300" y="66" text-anchor="middle" fill="currentColor" font-size="14">Service</text>
+  <rect x="440" y="36" width="150" height="50" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="515" y="66" text-anchor="middle" fill="currentColor" font-size="14">Database</text>
+  <path d="M160 61H223M375 61H438" stroke="currentColor" stroke-width="2" marker-end="url(#la2)"/>
+  <text x="192" y="52" text-anchor="middle" fill="var(--text-muted)" font-size="12">вызов</text>
+  <text x="407" y="52" text-anchor="middle" fill="var(--text-muted)" font-size="12">вызов</text>
+
+  <text x="10" y="150" fill="currentColor" font-size="14" font-weight="700">Направление зависимостей</text>
+  <rect x="10" y="168" width="150" height="50" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="85" y="192" text-anchor="middle" fill="currentColor" font-size="14">Controller</text>
+  <text x="85" y="208" text-anchor="middle" fill="var(--text-muted)" font-size="12">IO</text>
+  <rect x="225" y="168" width="150" height="124" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="300" y="192" text-anchor="middle" fill="currentColor" font-size="14">Service</text>
+  <rect x="240" y="228" width="120" height="50" rx="6" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="300" y="250" text-anchor="middle" fill="currentColor" font-size="13">interface</text>
+  <text x="300" y="268" text-anchor="middle" fill="currentColor" font-size="12">UserRepository</text>
+  <rect x="440" y="168" width="150" height="124" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="515" y="192" text-anchor="middle" fill="currentColor" font-size="13">Mongo</text>
+  <text x="515" y="210" text-anchor="middle" fill="currentColor" font-size="13">UserRepository</text>
+  <text x="515" y="228" text-anchor="middle" fill="var(--text-muted)" font-size="12">IO</text>
+  <path d="M160 193H223" stroke="currentColor" stroke-width="2" marker-end="url(#la2)"/>
+  <text x="192" y="184" text-anchor="middle" fill="var(--text-muted)" font-size="12">знает</text>
+  <path d="M440 253H362" stroke="currentColor" stroke-width="2" marker-end="url(#la2)"/>
+  <text x="401" y="244" text-anchor="middle" fill="var(--text-muted)" font-size="12">реализует</text>
+</svg>
+</Figure>
+
+Приоритет здесь выбирает не вызов, а удалённость от IO. Controller и база это IO, поэтому оба ниже Service. Они зависят от Service, а не он от них.
+
+### Пример на Node.js
+
+Задача: зарегистрировать пользователя через HTTP, email должен быть уникален. Правило «email уникален» это policy, HTTP и хранилище это IO.
+
+<Files>
+
+<FileKind name="policy" title="policy (core)">
+
+**Policy** это код правил: он ничего не знает про HTTP, базу и файлы. Его импортируют все остальные, он не импортирует никого за пределами `core`.
+
+</FileKind>
+
+<FileKind name="io" title="IO">
+
+**IO** это код, который говорит с внешним миром: принимает HTTP или ходит в базу. Он зависит от `core` и никогда наоборот.
+
+</FileKind>
+
+<FileKind name="entry" title="entry point">
+
+**Entry point** это единственный файл, где видны все конкретные классы. Он создаёт объекты, связывает их и запускает программу.
+
+</FileKind>
+
+<File path="core/ports.ts" kind="policy">
+
+Контракт на хранилище. Лежит в `core`, потому что его описывает тот, кому хранилище нужно. Это и есть boundary.
+
+```ts role="b"
+export interface User {
+  id: string
+  name: string
+  email: string
+}
+
+// Контракт принадлежит core: он описывает, что core нужно от хранилища.
+export interface UserRepository {
+  findByEmail(email: string): Promise<User | null>
+  save(user: User): Promise<void>
+}
+```
+
+</File>
+
+<File path="core/UserService.ts" kind="policy">
+
+Правило регистрации. Получает `UserRepository` в конструктор, поэтому не знает, какая база за ним.
+
+```ts role="a"
+import type { User, UserRepository } from './ports'
+
+// Policy: правило «email уникален». Ни HTTP, ни базы здесь нет.
+export class UserService {
+  constructor(private readonly repo: UserRepository) {}
+
+  async registerUser(name: string, email: string): Promise<User> {
+    const existing = await this.repo.findByEmail(email)
+    if (existing) throw new Error('User exists')
+
+    const user: User = { id: crypto.randomUUID(), name, email }
+    await this.repo.save(user)
+    return user
+  }
+}
+```
+
+</File>
+
+<File path="io/HttpController.ts" kind="io">
+
+HTTP на входе. Разбирает запрос, вызывает policy и отвечает. Решений о регистрации не принимает.
+
+```ts role="c"
+import { createServer, type Server } from 'node:http'
+import type { UserService } from '../core/UserService'
+
+// IO: принимает HTTP, превращает его в вызов policy. Логики в нём нет.
+export class HttpController {
+  constructor(private readonly service: UserService) {}
+
+  start(port: number): Server {
+    const server = createServer(async (req, res) => {
+      if (req.method !== 'POST' || req.url !== '/register') {
+        res.writeHead(404).end()
+        return
+      }
+      let body = ''
+      for await (const chunk of req) body += chunk
+      try {
+        const { name, email } = JSON.parse(body)
+        await this.service.registerUser(name, email)
+        res.end('OK')
+      } catch (e) {
+        res.writeHead(409).end(e instanceof Error ? e.message : 'Error')
+      }
+    })
+    return server.listen(port)
+  }
+}
+```
+
+</File>
+
+<File path="infra/InMemoryUserRepository.ts" kind="io">
+
+Хранилище. Реализует контракт из `core/ports.ts`. Чтобы перейти на MongoDB, достаточно написать второй класс с тем же контрактом.
+
+```ts role="c"
+import type { User, UserRepository } from '../core/ports'
+
+// IO: на месте Map мог бы быть клиент MongoDB. Для core это одно и то же.
+export class InMemoryUserRepository implements UserRepository {
+  private readonly users = new Map<string, User>()
+
+  async findByEmail(email: string): Promise<User | null> {
+    return [...this.users.values()].find((u) => u.email === email) ?? null
+  }
+
+  async save(user: User): Promise<void> {
+    this.users.set(user.id, user)
+  }
+}
+```
+
+</File>
+
+<File path="entry/main.ts" kind="entry" side="config">
+
+Точка входа и composition root. Стрелки зависимостей идут от этого файла ко всем остальным, поэтому он низкоуровневый: его можно заменить, не тронув `core`.
+
+```ts role="d"
+import { UserService } from '../core/UserService'
+import { InMemoryUserRepository } from '../infra/InMemoryUserRepository'
+import { HttpController } from '../io/HttpController'
+
+// Entry point и composition root: единственное место, где видны все конкретные классы.
+const repo = new InMemoryUserRepository()
+const service = new UserService(repo)
+const controller = new HttpController(service)
+
+controller.start(3000) // точка входа запускает IO
+```
+
+</File>
+
+</Files>
+
+Вызов идёт `HttpController` → `UserService` → `InMemoryUserRepository`. Импорты идут иначе: `HttpController` импортирует `UserService`, `InMemoryUserRepository` импортирует `core/ports`. Из `core` ничего не импортируется наружу.
+
+### Пример с чтением символов
+
+Простейшая программа: читает символы, шифрует, печатает. Даже здесь есть три layer: правило шифрования (policy), конкретный ввод и вывод (infra), выбор того, чем читать и писать (composition). Если layers не видеть, всё сливается в один кусок, потому что код пишется по потоку данных: прочитал, обработал, вывел.
+
+<Tabs>
+<Tab label="Всё вместе">
+
+Функция `encrypt` хранит правило и сама выбирает конкретные `readChars` и `writeChar`. Правило нельзя проверить без консоли, а чтобы читать из файла, придётся менять `encrypt`.
+
+```ts title="index.ts" role="f" mark="1-3,7"
+import { readChars } from './readChars' // конкретный ввод
+import { translate } from './translate' // правило шифрования
+import { writeChar } from './writeChar' // конкретный вывод
+
+// Одна функция знает всё: что делать, чем читать и чем писать.
+function encrypt() {
+  for (const ch of readChars()) {
+    writeChar(translate(ch))
+  }
+}
+
+encrypt()
+```
+
+</Tab>
+<Tab label="Layers разделены">
+
+Правило `Encrypt` описывает ввод и вывод интерфейсами в `core/ports.ts`. Реализации лежат в `adapters`, выбирает их `index.ts`.
+
+<Files>
+
+<FileKind name="policy" title="policy (core)">
+
+**Policy** это код правил. Он не импортирует ничего за пределами `core`.
+
+</FileKind>
+
+<FileKind name="adapter" title="adapter">
+
+**Adapter** это реализация порта на конкретной технологии: консоль, файл, сеть.
+
+</FileKind>
+
+<FileKind name="entry" title="composition root">
+
+**Composition root** это файл, где собираются части. Здесь выбирают, откуда читать и куда писать.
+
+</FileKind>
+
+<File path="core/ports.ts" kind="policy">
+
+Два порта. `read` возвращает `null`, когда ввод закончился.
+
+```ts role="b"
+// null означает «ввод закончился».
+export interface CharReader {
+  read(): string | null
+}
+
+export interface CharWriter {
+  write(ch: string): void
+}
+```
+
+</File>
+
+<File path="core/translate.ts" kind="policy">
+
+Чистое правило: символ на входе, символ на выходе.
+
+```ts role="a"
+const table: Record<string, string> = { a: 'x', b: 'y' }
+
+export function translate(ch: string): string {
+  return table[ch] ?? '?'
+}
+```
+
+</File>
+
+<File path="core/Encrypt.ts" kind="policy">
+
+Сценарий: читать, переводить, писать. Читает и пишет через порты.
+
+```ts role="a"
+import type { CharReader, CharWriter } from './ports'
+import { translate } from './translate'
+
+export class Encrypt {
+  constructor(
+    private readonly reader: CharReader,
+    private readonly writer: CharWriter,
+  ) {}
+
+  run(): void {
+    for (let ch = this.reader.read(); ch !== null; ch = this.reader.read()) {
+      this.writer.write(translate(ch))
+    }
+  }
+}
+```
+
+</File>
+
+<File path="adapters/StdinReader.ts" kind="adapter">
+
+Читает символы из stdin.
+
+```ts role="c"
+import { readFileSync } from 'node:fs'
+import type { CharReader } from '../core/ports'
+
+export class StdinReader implements CharReader {
+  private readonly chars = [...readFileSync(0, 'utf8').trim()]
+
+  read(): string | null {
+    return this.chars.shift() ?? null
+  }
+}
+```
+
+</File>
+
+<File path="adapters/ConsoleWriter.ts" kind="adapter">
+
+Печатает в консоль.
+
+```ts role="c"
+import type { CharWriter } from '../core/ports'
+
+export class ConsoleWriter implements CharWriter {
+  write(ch: string): void {
+    console.log('Encrypted:', ch)
+  }
+}
+```
+
+</File>
+
+<File path="index.ts" kind="entry" side="config">
+
+Выбор адаптеров. Чтобы писать в файл, заменяется одна строка здесь.
+
+```ts role="d"
+import { Encrypt } from './core/Encrypt'
+import { ConsoleWriter } from './adapters/ConsoleWriter'
+import { StdinReader } from './adapters/StdinReader'
+
+// Composition root: выбирает, откуда читать и куда писать.
+new Encrypt(new StdinReader(), new ConsoleWriter()).run()
+```
+
+</File>
+
+</Files>
+
+Теперь правило проверяется без консоли. Тест подставляет свои адаптеры:
+
+```ts title="Encrypt.test.ts" role="a"
+import { Encrypt } from './core/Encrypt'
+import type { CharReader, CharWriter } from './core/ports'
+
+// Тест подставляет свои адаптеры: консоль и stdin не нужны.
+const input = ['a', 'b', 'z']
+const reader: CharReader = { read: () => input.shift() ?? null }
+const out: string[] = []
+const writer: CharWriter = { write: (ch) => out.push(ch) }
+
+new Encrypt(reader, writer).run()
+console.log(out) // [ 'x', 'y', '?' ]
+```
+
+</Tab>
+</Tabs>
+
+## Итог
+
+<Summary title="Level, layer и направление зависимостей">
+<span data-role="a">Level это расстояние от IO,</span> <span data-role="b">layer это роль: решает, исполняет или соединяет.</span> <span data-role="c">IO стоит ниже всего, поэтому зависит от правил, а не наоборот.</span> <span data-role="d">Вызов может идти к IO, а зависимость при этом идёт от IO к правилам: для этого правила объявляют интерфейс, а IO его реализует.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Если A вызывает B, то A должен зависеть от B.">
+
+Вызов и зависимость в исходном коде разные направления. Если A вызывает B через интерфейс, который объявил A, то зависит B: он реализует чужой интерфейс.
+
+</Toggle>
+<Toggle title="Layer и level это два названия одного и того же.">
+
+Level это расстояние от IO, то есть приоритет. Layer это роль. По уровню boundary стоит между high-level и low-level, а по роли он отдельный: ничего не решает и ничего не исполняет, а переводит один формат в другой.
+
+</Toggle>
+<Toggle title="Низкий level значит неважный код.">
+
+Он важен для работы системы, но менее важен для смысла. Причины его изменений проще: другая база, другой формат, другой протокол.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="level">Distance of a module from the inputs and outputs of the system. The farther from IO, the higher the level.</Term>
+<Term name="layer">A role of a module: high-level (decides), low-level (executes), boundary (translates and inverts the dependency).</Term>
+<Term name="policy">Business rules and application scenarios that do not depend on IO details.</Term>
+<Term name="boundary">An interface, adapter or mapper that separates a policy from the details it needs.</Term>
+<Term name="port">An interface that declares what the inner code needs from, or offers to, the outside.</Term>
+<Term name="adapter">An implementation of a port on a concrete technology.</Term>
+<Term name="flow of control">The order in which functions call each other at run time.</Term>
+<Term name="composition root">The single place where concrete implementations are created and wired together.</Term>
+</Glossary>

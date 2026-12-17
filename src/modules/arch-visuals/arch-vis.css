@@ -1,0 +1,144 @@
+/* Общие стили интерактивных схем arch-visuals. Только токены проекта. */
+@layer components {
+  @scope (.arch-vis) {
+    :scope {
+      margin-block: var(--block-gap);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-m);
+      background: var(--surface);
+      padding: var(--space-4);
+      display: grid;
+      gap: var(--space-4);
+      container-type: inline-size;
+    }
+
+    /* Панель пресетов */
+    .arch-vis__bar { display: grid; gap: var(--space-2); }
+    .arch-vis__label { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
+    .arch-vis__chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+    .arch-vis__chip {
+      font: inherit;
+      font-size: var(--text-s);
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      border-radius: 999px;
+      padding: var(--space-1) var(--space-3);
+      cursor: pointer;
+    }
+    .arch-vis__chip:hover { background: var(--surface-hover); }
+    .arch-vis__chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .arch-vis__chip[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+    .arch-vis__chip--reset { border-style: dashed; color: var(--text-muted); }
+    .arch-vis__note { margin: 0; font-size: var(--text-s); color: var(--text-muted); }
+    .arch-vis__warn {
+      margin: 0;
+      font-size: var(--text-s);
+      border-inline-start: 3px solid var(--warn);
+      padding: var(--space-2) var(--space-3);
+      background: color-mix(in oklab, var(--warn) 10%, var(--surface));
+    }
+    .arch-vis__read { margin: 0; font-size: var(--text-s); color: var(--text-muted); display: grid; gap: var(--space-1); }
+    .arch-vis__read b { color: var(--text); }
+
+    .arch-vis__legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: var(--space-2) 0 0; padding: 0; list-style: none; font-size: var(--text-xs); color: var(--text-muted); }
+    .arch-vis__legend li { display: inline-flex; align-items: center; gap: var(--space-1); }
+    .sw { display: inline-block; width: 1.4em; height: 0; border-top: 2px solid var(--text-muted); }
+    .sw--bad { border-color: var(--bad); }
+    .sw--good { border-color: var(--good); }
+    .sw--dash { border-top-style: dashed; }
+
+    /* Подписи на SVG */
+    .t { fill: currentColor; font-size: 13px; font-family: var(--font-sans); }
+    .t--muted { fill: var(--text-muted); font-size: 12px; }
+    .t--code { font-family: var(--font-mono); }
+    .t--bad { fill: var(--bad); }
+    .t--good { fill: var(--good); }
+    .t--warn { fill: var(--warn); }
+
+    /* Доска компромиссов */
+    .tradeoff__body { display: grid; gap: var(--space-4); }
+    @container (min-width: 46rem) {
+      .tradeoff__body { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; }
+    }
+    .tradeoff__graph svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .tradeoff__controls { display: grid; gap: var(--space-3); }
+    .tradeoff__group { border: 0; margin: 0; padding: 0; display: grid; gap: var(--space-1); }
+    .tradeoff__group legend { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); padding: 0; margin-block-end: var(--space-1); }
+    .tradeoff__row {
+      display: grid;
+      grid-template-columns: 7.5rem minmax(4rem, 1fr) 4.6rem 4.5rem;
+      align-items: center;
+      gap: var(--space-2);
+      font-size: var(--text-s);
+    }
+    .tradeoff__row[data-raised] .tradeoff__name { font-weight: 600; }
+    .tradeoff__name { cursor: help; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tradeoff__row input { width: 100%; accent-color: var(--accent); }
+    .tradeoff__lvl { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-muted); }
+    .tradeoff__pressure { position: relative; height: 0.5rem; background: var(--surface-2); border-radius: 999px; border: 1px solid var(--border); }
+    .tradeoff__pressure::before { content: ''; position: absolute; inset-block: -2px; inset-inline-start: 50%; border-inline-start: 1px solid var(--border-strong); }
+    .tradeoff__meter { position: absolute; inset-block: 0; width: var(--w, 0); border-radius: 999px; }
+    .tradeoff__meter[data-sign='bad'] { inset-inline-end: 50%; background: var(--bad); }
+    .tradeoff__meter[data-sign='good'] { inset-inline-start: 50%; background: var(--good); }
+
+    .tradeoff__out { display: grid; gap: var(--space-3); }
+    .tradeoff__why { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); font-size: var(--text-s); }
+    .why { border-inline-start: 3px solid var(--border-strong); padding-inline-start: var(--space-3); display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
+    .why--bad { border-color: var(--bad); }
+    .why--good { border-color: var(--good); }
+    .why__amt { font-family: var(--font-mono); color: var(--text-muted); }
+    .why__text { flex-basis: 100%; color: var(--text-muted); }
+    .why__head { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-block-start: var(--space-2); }
+    .focus__title { margin: 0 0 var(--space-2); }
+    .badge { font-size: var(--text-xs); border-radius: 999px; padding: 0 var(--space-2); border: 1px solid var(--border-strong); color: var(--text-muted); }
+    .badge--book { border-color: var(--role-a); color: var(--role-a); }
+    .badge--open { border-color: var(--role-d); color: var(--role-d); }
+
+    .edge { fill: none; opacity: 0.16; }
+    .edge--on { opacity: 0.9; }
+    .edge--bad { stroke: var(--bad); }
+    .edge--good { stroke: var(--good); }
+    .edge--open { stroke-dasharray: 5 4; }
+    .node { cursor: pointer; outline: none; }
+    .node__dot { stroke-width: 2; fill: var(--surface); }
+    .node__dot--g0 { stroke: var(--role-d); }
+    .node__dot--g1 { stroke: var(--role-e); }
+    .node__dot--g2 { stroke: var(--role-a); }
+    .node__dot--g3 { stroke: var(--role-c); }
+    .node__dot--g4 { stroke: var(--role-b); }
+    .node__dot--g5 { stroke: var(--role-f); }
+    .node--raised .node__dot { fill: var(--accent-soft); stroke-width: 3; }
+    .node--bad .node__dot { fill: color-mix(in oklab, var(--bad) 22%, var(--surface)); }
+    .node--good .node__dot { fill: color-mix(in oklab, var(--good) 22%, var(--surface)); }
+    .node--focus .node__dot, .node:focus-visible .node__dot { stroke: var(--accent); stroke-width: 4; }
+    .node__lvl { font-size: 12px; font-weight: 700; fill: var(--text); font-family: var(--font-mono); pointer-events: none; }
+    .node__name { font-size: 13px; fill: var(--text); font-family: var(--font-sans); }
+    .node--raised .node__name { font-weight: 700; }
+    .node__pr { font-size: 11px; font-family: var(--font-mono); fill: var(--text-muted); }
+    .node--bad .node__pr { fill: var(--bad); }
+    .node--good .node__pr { fill: var(--good); }
+
+    /* Общие фигуры для остальных схем */
+    .stage svg { display: block; width: 100%; height: auto; }
+    .controls { display: grid; gap: var(--space-2) var(--space-6); grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr)); }
+    .ctl { display: grid; grid-template-columns: 1fr auto; gap: var(--space-1) var(--space-3); align-items: center; font-size: var(--text-s); }
+    .ctl input[type='range'] { grid-column: 1 / -1; grid-row: 2; width: 100%; accent-color: var(--accent); }
+    .ctl__val { font-family: var(--font-mono); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+    .zone { stroke: none; }
+    .zone--pain { fill: color-mix(in oklab, var(--bad) 16%, transparent); }
+    .zone--useless { fill: color-mix(in oklab, var(--warn) 16%, transparent); }
+    .axis { stroke: var(--border-strong); stroke-width: 1.5; }
+    .main-seq { stroke: var(--good); stroke-width: 2; stroke-dasharray: 6 4; }
+    .point { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+    .dist { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 3 3; }
+    .tri { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.5; }
+    .tri-edge { stroke-width: 3; }
+    .tri-edge--on { stroke: var(--bad); }
+    .tri-edge--off { stroke: var(--border-strong); }
+    .vertex { stroke-width: 2; fill: var(--surface); cursor: pointer; }
+    .vertex--on { fill: var(--accent-soft); stroke: var(--accent); }
+    .vertex--off { stroke: var(--border-strong); }
+    .hit { fill: var(--accent); }
+  }
+}

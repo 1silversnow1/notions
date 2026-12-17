@@ -1,0 +1,634 @@
+---
+title: Component Coupling
+icon: 🔗
+order: 30
+status: draft
+description: "Три принципа направления зависимостей между компонентами. ADP запрещает циклы, SDP направляет зависимости к стабильному, SAP требует, чтобы стабильное было абстрактным."
+legend:
+  - role: a
+    label: Нарушение, проблема
+  - role: b
+    label: Решение
+  - role: f
+    label: Общий код и вывод
+---
+
+Cohesion решает, что лежит внутри компонента. Coupling решает, как компоненты зависят друг от друга. Три принципа ниже задают направление зависимостей: нельзя ходить по кругу (ADP), нужно идти к стабильному (SDP), а стабильное должно быть абстрактным (SAP). Метрики `Ca`, `Ce`, `I`, `A` и Main Sequence определены в <PageLink to="computer-science/software-architecture/modularity/modularity" />.
+
+## Стабильность и волатильность
+
+У компонента два независимых свойства, и их легко перепутать.
+
+- Стабильность показывает, насколько опасно менять компонент. Она высока, когда от него зависят многие.
+- Волатильность показывает, как часто компонент приходится менять. Это свойство самой работы над проектом, а не графа зависимостей.
+
+Компонент может быть нестабильным (никто на него не ссылается) и при этом не меняться годами. Другой компонент может быть стабильным (на него опираются все) и при этом меняться каждый спринт из-за бизнес-требований.
+
+<Figure caption="Две оси: цена правки и частота правок">
+<svg viewBox="0 0 560 300" width="560" height="300" role="img" aria-label="Матрица стабильность и волатильность">
+  <g fill="currentColor" font-size="13">
+  <text x="130" y="22" text-anchor="middle" font-weight="700">Редко меняется</text>
+  <text x="400" y="22" text-anchor="middle" font-weight="700">Часто меняется</text>
+  <text x="10" y="92" font-weight="700">Стабильный</text>
+  <text x="10" y="110" font-size="12" fill="var(--text-muted)">много зависимых</text>
+  <text x="10" y="222" font-weight="700">Нестабильный</text>
+  <text x="10" y="240" font-size="12" fill="var(--text-muted)">мало зависимых</text>
+  <rect x="130" y="36" width="190" height="110" rx="8" fill="var(--good)" fill-opacity="0.15" stroke="var(--good)" stroke-width="2"/>
+  <text x="225" y="74" text-anchor="middle" font-weight="700">Фундамент</text>
+  <text x="225" y="96" text-anchor="middle" font-size="12">domain, контракты:</text>
+  <text x="225" y="114" text-anchor="middle" font-size="12">менять трудно, и не надо</text>
+  <rect x="340" y="36" width="210" height="110" rx="8" fill="var(--bad)" fill-opacity="0.15" stroke="var(--bad)" stroke-width="2"/>
+  <text x="445" y="68" text-anchor="middle" font-weight="700">Беда</text>
+  <text x="445" y="90" text-anchor="middle" font-size="12">менять надо часто, а каждая</text>
+  <text x="445" y="108" text-anchor="middle" font-size="12">правка бьёт по всем зависимым.</text>
+  <text x="445" y="130" text-anchor="middle" font-size="12" fill="var(--bad)">Если ещё и конкретный: Zone of Pain</text>
+  <rect x="130" y="166" width="190" height="110" rx="8" fill="none" stroke="var(--border-strong)" stroke-width="2"/>
+  <text x="225" y="206" text-anchor="middle" font-weight="700">Заброшенное</text>
+  <text x="225" y="228" text-anchor="middle" font-size="12">никто не зависит и не трогает:</text>
+  <text x="225" y="246" text-anchor="middle" font-size="12">кандидат на удаление</text>
+  <rect x="340" y="166" width="210" height="110" rx="8" fill="var(--role-a)" fill-opacity="0.15" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="445" y="206" text-anchor="middle" font-weight="700">Периферия</text>
+  <text x="445" y="228" text-anchor="middle" font-size="12">страницы, интеграции:</text>
+  <text x="445" y="246" text-anchor="middle" font-size="12">менять легко и можно</text>
+  </g>
+</svg>
+</Figure>
+
+Опасно сочетание стабильного и волатильного, особенно если компонент ещё и конкретный: ничего нельзя поменять без каскада правок. Поэтому архитектура строится так:
+
+- Волатильное отделено от стабильного.
+- Стабильное абстрактно, а не конкретно.
+- Изменения подключаются как расширения и не проходят сквозь фундаментальные слои.
+
+Для этого use case, стратегии и политики отделяют от интерфейсов. Это защита от изменений, которые придут неизбежно, и вопрос лишь времени.
+
+## Acyclic Dependencies Principle
+
+В графе зависимостей компонентов не должно быть циклов. Если A зависит от B, а B от C, то C не может зависеть от A.
+
+### Граф без циклов
+
+Приложение разбито на компоненты: внизу Entities, над ним Interactors, затем Presenters, Controllers и View, сверху Main. Каждый уровень зависит от нижних, никто не ссылается вверх. Такой граф называется directed acyclic graph (DAG). Следствия:
+
+- Выпуская новую версию Presenters, мы точно знаем, кого она затронет: View и Main. Остальные изменений не заметят.
+- Компоненты собираются и тестируются снизу вверх: сначала Entities, потом Interactors и так далее.
+
+### Как возникает цикл
+
+Бизнес-задача требует, чтобы `User` из Entities использовал `Permissions` из компонента Authorizer. Authorizer зависит от Interactors, а Interactors от Entities. Круг замкнулся.
+
+<Figure caption="До: Entities начал зависеть от Authorizer, и круг замкнулся">
+<svg viewBox="0 0 400 250" width="400" height="250" role="img" aria-label="Цикл Entities, Authorizer, Interactors">
+  <defs>
+    <marker id="cp-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--bad)"/></marker>
+    <marker id="cp-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <g fill="currentColor" font-size="14" text-anchor="middle">
+  <rect x="140" y="12" width="120" height="44" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="200" y="40">Interactors</text>
+  <rect x="20" y="186" width="120" height="44" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="80" y="214">Entities</text>
+  <rect x="260" y="186" width="120" height="44" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="320" y="214">Authorizer</text>
+  <path d="M168 58L100 184" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-ok)"/>
+  <path d="M142 208H256" stroke="var(--bad)" stroke-width="2.5" fill="none" marker-end="url(#cp-bad)"/>
+  <path d="M308 184L232 58" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-ok)"/>
+  <text x="70" y="110" font-size="12" text-anchor="end">зависит от</text>
+  <text x="200" y="198" font-size="12" fill="var(--bad)">новая зависимость</text>
+  <text x="330" y="110" font-size="12" text-anchor="start">зависит от</text>
+  </g>
+</svg>
+</Figure>
+
+Что из этого следует:
+
+- Чтобы собрать Entities, нужно собрать Authorizer и Interactors. Протестировать один `User` без полсистемы нельзя.
+- Релизить компоненты отдельно тоже нельзя: это уже не три компонента, а один монолит, разложенный по папкам.
+
+### Что ломается на фронтенде
+
+<Toggles>
+<Toggle title="Tree-shaking" sub="Остров зависимостей вытягивается целиком">
+
+Сборщик считает два модуля, зависящих друг от друга, одним островом. Импортируешь один, в бандл попадают оба. Размер растёт, неиспользуемый код не выбрасывается.
+
+</Toggle>
+<Toggle title="Code splitting" sub="Ленивый чанк тянет основной и наоборот">
+
+Если модуль из ленивого чанка импортирует что-то из основного, а основной из него, сборщик не может разрезать код на отдельные файлы. Пользователь загружает больше нужного.
+
+</Toggle>
+<Toggle title="HMR и пересборка" sub="Пересобирается весь остров">
+
+В watch-режиме при цикле пересобираются не только изменённые файлы, а весь остров. На проекте с сотнями модулей это превращается в задержку при каждом сохранении.
+
+</Toggle>
+<Toggle title="Тесты" sub="Мокать приходится половину приложения">
+
+Чтобы проверить один модуль, нужно загрузить всё, что с ним связано по кругу, или замокать это.
+
+</Toggle>
+<Toggle title="Порядок инициализации" sub="Значение ещё не существует в момент чтения">
+
+Модули инициализируются в определённом порядке. При цикле один из них читает значение, которое второй ещё не успел определить. Это не ошибка компиляции, а ошибка времени выполнения.
+
+```ts title="a.ts и b.ts" role="a"
+// a.ts
+import { b } from './b'
+export const a = 'A'
+console.log(b)
+
+// b.ts
+import { a } from './a'
+export const b = `B+${a}` // a ещё не инициализирована
+// В ESM: ReferenceError (переменная во временной мёртвой зоне)
+// В CommonJS: a равно undefined, и b станет 'B+undefined'
+```
+
+</Toggle>
+<Toggle title="Переиспользование" sub="Компонент тянет за собой своих вышестоящих">
+
+Компонент, который зависит от кода вверх по графу, нельзя вынуть отдельно: он поставляется со всем приложением. Это нарушает REP.
+
+</Toggle>
+</Toggles>
+
+### Поиск цикла в графе
+
+Граф зависимостей хранится как карта «компонент: список компонентов, от которых он зависит». Цикл находится обходом в глубину: если следующий узел уже лежит на текущем пути, значит, мы пришли в него снова, и цикл это отрезок пути от первого вхождения. Порядок сборки строится из того же обхода: сначала всё, от чего компонент зависит. Если цикл есть, порядка не существует.
+
+```ts title="cycles.ts" role="f"
+// Граф зависимостей: ключ зависит от компонентов из массива
+export type Graph = Record<string, string[]>
+
+/** Находит циклы обходом в глубину: цикл это ребро в узел, который уже лежит на текущем пути. */
+export function findCycles(graph: Graph): string[][] {
+  const cycles: string[][] = []
+  const path: string[] = [] // текущая цепочка зависимостей от корня обхода
+  const onPath = new Set<string>()
+  const done = new Set<string>() // узлы, у которых обошли все зависимости
+
+  const visit = (node: string): void => {
+    path.push(node)
+    onPath.add(node)
+    for (const next of graph[node] ?? []) {
+      if (onPath.has(next)) cycles.push(path.slice(path.indexOf(next))) // замкнули круг
+      else if (!done.has(next)) visit(next)
+    }
+    path.pop()
+    onPath.delete(node)
+    done.add(node)
+  }
+
+  for (const node of Object.keys(graph)) if (!done.has(node)) visit(node)
+  return cycles
+}
+
+/** Порядок сборки: сначала компоненты без зависимостей. С циклом порядка не существует. */
+export function buildOrder(graph: Graph): string[] {
+  const [cycle] = findCycles(graph)
+  if (cycle) throw new Error(`Cycle: ${[...cycle, cycle[0]].join(' -> ')}`)
+  const order: string[] = []
+  const added = new Set<string>()
+  const add = (node: string): void => {
+    if (added.has(node)) return
+    added.add(node)
+    for (const dep of graph[node] ?? []) add(dep) // сначала всё, от чего node зависит
+    order.push(node)
+  }
+  Object.keys(graph).forEach(add)
+  return order
+}
+
+// До: Entities начал использовать Permissions, а те живут в Authorizer
+const before: Graph = {
+  Main: ['Controllers', 'Presenters'],
+  Controllers: ['Interactors'],
+  Presenters: ['Interactors'],
+  Interactors: ['Entities'],
+  Authorizer: ['Interactors'],
+  Entities: ['Authorizer'],
+}
+// Решение 1 (DIP): интерфейс лежит в Entities, Authorizer его реализует, стрелка развернулась
+const afterDip: Graph = { ...before, Entities: [], Authorizer: ['Interactors', 'Entities'] }
+// Решение 2: Permissions вынесены в SecurityCommon, зависят от него оба
+const afterShared: Graph = { ...before, Entities: ['SecurityCommon'], Authorizer: ['Interactors', 'SecurityCommon'], SecurityCommon: [] }
+
+console.log('before:', findCycles(before).map((c) => c.join(' -> '))) // [ 'Interactors -> Entities -> Authorizer' ]
+console.log('dip:', findCycles(afterDip)) // []
+console.log('shared:', findCycles(afterShared)) // []
+console.log('order:', buildOrder(afterDip).join(', ')) // Entities, Interactors, Controllers, Presenters, Main, Authorizer
+try { buildOrder(before) } catch (e) { console.log((e as Error).message) } // Cycle: Interactors -> Entities -> Authorizer -> Interactors
+```
+
+На практике граф строят из импортов инструментами (`madge`, `dependency-cruiser`, правило `import/no-cycle` в ESLint) и запускают проверку в CI: это fitness function на ацикличность.
+
+### Два способа разорвать цикл
+
+<Tabs>
+<Tab label="Dependency Inversion">
+
+Entities перестаёт зависеть от реализации. Интерфейс `IPermissions` описывает то, что нужно `User`, и лежит в Entities. Authorizer реализует его. Стрелка Authorizer → Entities заменяет стрелку Entities → Authorizer, и граф снова ацикличен.
+
+<Figure caption="Решение 1: интерфейс принадлежит Entities, реализация в Authorizer">
+<svg viewBox="0 0 400 250" width="400" height="250" role="img" aria-label="Authorizer зависит от интерфейса в Entities">
+  <defs>
+    <marker id="cp-dip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+    <marker id="cp-dip-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--good)"/></marker>
+  </defs>
+  <g fill="currentColor" font-size="14" text-anchor="middle">
+  <rect x="140" y="12" width="120" height="44" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="200" y="40">Interactors</text>
+  <rect x="10" y="166" width="150" height="70" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="85" y="190">Entities</text>
+  <text x="85" y="214" font-size="12" font-family="monospace">IPermissions</text>
+  <rect x="260" y="186" width="130" height="44" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="325" y="214">Authorizer</text>
+  <path d="M170 58L100 164" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-dip)"/>
+  <path d="M258 208H162" stroke="var(--good)" stroke-width="2.5" fill="none" marker-end="url(#cp-dip-good)"/>
+  <path d="M310 184L232 58" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-dip)"/>
+  <text x="210" y="198" font-size="12" fill="var(--good)">реализует</text>
+  </g>
+</svg>
+</Figure>
+
+```txt role="b"
+src/
+  entities/
+    User.ts
+    IPermissions.ts        интерфейс, нужный User
+  authorizer/
+    Permissions.ts         реализация интерфейса
+  interactors/
+    SomeInteractor.ts
+```
+
+```ts title="entities/IPermissions.ts" role="b"
+export interface IPermissions {
+  hasEditRights(): boolean
+}
+```
+
+```ts title="entities/User.ts" role="b"
+import type { IPermissions } from './IPermissions'
+
+export class User {
+  private readonly permissions: IPermissions
+  constructor(permissions: IPermissions) {
+    this.permissions = permissions
+  }
+  canEdit(): boolean {
+    return this.permissions.hasEditRights() // User знает контракт, а не Authorizer
+  }
+}
+```
+
+```ts title="authorizer/Permissions.ts" role="b"
+import type { IPermissions } from '../entities/IPermissions'
+
+export class Permissions implements IPermissions {
+  hasEditRights(): boolean {
+    return true
+  }
+}
+```
+
+Entities ничего не знает об Authorizer, и цикла нет. Объект `new User(new Permissions())` собирается снаружи обоих компонентов, на границе приложения.
+
+</Tab>
+<Tab label="Общий компонент">
+
+Всё, что связывает Entities и Authorizer, переносится в новый компонент, от которого зависят оба. Это нарушает SRP чуть сильнее, чем первое решение, но работает, когда у двух компонентов есть настоящая общая часть.
+
+<Figure caption="Решение 2: Permissions вынесены в отдельный компонент">
+<svg viewBox="0 0 400 250" width="400" height="250" role="img" aria-label="Entities и Authorizer зависят от SecurityCommon">
+  <defs>
+    <marker id="cp-sh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <g fill="currentColor" font-size="14" text-anchor="middle">
+  <rect x="140" y="12" width="120" height="44" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="200" y="40">Interactors</text>
+  <rect x="10" y="130" width="120" height="44" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="70" y="158">Entities</text>
+  <rect x="270" y="130" width="120" height="44" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="330" y="158">Authorizer</text>
+  <rect x="120" y="198" width="160" height="44" rx="8" fill="none" stroke="var(--good)" stroke-width="2"/>
+  <text x="200" y="226">SecurityCommon</text>
+  <path d="M168 58L100 128" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-sh)"/>
+  <path d="M312 128L232 58" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-sh)"/>
+  <path d="M90 176L150 196" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-sh)"/>
+  <path d="M310 176L250 196" stroke="currentColor" stroke-width="2" fill="none" marker-end="url(#cp-sh)"/>
+  </g>
+</svg>
+</Figure>
+
+```txt role="b"
+src/
+  entities/
+    User.ts
+  authorizer/
+    AuthorizerService.ts
+  security-common/         новый общий компонент
+    Permissions.ts         перенесён сюда
+```
+
+```ts title="security-common/Permissions.ts" role="b"
+export class Permissions {
+  hasEditRights(_userId: string): boolean {
+    return true
+  }
+}
+```
+
+```ts title="entities/User.ts" role="b"
+import { Permissions } from '../security-common/Permissions'
+
+export class User {
+  private readonly id: string
+  constructor(id: string) {
+    this.id = id
+  }
+  canEdit(): boolean {
+    return new Permissions().hasEditRights(this.id)
+  }
+}
+```
+
+```ts title="authorizer/AuthorizerService.ts" role="b"
+import { Permissions } from '../security-common/Permissions'
+
+export class AuthorizerService {
+  private readonly userId: string
+  constructor(userId: string) {
+    this.userId = userId
+  }
+  checkAccess(): boolean {
+    return new Permissions().hasEditRights(this.userId)
+  }
+}
+```
+
+`User` и `AuthorizerService` используют одну реализацию, но не зависят друг от друга: оба зависят только от `security-common`.
+
+</Tab>
+</Tabs>
+
+Какой способ выбрать: если `User` нужна лишь абстракция («есть ли права»), подходит инверсия. Если у двух компонентов общая настоящая логика, её проще вынести.
+
+### Структура компонентов как результат роста
+
+Структуру компонентов нельзя спроектировать полностью в начале: на старте неизвестно, где будут точки пересечения, какие зависимости окажутся скользкими, а какие стабильными. Она растёт из кода. Одни классы меняются часто, другие почти никогда, и мы группируем те, что живут одинаково, изолируя волатильность: частые правки UI не должны задевать бизнес-логику. ADP нужен, чтобы по ходу этого роста граф оставался управляемым.
+
+## Stable Dependencies Principle
+
+Зависимости направлены в сторону стабильности. Стабильное не должно зависеть от изменчивого.
+
+Стабильность здесь это не «редко меняется», а «от меня зависит много кто, поэтому я не могу сломаться». Если компонент с бизнес-правилами зависит от кода, который переписывают каждый месяц, то правка этого кода может сломать бизнес-правила. Поэтому нестабильный компонент может зависеть от стабильного, а стабильный от нестабильного не может.
+
+Формула та же, что для модуля:
+
+```txt
+I = Ce / (Ca + Ce)
+```
+
+Правило SDP: для зависимости от компонента X у зависящего компонента `I` должен быть больше, чем у X, или равен ему. Стрелки идут в сторону меньшего `I`.
+
+<Figure caption="Зависимости идут влево, к меньшему I. Красная стрелка идёт вправо и нарушает SDP">
+<svg viewBox="0 0 620 230" width="620" height="230" role="img" aria-label="Ось instability от 0 до 1 с компонентами и стрелками зависимостей">
+  <defs>
+    <marker id="sdp-ok" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--good)"/></marker>
+    <marker id="sdp-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--bad)"/></marker>
+  </defs>
+  <g fill="currentColor" font-size="13" text-anchor="middle">
+  <path d="M30 190H590" stroke="currentColor" stroke-width="2"/>
+  <path d="M30 184v12M310 184v12M590 184v12" stroke="currentColor" stroke-width="2"/>
+  <text x="30" y="214" text-anchor="start" font-size="12">I = 0, стабильный</text>
+  <text x="310" y="214" font-size="12">I = 0.5</text>
+  <text x="590" y="214" text-anchor="end" font-size="12">I = 1, нестабильный</text>
+  <rect x="80" y="110" width="100" height="40" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="130" y="134">core 0.25</text>
+  <rect x="260" y="110" width="140" height="40" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="330" y="134">formatting 0.5</text>
+  <rect x="500" y="110" width="90" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="545" y="134">app 1.0</text>
+  <path d="M545 108Q330 20 180 106" stroke="var(--good)" stroke-width="2.5" fill="none" marker-end="url(#sdp-ok)"/>
+  <text x="360" y="50" fill="var(--good)">app зависит от core: верно</text>
+  <path d="M182 136H258" stroke="var(--bad)" stroke-width="2.5" fill="none" marker-end="url(#sdp-bad)"/>
+  <text x="220" y="168" fill="var(--bad)" font-size="12">core зависит от formatting</text>
+  </g>
+</svg>
+</Figure>
+
+### Нарушение
+
+Ядро `core` содержит бизнес-логику. Разработчик решил, что удобнее всего вызвать готовую функцию `formatPrice` из `formatting`. Но `formatting` меняется постоянно: добавляют локали, правят формат, переписывают реализацию. Теперь каждая правка форматтера может задеть ядро.
+
+```txt role="a"
+src/
+  core/
+    OrderProcessor.ts        зависит от нестабильного
+  formatting/
+    formatPrice.ts           часто меняется
+```
+
+```ts title="core/OrderProcessor.ts" role="a"
+import { formatPrice } from '../formatting/formatPrice'
+
+export class OrderProcessor {
+  calculatePrice(total: number) {
+    return formatPrice(total) // стабильное зависит от изменчивого
+  }
+}
+```
+
+### Разворот зависимости
+
+Направление меняется интерфейсом. `core` описывает нужное поведение в интерфейсе `PriceFormatter` и кладёт его у себя. `formatting` реализует его.
+
+```txt role="b"
+src/
+  core/
+    OrderProcessor.ts        зависит от интерфейса
+    PriceFormatter.ts        интерфейс лежит здесь
+  formatting/
+    EuroPriceFormatter.ts    реализация
+```
+
+```ts title="core/PriceFormatter.ts" role="b"
+export interface PriceFormatter {
+  formatPrice(amount: number): string
+}
+```
+
+```ts title="formatting/EuroPriceFormatter.ts" role="b"
+import type { PriceFormatter } from '../core/PriceFormatter'
+
+export class EuroPriceFormatter implements PriceFormatter {
+  formatPrice(amount: number): string {
+    return `${amount.toFixed(2)} €`
+  }
+}
+```
+
+```ts title="core/OrderProcessor.ts" role="b"
+import type { PriceFormatter } from './PriceFormatter'
+
+export class OrderProcessor {
+  private readonly formatter: PriceFormatter
+  constructor(formatter: PriceFormatter) {
+    this.formatter = formatter
+  }
+  calculatePrice(amount: number) {
+    return this.formatter.formatPrice(amount)
+  }
+}
+```
+
+Теперь `OrderProcessor` тестируется отдельно и не замечает, что в форматтере евро заменили на иены, а запятую на точку. Интерфейс это стабильная точка привязки: за ним может стоять что угодно, пока контракт не менялся без веской причины. Поэтому архитектура выделяет интерфейсы, контракты и адаптеры в зоны максимальной стабильности, а зависимости идут от реализаций к контрактам.
+
+### Проверка SDP по графу
+
+Проверку можно автоматизировать так же, как поиск циклов: посчитать `I` для каждого компонента и найти рёбра, которые идут к большему `I`.
+
+```ts title="sdp.ts" role="f"
+// Граф: компонент -> компоненты, от которых он зависит
+type Graph = Record<string, string[]>
+
+const graph: Graph = {
+  app: ['core', 'formatting'],
+  checkout: ['core'],
+  admin: ['core'],
+  core: ['formatting'], // стабильное ядро использует formatPrice из formatting
+  formatting: ['locales', 'rates'], // formatting сам опирается на двух поставщиков и меняется вместе с ними
+  locales: [],
+  rates: [],
+}
+
+// I = Ce / (Ca + Ce)
+function instability(g: Graph, name: string): number {
+  const ce = g[name].length // исходящие
+  const ca = Object.values(g).filter((deps) => deps.includes(name)).length // входящие
+  return ca + ce === 0 ? 0 : ce / (ca + ce)
+}
+
+// SDP нарушен, если компонент зависит от менее стабильного: I зависимости больше I самого компонента
+function sdpViolations(g: Graph): string[] {
+  const out: string[] = []
+  for (const [from, deps] of Object.entries(g)) {
+    for (const to of deps) {
+      const i1 = instability(g, from)
+      const i2 = instability(g, to)
+      if (i2 > i1) out.push(`${from} (I=${i1.toFixed(2)}) -> ${to} (I=${i2.toFixed(2)})`)
+    }
+  }
+  return out
+}
+
+for (const n of Object.keys(graph)) console.log(n.padEnd(11), instability(graph, n).toFixed(2))
+// app 1.00, checkout 1.00, admin 1.00, core 0.25, formatting 0.50, locales 0.00, rates 0.00
+console.log(sdpViolations(graph)) // [ 'core (I=0.25) -> formatting (I=0.50)' ]
+// После разворота: интерфейс в core, formatting зависит от core
+console.log(sdpViolations({ ...graph, core: [], formatting: ['core', 'locales', 'rates'] })) // []
+```
+
+## Stable Abstractions Principle
+
+Компонент должен быть настолько абстрактным, насколько он стабилен. SAP дополняет SDP: SDP говорит, куда направлять зависимости, SAP говорит, каким должен быть тот, к кому они направлены.
+
+Два крайних случая объясняют правило:
+
+- Компонент, от которого зависит половина системы, и весь код в нём конкретный. Расширить его нельзя, изменить опасно. Приходит новая фича, и всё упирается в этот компонент. Это Zone of Pain.
+- Компонент из одних интерфейсов, на который никто не ссылается. Он открыт расширению, но бесполезен. Это Zone of Uselessness.
+
+Решение: стабильному компоненту (`domain`, `core`) нужны интерфейсы, базовые классы, стратегии, чтобы его расширяли, а не переписывали. Нестабильному абстракции не нужны.
+
+SAP и SDP вместе дают Main Sequence. На графике ниже стартовое состояние это модуль `domain` с 10 зависимыми, 0 зависимостей, 8 конкретными классами и ни одним интерфейсом. Он в Zone of Pain. Подвинь `Na`, и он перейдёт на линию.
+
+<MainSequenceDiagram ca={10} ce={0} na={0} nc={8} />
+
+```txt role="b"
+src/
+  domain/                   стабильный слой, интерфейсы
+    DiscountPolicy.ts
+  strategies/               нестабильный слой, реализации
+    DefaultDiscount.ts
+    HolidayDiscount.ts
+  application/
+    CreateInvoice.ts        use case использует абстракцию
+```
+
+```ts title="domain/DiscountPolicy.ts" role="b"
+export interface DiscountPolicy {
+  calculate(amount: number): number
+}
+```
+
+```ts title="strategies/DefaultDiscount.ts" role="b"
+import type { DiscountPolicy } from '../domain/DiscountPolicy'
+
+export class DefaultDiscount implements DiscountPolicy {
+  calculate(amount: number): number {
+    return amount * 0.9
+  }
+}
+```
+
+```ts title="application/CreateInvoice.ts" role="b"
+import type { DiscountPolicy } from '../domain/DiscountPolicy'
+
+export class CreateInvoice {
+  private readonly policy: DiscountPolicy
+  constructor(policy: DiscountPolicy) {
+    this.policy = policy
+  }
+  execute(orderAmount: number): number {
+    return this.policy.calculate(orderAmount)
+  }
+}
+```
+
+Результат:
+
+- `domain` стабилен и абстрактен.
+- `strategies` нестабильны и конкретны: они реализуют абстракции и меняются свободно.
+- `application` пользуется абстракциями и подставляет реализацию по ситуации, а новая политика скидок появляется без правки стабильного слоя.
+
+## Итог
+
+<Summary title="Component Coupling">
+<span data-role="a">ADP</span> запрещает циклы: граф зависимостей должен быть DAG, а цикл разрывается инверсией зависимости или выносом общего компонента. <span data-role="b">SDP</span> направляет зависимости в сторону меньшего `I`: изменчивое зависит от стабильного. <span data-role="b">SAP</span> требует, чтобы стабильное было абстрактным: иначе оно попадает в Zone of Pain. Все три проверяются по графу зависимостей.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Стабильный компонент это тот, который редко меняется.">
+
+Стабильность определяется числом зависящих: от стабильного компонента много зависит, поэтому менять его опасно. Как часто он меняется, показывает волатильность, и это другое свойство.
+
+</Toggle>
+<Toggle title="Цикл допустим, если всё пока работает.">
+
+Цикл превращает компоненты в один монолит: они собираются, тестируются и выпускаются вместе, а ошибки порядка инициализации проявляются только во время работы.
+
+</Toggle>
+<Toggle title="Интерфейс всегда даёт абстракцию.">
+
+Интерфейс в компоненте, от которого никто не зависит, попадает в Zone of Uselessness. Абстракция нужна там, где компонент стабилен.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="stability">How costly it is to change a component, which is high when many components depend on it.</Term>
+<Term name="volatility">How often a component changes over time.</Term>
+<Term name="ADP">Acyclic Dependencies Principle: the dependency graph of components must have no cycles.</Term>
+<Term name="DAG">Directed acyclic graph: a graph with directed edges and no path that returns to its start.</Term>
+<Term name="DIP">Dependency Inversion Principle: high-level code depends on an abstraction that it owns, and low-level code implements it.</Term>
+<Term name="SDP">Stable Dependencies Principle: depend in the direction of stability, so the instability of a dependency is not higher than that of the dependent.</Term>
+<Term name="SAP">Stable Abstractions Principle: a component should be as abstract as it is stable.</Term>
+<Term name="Zone of Pain">Stable and concrete components that are hard to change and hard to extend.</Term>
+<Term name="fitness function">An automated check of an architectural property, for example a CI step that fails on a dependency cycle.</Term>
+</Glossary>

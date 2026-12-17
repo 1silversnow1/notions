@@ -1,0 +1,228 @@
+---
+title: Архитектурные характеристики
+icon: 📊
+order: 30
+status: draft
+description: "Что такое architecture characteristic, по каким трём признакам её отличают от требования, и полный каталог: по книге Fundamentals of Software Architecture и по ISO/IEC 25010."
+---
+
+Любую систему описывают с двух сторон. Domain (функциональные требования) говорит, **что** система делает: оформляет заказ, считает зарплату, показывает ленту. Architecture characteristics говорят, **как** она должна это делать: насколько быстро, под какой нагрузкой, насколько безопасно, насколько легко её менять. Две системы с одинаковыми функциями, но разными характеристиками, получают разную архитектуру.
+
+Конспект опирается на два источника, и это видно по всему разделу:
+
+- **Книга** Mark Richards, Neal Ford «Fundamentals of Software Architecture» (O'Reilly, 2020). Главы 4–7: определение, поиск, измерение и область действия характеристик.
+- **Открытые источники**: стандарт ISO/IEC 25010, теорема CAP и PACELC, практические компромиссы, которые в книге не разобраны.
+
+<Figure caption="Одна и та же функция, две разные архитектуры: решают характеристики, а не домен">
+<svg viewBox="0 0 560 250" width="560" height="250" role="img" aria-label="Domain задаёт что делает система, characteristics задают как, вместе они определяют структуру">
+  <rect x="10" y="20" width="220" height="80" rx="10" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="120" y="52" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Domain</text>
+  <text x="120" y="76" text-anchor="middle" fill="var(--text-muted)" font-size="13">что делает: «продать билет»</text>
+  <rect x="10" y="140" width="220" height="80" rx="10" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="120" y="172" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Characteristics</text>
+  <text x="120" y="196" text-anchor="middle" fill="var(--text-muted)" font-size="13">как: 50 000 RPS, без двойных продаж</text>
+  <path d="M230 60 C 290 60, 290 120, 330 120 M230 180 C 290 180, 290 120, 330 120" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <path d="M322 114 l10 6 -10 6" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <rect x="335" y="80" width="215" height="80" rx="10" fill="var(--surface)" stroke="currentColor" stroke-width="2" />
+  <text x="442" y="112" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Architecture</text>
+  <text x="442" y="136" text-anchor="middle" fill="var(--text-muted)" font-size="13">стиль, части, их связи</text>
+</svg>
+</Figure>
+
+## Признаки architecture characteristic
+
+Не всякое требование к качеству становится architecture characteristic. Книга называет три признака, и нужны все три одновременно:
+
+| Признак | Что значит | Пример |
+| --- | --- | --- |
+| Nondomain design consideration | Описывает не функцию, а то, как функция работает. В требованиях домена его обычно нет. | «Ответ за 200 мс» не добавляет ни одной функции |
+| Influences structural aspect | Ради неё нужна особая структура: отдельный процесс, очередь, кэш, стиль | Scalability меняет монолит на набор сервисов |
+| Critical or important to success | Без неё приложение провалится, даже если все функции работают | Медленный и небезопасный банк никому не нужен |
+
+Второй признак отделяет архитектуру от дизайна. Если характеристику можно получить внутри кода, не меняя структуру (testability через модули и тесты, maintainability через чистый код), это решение дизайна. Если без новой структуры её не получить, это решение архитектуры. Подробнее о границе на странице <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" />.
+
+Книга избегает термина «non-functional requirements»: слово «non-functional» звучит как «неважное», хотя провал по характеристике хоронит проект так же, как отсутствие функции.
+
+### Explicit и implicit
+
+- **Explicit** характеристики записаны в требованиях: «99.9% uptime», «поддержка пяти языков».
+- **Implicit** характеристики никто не пишет, но все ожидают: availability, reliability, security. Их архитектор достаёт из знания домена. О том, как их находить, на странице <PageLink to="computer-science/software-architecture/characteristics/identifying" />.
+
+### Primary, secondary и tertiary
+
+Характеристик в каталоге десятки, а поддержать все нельзя: каждая усложняет систему. Поэтому их делят по весу. Это деление не из книги, а из практики, но оно хорошо ложится на её совет выбирать три главные:
+
+- **Primary** определяют структуру архитектуры. Их не больше трёх, и ради них выбирают стиль.
+- **Secondary** важны, но достигаются дизайном внутри выбранной структуры: testability через модули, extensibility через паттерн Template Method.
+- **Tertiary** есть в любой системе на базовом уровне и обеспечиваются стандартами кода и ревью.
+
+## Почему их трудно определить
+
+Книга называет три причины, по которым команда спорит о характеристиках, ещё не начав проектировать:
+
+<Toggles>
+<Toggle title="Vague meanings" sub="Расплывчатый смысл">
+
+Agility, deployability, evolvability не имеют общепринятого определения. Пока команда не записала, что именно она измеряет, под характеристику нельзя проектировать.
+
+</Toggle>
+<Toggle title="Varying definitions" sub="Разные определения в разных отделах">
+
+Для разработчика performance это время ответа одного запроса, для отдела эксплуатации это пропускная способность под нагрузкой, для продукта это время до первого контента. Решение: записать определение в ADR или в fitness function.
+
+</Toggle>
+<Toggle title="Too composite" sub="Составные характеристики">
+
+Agility складывается из modularity, deployability и testability. Нельзя «улучшить agility» напрямую, можно улучшить её составляющие. На <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" /> составные характеристики раскладываются на части.
+
+</Toggle>
+</Toggles>
+
+## Каталог
+
+Каталог открытый: каждая организация добавляет свои характеристики. Две вкладки показывают два способа его разложить: по книге (по тому, где характеристика проявляется) и по стандарту ISO/IEC 25010 (по тому, какое качество продукта она описывает).
+
+<Tabs>
+<Tab label="Книга: operational">
+
+**Operational** характеристики проявляются, когда система работает в production. Они пересекаются с задачами эксплуатации (DevOps, SRE).
+
+| Characteristic | Что значит | Пример |
+| --- | --- | --- |
+| Availability | Доля времени, когда система отвечает | 99.9% это до 8 ч 46 мин простоя в год |
+| Continuity | Disaster recovery: работа после катастрофы | Резервный дата-центр поднимает все сервисы после потери основного |
+| Performance | Время ответа, пропускная способность, пиковые нагрузки | Ответ магазина за 200 мс в 95% запросов даже на распродаже |
+| Recoverability | Как быстро система возвращается после сбоя (RTO) и сколько данных теряет (RPO) | После падения база поднимается из реплики за 5 минут, потеря не больше минуты записей |
+| Reliability / safety | Работает без ошибок; сбой не причиняет вреда людям и деньгам | Медицинский прибор не выдаёт неверную дозу при сбое датчика |
+| Robustness | Обрабатывает ошибки и пограничные условия без падения | Платёж переживает короткий разрыв сети за счёт повторов с idempotency key |
+| Scalability | Сохраняет производительность при росте пользователей и данных | Сервис держит ×10 пользователей добавлением экземпляров |
+
+Отдельно от scalability книга называет **elasticity**: способность выдержать резкий всплеск, а не плавный рост. Продажа билетов на концерт требует elasticity, рост числа клиентов месяц за месяцем требует scalability.
+
+</Tab>
+<Tab label="Книга: structural">
+
+**Structural** характеристики описывают качество кода и устройства системы. Их видит команда, а не пользователь.
+
+| Characteristic | Что значит | Пример |
+| --- | --- | --- |
+| Configurability | Пользователь меняет поведение через настройки, без разработчика | Администратор CRM добавляет поле в форму и отчёт |
+| Extensibility | Новая функция подключается без переписывания старой | Новый способ оплаты добавляется plug-in модулем |
+| Installability | Лёгкая установка на все нужные платформы | Один установщик для macOS и Windows |
+| Leverageability / reuse | Общие компоненты используются в нескольких продуктах | Один сервис аутентификации для веба и мобильного приложения |
+| Localization | Поддержка языков, валют, форматов дат и единиц | Интерфейс, цены и отчёты по региону пользователя |
+| Maintainability | Изменения и исправления вносятся легко | Баг исправляется в одном модуле, а не в пяти |
+| Portability | Работа на другой платформе с малыми изменениями | Приложение переносится с одного облака на другое без переписывания |
+| Supportability | Насколько легко поддерживать систему и разбирать проблемы | Подробные логи и trace id позволяют найти причину сбоя |
+| Upgradeability | Лёгкое обновление до новой версии | Миграции данных проходят без простоя и потери пользовательских данных |
+
+</Tab>
+<Tab label="Книга: cross-cutting">
+
+**Cross-cutting** характеристики не помещаются в одну категорию и проходят через всю систему.
+
+| Characteristic | Что значит | Пример |
+| --- | --- | --- |
+| Accessibility | Доступ для всех пользователей, включая людей с ограничениями | Работа со screen reader и с клавиатуры |
+| Archivability | Когда данные архивируются или удаляются | Неактивные аккаунты уходят в архив через три года |
+| Authentication | Проверка, кто пользователь | Пароль и одноразовый код |
+| Authorization | Проверка, что пользователю можно | Только администратор меняет настройки |
+| Legal | Соответствие законам | Хранение персональных данных по GDPR |
+| Privacy | Данные скрыты даже от сотрудников | Шифрование, при котором администратор базы не видит содержимое |
+| Security | Защита системы и данных от атак и утечек | TLS, шифрование в базе, защита от CSRF и XSS |
+| Usability / achievability | Пользователь достигает цели легко | Заказ оформляется за три шага |
+
+</Tab>
+<Tab label="ISO/IEC 25010">
+
+Стандарт ISO/IEC 25010 описывает качество продукта восемью характеристиками (версия 2011), у каждой есть подхарактеристики. Стандарт нужен как словарь: он даёт общие названия, по которым команды договариваются.
+
+| Characteristic | Подхарактеристики | Пример |
+| --- | --- | --- |
+| Functional suitability | Completeness, correctness, appropriateness | Расчёт налога даёт верную сумму во всех случаях |
+| Performance efficiency | Time behaviour, resource utilization, capacity | 1000 RPS с latency до 200 мс и CPU до 50% |
+| Compatibility | Co-existence, interoperability | CRM обменивается данными с почтой и складом |
+| Usability | Appropriateness recognizability, learnability, operability, user error protection, user interface aesthetics, accessibility | Форма сразу подсказывает неверный ввод |
+| Reliability | Maturity, availability, fault tolerance, recoverability | При отказе одного сервера трафик уходит на другой |
+| Security | Confidentiality, integrity, non-repudiation, accountability, authenticity | Журнал фиксирует, кто и когда изменил запись |
+| Maintainability | Modularity, reusability, analysability, modifiability, testability | Влияние изменения видно до того, как его внесли |
+| Portability | Adaptability, installability, replaceability | База данных заменяется другой без переписывания бизнес-логики |
+
+Термины, которые часто путают:
+
+- **Capacity** это предельные значения параметра (пользователей, объёма данных, запросов), при которых система ещё выполняет требования.
+- **Analysability** это то, насколько легко оценить влияние изменения и найти причину дефекта. Логи и метрики помогают analysability, но не равны ей.
+- **Non-repudiation** это доказуемость действия: отправитель не может отрицать, что отправил, а действие однозначно связано с конкретным субъектом.
+- **Accountability** это возможность проследить действие до того, кто его сделал.
+
+В версии ISO/IEC 25010:2023 характеристик девять: добавлена Safety, Usability переименована в Interaction capability, Portability в Flexibility, а в Flexibility появилась подхарактеристика **scalability**. В версии 2011 отдельной scalability нет: её относили к capacity в Performance efficiency.
+
+</Tab>
+</Tabs>
+
+<Note title="Где здесь consistency">Consistency данных в каталоге книги отдельной строкой не стоит, но для распределённых систем она становится одной из главных характеристик: её компромисс с availability описывает теорема CAP на странице <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" />.</Note>
+
+## Availability в девятках
+
+Availability задают числом девяток. Каждая следующая девятка уменьшает допустимый простой в десять раз и стоит заметно дороже: нужны реплики, автоматическое переключение и дежурства.
+
+| Availability | Простой в год | Простой в месяц | Обычно это |
+| --- | --- | --- | --- |
+| 99% | 3 дн 15 ч 36 мин | 7 ч 18 мин | Внутренний инструмент |
+| 99.9% | 8 ч 46 мин | 43 мин | Типичный SaaS |
+| 99.99% | 52 мин 34 с | 4 мин 23 с | Платёжный сервис |
+| 99.999% | 5 мин 15 с | 26 с | Телеком, критическая инфраструктура |
+
+```ts title="nines.ts" role="f"
+// Сколько минут простоя допускает availability за период
+function downtimeMinutes(availability: number, days: number): number {
+  return (1 - availability / 100) * days * 24 * 60
+}
+
+console.log(downtimeMinutes(99.9, 365).toFixed(1)) // 525.6 → 8 ч 46 мин
+console.log(downtimeMinutes(99.99, 365).toFixed(1)) // 52.6
+console.log(downtimeMinutes(99.999, 30).toFixed(2)) // 0.43 → 26 секунд в месяц
+```
+
+## Итог
+
+<Summary title="Architecture characteristics">
+Domain говорит, что система делает, characteristics говорят, как. Характеристика архитектурная, если она не про функцию, меняет структуру и критична для успеха. Каталог открытый: книга делит его на operational, structural и cross-cutting, ISO/IEC 25010 даёт общий словарь. Primary-характеристик не больше трёх: остальные решаются дизайном.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Architecture characteristics это non-functional requirements.">
+
+По смыслу близко, но книга сознательно не использует этот термин: «non-functional» звучит как «второстепенное», а провал по характеристике хоронит проект так же, как отсутствие функции. Кроме того, не всякое нефункциональное требование архитектурное: оно должно менять структуру.
+
+</Toggle>
+<Toggle title="Хорошая архитектура поддерживает все характеристики.">
+
+Каждая поддержанная характеристика усложняет систему ещё до того, как решена задача домена. Архитектура «на все случаи» это антипаттерн. Выбирают три главные и принимают компромиссы.
+
+</Toggle>
+<Toggle title="Five nines это стандарт для любого сервиса.">
+
+99.999% это 5 минут простоя в год. Такой уровень нужен телекому и критической инфраструктуре и стоит очень дорого. Большинству сервисов хватает 99.9%.
+
+</Toggle>
+<Toggle title="Scalability и elasticity это одно и то же.">
+
+Scalability это плавный рост нагрузки (пользователей становится больше месяц за месяцем). Elasticity это резкий всплеск (продажа билетов открылась). Под них проектируют по-разному: под elasticity нужны быстрый старт экземпляров и данные в памяти.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="architecture characteristic">A nondomain design consideration that influences the structure of the system and is critical to its success.</Term>
+<Term name="explicit characteristic">A characteristic stated in the requirements.</Term>
+<Term name="implicit characteristic">A characteristic nobody writes down but everybody expects, derived from domain knowledge.</Term>
+<Term name="composite characteristic">A characteristic made of several measurable ones, e.g. agility = modularity + deployability + testability.</Term>
+<Term name="elasticity">The ability to handle sudden bursts of load.</Term>
+<Term name="RTO / RPO">Recovery time objective: how long recovery may take. Recovery point objective: how much data may be lost.</Term>
+<Term name="ISO/IEC 25010">The international standard that defines the product quality model.</Term>
+</Glossary>

@@ -1,0 +1,602 @@
+---
+title: Entry Point и Composition Root
+icon: 🚪
+order: 20
+status: draft
+description: Архитектурная точка входа собирает программу один раз при запуске, операционная принимает каждое внешнее событие. Composition root, его виды и место конфигурации, условия в точке входа.
+legend:
+  - role: a
+    label: Core, policy
+  - role: b
+    label: Порты и контракты модуля
+  - role: c
+    label: IO и infra
+  - role: d
+    label: Composition root
+  - role: e
+    label: Конфигурация
+---
+
+У приложения две точки входа с разными задачами. Одна срабатывает один раз при запуске и собирает программу. Другая срабатывает при каждом внешнем событии и передаёт ввод в бизнес-логику.
+
+## Две точки входа
+
+| | Архитектурная | Операционная (IO) |
+| --- | --- | --- |
+| Когда срабатывает | Один раз, при запуске | Каждый раз, когда приходит событие извне |
+| Сколько их | Одна на систему или на модуль | Много: каждое взаимодействие с миром |
+| Что делает | Выбирает реализации, связывает порты с адаптерами, отдаёт управление наружу | Принимает сырой ввод и превращает его в команду для use case |
+| Где лежит | `main.ts`, `index.ts`, `AppModule`, `bootstrap()` | Controller, обработчик очереди, cron-задача |
+
+<Figure caption="Архитектурная точка входа собирает граф один раз. Операционные точки входа используют собранный граф на каждое событие">
+<svg viewBox="0 0 600 270" width="600" height="270" role="img" aria-label="Слева main собирает граф объектов один раз. Справа HTTP, очередь и cron входят в controller и далее в use case.">
+  <defs>
+    <marker id="ep1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <text x="10" y="20" fill="currentColor" font-size="14" font-weight="700">Запуск, один раз</text>
+  <rect x="10" y="34" width="150" height="56" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="85" y="58" text-anchor="middle" fill="currentColor" font-size="14">main.ts</text>
+  <text x="85" y="76" text-anchor="middle" fill="var(--text-muted)" font-size="12">выбирает и собирает</text>
+  <path d="M85 90V122" stroke="currentColor" stroke-width="2" marker-end="url(#ep1)"/>
+  <rect x="10" y="126" width="150" height="124" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="85" y="150" text-anchor="middle" fill="currentColor" font-size="14">Собранный граф</text>
+  <text x="85" y="176" text-anchor="middle" fill="currentColor" font-size="12">controller</text>
+  <text x="85" y="196" text-anchor="middle" fill="currentColor" font-size="12">use case</text>
+  <text x="85" y="216" text-anchor="middle" fill="currentColor" font-size="12">repository</text>
+  <text x="85" y="236" text-anchor="middle" fill="var(--text-muted)" font-size="12">готов к работе</text>
+
+  <text x="250" y="20" fill="currentColor" font-size="14" font-weight="700">Работа, много раз</text>
+  <rect x="250" y="34" width="130" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="315" y="59" text-anchor="middle" fill="currentColor" font-size="13">HTTP-запрос</text>
+  <rect x="250" y="94" width="130" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="315" y="119" text-anchor="middle" fill="currentColor" font-size="13">Сообщение очереди</text>
+  <rect x="250" y="154" width="130" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="315" y="179" text-anchor="middle" fill="currentColor" font-size="13">Cron-задача</text>
+  <path d="M380 54H430M380 114H430M380 174H430" stroke="currentColor" stroke-width="2" marker-end="url(#ep1)"/>
+  <rect x="436" y="34" width="154" height="160" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="513" y="58" text-anchor="middle" fill="currentColor" font-size="14">Controller</text>
+  <text x="513" y="78" text-anchor="middle" fill="var(--text-muted)" font-size="12">сырой ввод в команду</text>
+  <path d="M513 94V124" stroke="currentColor" stroke-width="2" marker-end="url(#ep1)"/>
+  <text x="513" y="146" text-anchor="middle" fill="currentColor" font-size="14">Use case</text>
+  <text x="513" y="166" text-anchor="middle" fill="var(--text-muted)" font-size="12">граф из main</text>
+  <path d="M160 188H240" stroke="currentColor" stroke-width="1.5" stroke-dasharray="4 4"/>
+  <text x="200" y="208" text-anchor="middle" fill="var(--text-muted)" font-size="12">те же объекты</text>
+</svg>
+</Figure>
+
+### Архитектурная точка входа
+
+В архитектурном смысле это место, где приложение решает, в каком контексте оно будет жить:
+
+- откуда брать данные
+- куда их писать
+- в каком режиме работать: тестовом, production, CLI или web
+
+После этого остальные части (use cases, бизнес-логика, домен) ничего не знают об этих решениях. Для них мир просто есть, и они работают внутри него. Архитектура считается собранной и отдаёт управление внешнему миру: серверу, UI или CLI.
+
+Решения нужны потому, что одно приложение запускают по-разному:
+
+| Среда | Что хочется |
+| --- | --- |
+| Разработка | Логировать всё подряд |
+| Production | Работать тихо |
+| Тестовый сервер | Использовать фейковую базу |
+| Консольный режим | Обходиться без сети |
+
+Чтобы не переписывать код под каждую среду, выбор сделан в одном месте, а остальная архитектура не меняется.
+
+Точка входа есть и у модуля: файл `index.ts` с публичным API. Он решает, что модуль показывает наружу, и скрывает остальное. Снаружи видны только интерфейс и функция сборки:
+
+```ts title="modules/todo/index.ts" role="d"
+import { AddTodo } from '../../core/AddTodo'
+import { ListTodos } from '../../core/ListTodos'
+import type { Todo, TodoRepo } from '../../core/ports'
+
+// Публичный API модуля: наружу выходят только эти два метода.
+export interface TodoModule {
+  add(title: string): Promise<Todo>
+  list(): Promise<Todo[]>
+}
+
+// Module composition root: зависимости приходят снаружи, внутри модуль собирает себя сам.
+export function initTodoModule(deps: { repo: TodoRepo }): TodoModule {
+  const addTodo = new AddTodo(deps.repo)
+  const listTodos = new ListTodos(deps.repo)
+  return {
+    add: (title) => addTodo.execute(title),
+    list: () => listTodos.execute(),
+  }
+}
+```
+
+### Операционная точка входа
+
+Это вход из внешнего мира во время работы: HTTP-запрос, сообщение в очереди, событие UI, ввод в консоли, cron-задача. Код принимает сырой ввод, превращает его в команду для policy и передаёт в use case.
+
+```ts title="http/server.ts, фрагмент" role="c"
+if (req.method === 'POST' && req.url === '/todos') {
+  let body = ''
+  for await (const chunk of req) body += chunk
+  return send(res, 201, await todo.add(JSON.parse(body).title)) // сырой ввод становится вызовом use case
+}
+```
+
+Операционная точка входа не обязана стоять ниже `core` по потоку данных. Core тоже ходит в IO, например в базу. Поэтому IO встречается на разных позициях потока, но у всех один приоритет: они ниже policy.
+
+## Composition Roots
+
+**Composition root** это точка, где зависимости создаются и связываются. По сути это логика для всех видов entry points.
+
+Это единственное место, где модули знают конкретные реализации друг друга. Core объявляет порт `TodoRepo` и ничего не знает о файле или памяти. Файловый класс `JsonFileTodoRepo` знает про порт, но не про `AddTodo`. Только composition root держит в руках обе стороны и подставляет одну в другую.
+
+Отсюда следует, что **конфигурация входит в composition root**. Что выбрать (файл или память, какой порт слушать, какой режим) решают значения из окружения, аргументов или файла. Эти значения читает composition root и превращает в выбор реализаций. Остальной код получает уже готовые объекты, а не сырые настройки. Как устроено чтение, проверка и приоритет настроек, разобрано на странице <PageLink to="computer-science/software-architecture/axes/config" />.
+
+Остальные свойства:
+
+1. **Грязь, но нужная.** Окружение, конфигурация и запуск должны быть здесь.
+2. **Не бизнес-код.** Он только связывает layers и логики не содержит.
+3. **Часть инфраструктуры, а не архитектуры.** Его можно заменить, не тронув ни строки в `core`.
+4. **Гибкий плагин.** Для разных сред можно держать разные main-файлы с теми же use cases и другими адаптерами.
+5. **После запуска зависимости текут внутрь,** к чистым слоям.
+
+Composition root бывает трёх видов. В примере ниже маленькое приложение со списком задач: HTTP снаружи, use cases в `core`, хранилище в памяти или в файле.
+
+<Files>
+
+<FileKind name="policy" title="core">
+
+**Core** это правила приложения. Объявляет порты, использует их и ничего не импортирует из остальных папок.
+
+</FileKind>
+
+<FileKind name="infra" title="infra">
+
+**Infra** это реализации портов на конкретных технологиях. Импортирует порты из `core`.
+
+</FileKind>
+
+<FileKind name="main-root" title="main composition root">
+
+**Main composition root** это самый внешний уровень: весь процесс. Читает конфигурацию, выбирает реализации и запускает сервер. Это самый низкий уровень системы, поэтому его можно заменить или иметь несколько.
+
+</FileKind>
+
+<FileKind name="module-root" title="module composition root">
+
+**Module composition root** собирает один модуль, домен или layer. Зависимости, которые модуль не создаёт сам, приходят параметром снаружи.
+
+</FileKind>
+
+<FileKind name="io-root" title="IO composition root">
+
+**IO composition root** собирает вход из внешнего мира. Здесь решают, какой адрес HTTP вызывает какой use case.
+
+</FileKind>
+
+<FileKind name="config" title="конфигурация">
+
+**Конфигурация** это чтение окружения и аргументов в проверенный объект. Читает её только main composition root.
+
+</FileKind>
+
+<File path="core/ports.ts" kind="policy">
+
+Порт `TodoRepo`: что core нужно от хранилища.
+
+```ts role="b"
+export interface Todo {
+  id: string
+  title: string
+  done: boolean
+}
+
+// Что core нужно от хранилища. Файл или память: core всё равно.
+export interface TodoRepo {
+  save(todo: Todo): Promise<void>
+  all(): Promise<Todo[]>
+}
+```
+
+</File>
+
+<File path="core/AddTodo.ts" kind="policy">
+
+Use case. Получает порт в конструктор и не знает, что за ним.
+
+```ts role="a"
+import type { Todo, TodoRepo } from './ports'
+
+export class AddTodo {
+  constructor(private readonly repo: TodoRepo) {}
+
+  async execute(title: string): Promise<Todo> {
+    const trimmed = title.trim()
+    if (!trimmed) throw new Error('Title is empty')
+
+    const todo: Todo = { id: crypto.randomUUID(), title: trimmed, done: false }
+    await this.repo.save(todo)
+    return todo
+  }
+}
+```
+
+</File>
+
+<File path="core/ListTodos.ts" kind="policy">
+
+Второй use case модуля.
+
+```ts role="a"
+import type { Todo, TodoRepo } from './ports'
+
+export class ListTodos {
+  constructor(private readonly repo: TodoRepo) {}
+
+  execute(): Promise<Todo[]> {
+    return this.repo.all()
+  }
+}
+```
+
+</File>
+
+<File path="infra/MemoryTodoRepo.ts" kind="infra">
+
+Реализация порта в памяти. Годится для разработки и тестов.
+
+```ts role="c"
+import type { Todo, TodoRepo } from '../core/ports'
+
+export class MemoryTodoRepo implements TodoRepo {
+  private readonly items: Todo[] = []
+
+  async save(todo: Todo): Promise<void> {
+    this.items.push(todo)
+  }
+
+  async all(): Promise<Todo[]> {
+    return [...this.items]
+  }
+}
+```
+
+</File>
+
+<File path="infra/JsonFileTodoRepo.ts" kind="infra">
+
+Реализация порта в JSON-файле.
+
+```ts role="c"
+import { readFile, writeFile } from 'node:fs/promises'
+import type { Todo, TodoRepo } from '../core/ports'
+
+export class JsonFileTodoRepo implements TodoRepo {
+  constructor(private readonly path: string) {}
+
+  async all(): Promise<Todo[]> {
+    try {
+      return JSON.parse(await readFile(this.path, 'utf8'))
+    } catch {
+      return [] // файла ещё нет: список пуст
+    }
+  }
+
+  async save(todo: Todo): Promise<void> {
+    const items = await this.all()
+    await writeFile(this.path, JSON.stringify([...items, todo]))
+  }
+}
+```
+
+</File>
+
+<File path="modules/todo/index.ts" kind="module-root">
+
+Module composition root. Создаёт use cases из `repo`, который пришёл снаружи, и выдаёт публичный API. Какое хранилище внутри, модуль не знает.
+
+```ts role="d"
+import { AddTodo } from '../../core/AddTodo'
+import { ListTodos } from '../../core/ListTodos'
+import type { Todo, TodoRepo } from '../../core/ports'
+
+// Публичный API модуля: наружу выходят только эти два метода.
+export interface TodoModule {
+  add(title: string): Promise<Todo>
+  list(): Promise<Todo[]>
+}
+
+// Module composition root: зависимости приходят снаружи, внутри модуль собирает себя сам.
+export function initTodoModule(deps: { repo: TodoRepo }): TodoModule {
+  const addTodo = new AddTodo(deps.repo)
+  const listTodos = new ListTodos(deps.repo)
+  return {
+    add: (title) => addTodo.execute(title),
+    list: () => listTodos.execute(),
+  }
+}
+```
+
+</File>
+
+<File path="http/server.ts" kind="io-root">
+
+IO composition root. Связывает адреса HTTP с методами модуля. Про хранилище ничего не знает.
+
+```ts role="d"
+import { createServer, type Server, type ServerResponse } from 'node:http'
+import type { TodoModule } from '../modules/todo'
+
+function send(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+}
+
+// IO composition root: связывает адреса HTTP с методами модуля.
+export function createHttpServer(todo: TodoModule): Server {
+  return createServer(async (req, res) => {
+    try {
+      if (req.method === 'GET' && req.url === '/todos') {
+        return send(res, 200, await todo.list())
+      }
+      if (req.method === 'POST' && req.url === '/todos') {
+        let body = ''
+        for await (const chunk of req) body += chunk
+        return send(res, 201, await todo.add(JSON.parse(body).title))
+      }
+      send(res, 404, { error: 'Not found' })
+    } catch (e) {
+      send(res, 400, { error: e instanceof Error ? e.message : 'Error' })
+    }
+  })
+}
+```
+
+</File>
+
+<File path="config/config.ts" kind="config" side="config">
+
+Читает аргументы и окружение, проверяет и отдаёт типизированный объект.
+
+```ts role="e"
+import { parseArgs } from 'node:util'
+
+export interface Config {
+  port: number
+  storage: 'memory' | 'file'
+  file: string
+}
+
+// Приоритет: аргумент командной строки, затем переменная окружения, затем значение по умолчанию.
+export function loadConfig(argv: string[], env: NodeJS.ProcessEnv): Config {
+  const { values } = parseArgs({
+    args: argv,
+    options: { port: { type: 'string' }, storage: { type: 'string' } },
+  })
+  const storage = values.storage ?? env.STORAGE ?? 'memory'
+  if (storage !== 'memory' && storage !== 'file') {
+    throw new Error(`Unknown storage: ${storage}`)
+  }
+  return {
+    port: Number(values.port ?? env.PORT ?? 3000),
+    storage,
+    file: env.TODO_FILE ?? 'todos.json',
+  }
+}
+```
+
+</File>
+
+<File path="main/main.ts" kind="main-root" side="config">
+
+Main composition root. Единственное место, где есть и конфигурация, и `JsonFileTodoRepo` с `MemoryTodoRepo`. Здесь же единственный `if`: он выбирает реализацию.
+
+```ts role="d" mark="9-10"
+import { loadConfig } from '../config/config'
+import { JsonFileTodoRepo } from '../infra/JsonFileTodoRepo'
+import { MemoryTodoRepo } from '../infra/MemoryTodoRepo'
+import { createHttpServer } from '../http/server'
+import { initTodoModule } from '../modules/todo'
+
+const config = loadConfig(process.argv.slice(2), process.env)
+
+// Единственное место, где выбирается реализация хранилища.
+const repo = config.storage === 'file' ? new JsonFileTodoRepo(config.file) : new MemoryTodoRepo()
+
+const todo = initTodoModule({ repo })
+createHttpServer(todo).listen(config.port, () => console.log(`Listening on ${config.port}`))
+```
+
+</File>
+
+</Files>
+
+### Main composition root
+
+Main рассматривают как плагин: можно иметь несколько стартовых точек и подставлять нужную под среду. Есть два способа, и устроены они по-разному, а идея общая.
+
+<Tabs>
+<Tab label="Несколько main-файлов">
+
+Каждая среда получает свой файл. Выбор делается тем, какой файл запустить. Условий внутри файлов нет.
+
+```txt
+src/main/
+├── main.dev.ts
+└── main.prod.ts
+```
+
+<Cols>
+
+```ts title="main.dev.ts" role="d"
+import { MemoryTodoRepo } from '../infra/MemoryTodoRepo'
+import { createHttpServer } from '../http/server'
+import { initTodoModule } from '../modules/todo'
+
+// Среда зашита в сам файл: для разработки всегда память.
+createHttpServer(initTodoModule({ repo: new MemoryTodoRepo() })).listen(3000)
+```
+
+```ts title="main.prod.ts" role="d"
+import { JsonFileTodoRepo } from '../infra/JsonFileTodoRepo'
+import { createHttpServer } from '../http/server'
+import { initTodoModule } from '../modules/todo'
+
+// Для production всегда файл. Условий нет, потому что выбор сделан выбором файла запуска.
+createHttpServer(initTodoModule({ repo: new JsonFileTodoRepo('/var/data/todos.json') })).listen(8080)
+```
+
+</Cols>
+
+</Tab>
+<Tab label="Один main и конфигурация">
+
+Файл один, а выбор реализаций делает конфигурация. Условие в нём одно, потому что нужно выбрать между двумя реализациями.
+
+```ts title="main/main.ts" role="d" mark="9-10"
+import { loadConfig } from '../config/config'
+import { JsonFileTodoRepo } from '../infra/JsonFileTodoRepo'
+import { MemoryTodoRepo } from '../infra/MemoryTodoRepo'
+import { createHttpServer } from '../http/server'
+import { initTodoModule } from '../modules/todo'
+
+const config = loadConfig(process.argv.slice(2), process.env)
+
+// Единственное место, где выбирается реализация хранилища.
+const repo = config.storage === 'file' ? new JsonFileTodoRepo(config.file) : new MemoryTodoRepo()
+
+const todo = initTodoModule({ repo })
+createHttpServer(todo).listen(config.port, () => console.log(`Listening on ${config.port}`))
+```
+
+</Tab>
+</Tabs>
+
+Настройки приходят разными путями. Каждый из них решает один вопрос: кто задаёт значение.
+
+<Toggles>
+<Toggle title="Переменные окружения" sub="Задаются снаружи процесса">
+
+Значения заданы в терминале, системе или CI/CD. Код не меняется, меняется только окружение. Так задают адрес базы, ключи API и режим.
+
+```bash
+STORAGE=file PORT=8080 node main.js
+```
+
+</Toggle>
+<Toggle title="Аргументы командной строки" sub="Задаются при запуске">
+
+Значение относится к конкретному запуску. Удобно, когда утилиту запускает человек.
+
+```bash
+node main.js --storage=file --port=8080
+```
+
+</Toggle>
+<Toggle title="Файл конфигурации" sub="Все настройки в одном месте">
+
+Файл `config.json` или `app.config.ts` хранит настройки среды. У dev, test и prod свои файлы, а точка входа читает нужный.
+
+```ts
+export const config = { storage: 'file', db: { host: 'localhost', port: 5432 } }
+```
+
+</Toggle>
+<Toggle title="Флаг режима" sub="Один переключатель">
+
+Значение `development`, `test` или `production` меняет поведение целиком.
+
+```bash
+NODE_ENV=production
+```
+
+</Toggle>
+</Toggles>
+
+Если источников несколько, нужен приоритет. Побеждает значение, которое задано ближе к конкретному запуску: аргумент перекрывает переменную окружения, а переменная окружения перекрывает значение по умолчанию. В `config/config.ts` выше это строка `values.storage ?? env.STORAGE ?? 'memory'`.
+
+### IO composition root
+
+Собирает вход из внешнего мира: выбирает, какой use case отвечает на какой адрес. В примере это `http/server.ts`.
+
+### Module composition root
+
+Собирает один модуль, а не процесс. Модуль может быть слоем или доменом внутри слоя. Зависимости передаются внутрь параметром: в примере это `initTodoModule({ repo })`. Модуль не читает окружение и не выбирает реализацию.
+
+## Условия в точке входа
+
+В любой системе приходится выбирать: формат данных, тип действия, состояние пользователя, среду. В коде это `if`, `switch`, `match` и тернарные выражения.
+
+Условия становятся проблемой, когда:
+
+- они дублируются в разных местах
+- их число растёт с каждой новой фичей
+- они размывают абстракции: клиентский код знает слишком много о реализации
+- они смешивают уровни: бизнес-логика принимает решения на уровне технических деталей
+
+Тогда новый вариант приходится вносить в десятки мест, и какое-нибудь из них забывают.
+
+Условия допустимы, когда они:
+
+- собраны в одном месте, как правило на самом высоком уровне системы
+- выбирают между абстракциями, а не между деталями
+- служат точкой конфигурации или входом пользовательского выбора
+
+<Cols>
+
+```ts cap="Условие в use case" role="f"
+class AddTodo {
+  async execute(title: string) {
+    const todo = { id: crypto.randomUUID(), title, done: false }
+    // Каждый новый способ хранения добавит ветку здесь
+    // и в каждом use case, который пишет в хранилище.
+    const repo = process.env.STORAGE === 'file' ? new JsonFileTodoRepo('todos.json') : new MemoryTodoRepo()
+    await repo.save(todo)
+  }
+}
+```
+
+```ts cap="Условие в composition root" role="d"
+// Выбор сделан один раз. Дальше код работает с TodoRepo,
+// и новый способ хранения добавляет одну ветку здесь.
+const repo = config.storage === 'file' ? new JsonFileTodoRepo(config.file) : new MemoryTodoRepo()
+const todo = initTodoModule({ repo })
+```
+
+</Cols>
+
+Избавиться от условий совсем не получится: это ведёт к лишним абстракциям. Задача в том, чтобы условия не расползались, а стояли в одном месте и сравнивали абстракции. Архитектура решает не «есть ли `if`», а «где он стоит и что сравнивает».
+
+## Итог
+
+<Summary title="Точки входа">
+<span data-role="d">Архитектурная точка входа один раз собирает программу: выбирает реализации и читает конфигурацию.</span> <span data-role="c">Операционные точки входа принимают события и переводят их в вызовы use cases.</span> <span data-role="a">Composition root единственный знает конкретные реализации друг друга, поэтому в core нет ни `if` по среде, ни `new` конкретных классов.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Composition root это часть бизнес-логики.">
+
+Он не содержит правил и входит в инфраструктуру. Его можно заменить, не изменив ни строки в `core`.
+
+</Toggle>
+<Toggle title="Чистая архитектура не допускает if и switch.">
+
+Условие нужно в месте выбора реализации, и это место ограничено. Плохо, когда `if` по среде или по типу хранилища лежит внутри use case.
+
+</Toggle>
+<Toggle title="Каждый модуль сам читает свои настройки из окружения.">
+
+Окружение читает composition root. Модуль получает готовые зависимости или значения параметром, иначе его нельзя проверить без окружения.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="entry point">The place where execution enters the architecture: at startup (architectural) or on each external event (operational).</Term>
+<Term name="composition root">The single place where concrete implementations are created and wired into the object graph.</Term>
+<Term name="operational entry point">A controller, queue handler or job that receives raw external input and turns it into a call to a use case.</Term>
+<Term name="module public API">What the module's index file exports: an interface and a factory, with everything else hidden.</Term>
+<Term name="dependency injection">Passing the collaborators an object needs through its constructor or parameters instead of creating them inside.</Term>
+</Glossary>

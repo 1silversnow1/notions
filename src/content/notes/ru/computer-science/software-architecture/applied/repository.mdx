@@ -1,0 +1,786 @@
+---
+title: Repository Architecture
+icon: 🗃️
+order: 30
+status: draft
+description: "Как отделить домен от хранилища: port Repository, слои DAO, mapper и client, три DAO (SQL, MongoDB, Redis) и место конфигурации в этих слоях."
+legend:
+  - role: a
+    label: Repository, mapper, decorator
+  - role: b
+    label: Domain
+  - role: c
+    label: DAO и schema
+  - role: d
+    label: Client port
+  - role: f
+    label: Config и composition root
+---
+
+Repository Architecture это способ организовать доступ к данным так, чтобы домен работал с объектами предметной области и ничего не знал о том, где и как они хранятся. Домен объявляет интерфейс (`UserRepository`), а слой infrastructure реализует его поверх SQL, MongoDB или Redis. Замена хранилища тогда не затрагивает бизнес-правила.
+
+## Repository и DAO
+
+Два слова часто смешивают, потому что в обоих случаях речь идёт о доступе к данным. Разница в том, какой язык они используют.
+
+| | DAO | Repository |
+| --- | --- | --- |
+| Как видит данные | Как хранимую форму: строка таблицы, документ, JSON-запись | Как доменную модель: `User`, `Order` |
+| Что возвращает | `UserRow`, `UserDocument`, `UserCache` | `User` |
+| Чей язык | Хранилища (snake_case, `_id`, ключи) | Домена |
+| Знает правила («активировать пользователя», «можно ли оплатить заказ») | Нет | Нет, но отдаёт entity, которая их знает |
+| Сколько на хранилище | По одному на таблицу или коллекцию | По одному на aggregate или entity |
+| Меняется, когда | Меняется схема или запросы | Меняется то, что нужно домену |
+
+DAO не должен знать ни что такое «активировать пользователя», ни можно ли оплачивать заказ, ни какие у сущности инварианты. Всё это знает entity. DAO только читает и пишет.
+
+<Note title="Model это не архитектурный слой">
+Model чаще всего артефакт конкретного инструмента: ORM или ODM вроде mongoose. С точки зрения mongoose Model это сразу несколько слоёв вместе: driver, DAO, repository и немного домена. Поэтому слово «Model» на схеме слоёв не рисуется. Оно показывает, какие слои инструмент склеил внутри себя.
+</Note>
+
+## Слои
+
+Домен стоит сверху и определяет port. Каждый слой ниже получает вызов и переводит его на язык следующего.
+
+<Figure caption="Вызов идёт вниз, а зависимость от интерфейса идёт вверх: Repository реализует port домена">
+<svg viewBox="0 0 360 520" width="360" height="520" role="img" aria-label="Слои Repository: Domain, Repository, Mapper, DAO, Client, база данных и composition root с config">
+  <defs>
+    <marker id="rp-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker>
+  </defs>
+
+  <rect x="10" y="10" width="340" height="62" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <text x="180" y="34" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Domain</text>
+  <text x="180" y="56" text-anchor="middle" fill="var(--text-muted)" font-size="12">User и порт UserRepository</text>
+
+  <rect x="10" y="102" width="340" height="62" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <text x="180" y="126" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Repository</text>
+  <text x="180" y="148" text-anchor="middle" fill="var(--text-muted)" font-size="12">SqlUserRepository: User наружу</text>
+
+  <rect x="10" y="194" width="340" height="52" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <text x="180" y="217" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Mapper</text>
+  <text x="180" y="237" text-anchor="middle" fill="var(--text-muted)" font-size="12">UserRow и User друг в друга</text>
+
+  <rect x="10" y="276" width="340" height="78" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2" />
+  <text x="180" y="300" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">DAO</text>
+  <text x="180" y="320" text-anchor="middle" fill="var(--text-muted)" font-size="12">SqlUserDao: запросы, UserRow</text>
+  <text x="180" y="342" text-anchor="middle" fill="var(--warn)" font-size="12">config: имя коллекции, TTL</text>
+
+  <rect x="10" y="384" width="340" height="62" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2" />
+  <text x="180" y="408" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Client (драйвер)</text>
+  <text x="180" y="430" text-anchor="middle" fill="var(--warn)" font-size="12">config: строка подключения</text>
+
+  <rect x="10" y="476" width="340" height="34" rx="8" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <text x="180" y="498" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Database</text>
+
+  <path d="M140 72V102M140 164V194M140 246V276M140 354V384M140 446V476" stroke="currentColor" stroke-width="1.5" marker-end="url(#rp-arrow)" />
+  <path d="M230 102V72" stroke="var(--text-muted)" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#rp-arrow)" />
+  <text x="238" y="92" fill="var(--text-muted)" font-size="12">implements</text>
+</svg>
+</Figure>
+
+| Слой | Принимает | Возвращает | Знает |
+| --- | --- | --- | --- |
+| Repository | `id` или `User` | `User` или `null` | Port домена, DAO, mapper |
+| Mapper | `UserRow` или `User` | `User` или `UserRow` | Обе формы данных |
+| DAO | Параметры запроса (`id`, `UserRow`) | `UserRow` или `null` | Язык хранилища, client port |
+| Client | Текст запроса и параметры | Сырой результат драйвера | Конкретную библиотеку |
+
+Конфигурация (строки подключения, имена коллекций, TTL) на схеме отмечена жёлтым. Она появляется в двух нижних слоях, но читается не там: оба слоя получают её готовой из composition root. Подробности в разделе про конфигурацию ниже.
+
+## Простейшая версия
+
+Минимальный вариант: Repository сразу работает с драйвером, без DAO, mapper и client port.
+
+<Cols>
+
+```ts cap="Mongoose: Repository над Model" role="a"
+class MongooseUsersRepository implements UserRepository {
+  async findById(id: string) {
+    const doc = await UserModel.findById(id);
+    return doc ? mapToDomain(doc) : null;
+  }
+}
+```
+
+```ts cap="Драйвер: Repository над collection" role="a"
+class MongoUsersRepository implements UserRepository {
+  async findById(id: string) {
+    const doc = await this.collection.findOne({ _id: new ObjectId(id) });
+    return doc ? mapToDomain(doc) : null;
+  }
+}
+```
+
+</Cols>
+
+Для mongoose это нормально: Model уже содержит DAO, client и driver, то есть он сам выполняет роль нижних слоёв. Второй вариант хуже: Repository обращается прямо к client, и запросы, форма документа и перевод в домен смешаны в одном классе. Тогда замена схемы документа или добавление кэша ломают Repository.
+
+Нижние слои нужны, когда одна из причин изменения (схема данных, запросы, драйвер) должна меняться отдельно от других. Для маленького приложения с одним хранилищем простейшая версия вполне достаточна.
+
+## DAO для разных хранилищ
+
+DAO одного и того же `findById` выглядит по-разному, потому что каждое хранилище хранит пользователя в своей форме. Форма хранилища остаётся внутри DAO, а наружу выходит `User` через mapper.
+
+<Tabs>
+<Tab label="SQL">
+
+Данные это строка таблицы. DAO возвращает `UserRow` в snake_case.
+
+```ts role="c"
+class SqlUserDao {
+  private readonly db: SqlClient;
+  constructor(db: SqlClient) { this.db = db; }
+
+  async findById(id: string): Promise<UserRow | null> {
+    const rows = await this.db.query<UserRow>('SELECT * FROM users WHERE id = $1', [id]);
+    return rows[0] ?? null;
+  }
+}
+```
+
+Строка подключения нужна только драйверу, который создал `db`. DAO её не видит.
+
+</Tab>
+<Tab label="MongoDB">
+
+Данные это документ с `_id`. DAO получает уже выбранную коллекцию.
+
+```ts role="c"
+class MongoUserDao {
+  private readonly users: DocumentCollection<UserDocument>;
+  constructor(users: DocumentCollection<UserDocument>) { this.users = users; }
+
+  findById(id: string): Promise<UserDocument | null> {
+    return this.users.findOne({ _id: id });
+  }
+}
+```
+
+Имя коллекции DAO не знает. Его выбрал composition root из config.
+
+</Tab>
+<Tab label="Redis">
+
+Данные это JSON-строка по ключу. Redis чаще служит кэшем, а не основным хранилищем.
+
+```ts role="c"
+class RedisUserDao {
+  private readonly redis: KeyValueClient;
+  private readonly ttlSeconds: number;
+  constructor(redis: KeyValueClient, ttlSeconds: number) { this.redis = redis; this.ttlSeconds = ttlSeconds; }
+
+  async findById(id: string): Promise<UserCache | null> {
+    const raw = await this.redis.get(`user:${id}`);
+    return raw ? (JSON.parse(raw) as UserCache) : null;
+  }
+}
+```
+
+`ttlSeconds` приходит в конструктор и используется при записи (`put`). Сам DAO число не выбирает.
+
+</Tab>
+</Tabs>
+
+## Приложение
+
+Приложение для пользователя с двумя хранилищами и кэшем. Выбор хранилища (SQL или Mongo) идёт по config. Файлы config, composition root и фабрики драйверов отмечены как конфигурационные.
+
+<Files>
+
+<FileKind name="entity" title="Entity">
+
+Объект домена. Хранит данные и правила, не зависит от инфраструктуры.
+
+</FileKind>
+
+<FileKind name="port" title="Port">
+
+Интерфейс, который домен определяет для внешнего мира. Реализация живёт снаружи.
+
+</FileKind>
+
+<FileKind name="client" title="Client port">
+
+Узкий интерфейс драйвера (query, get, set). Позволяет DAO работать с любой библиотекой и подменять её в тестах.
+
+</FileKind>
+
+<FileKind name="schema" title="Schema хранилища">
+
+Форма данных в хранилище: колонки, документ или кэш-запись. Живёт в infrastructure и не попадает в домен.
+
+</FileKind>
+
+<FileKind name="dao" title="DAO">
+
+Data Access Object: читает и пишет данные в одном хранилище. Не знает бизнес-правил. Возвращает данные в форме хранилища.
+
+</FileKind>
+
+<FileKind name="mapper" title="Mapper">
+
+Переводит форму хранилища в Entity и обратно.
+
+</FileKind>
+
+<FileKind name="repository" title="Repository">
+
+Реализует port домена. Возвращает Entity, внутри обращается к DAO и mapper.
+
+</FileKind>
+
+<FileKind name="config" title="Config">
+
+Читает окружение и превращает его в типизированный объект настроек.
+
+</FileKind>
+
+<FileKind name="root" title="Composition root">
+
+Единственное место, где объекты создаются и связываются между собой.
+
+</FileKind>
+
+<FileKind name="drivers" title="Фабрика драйверов">
+
+Создаёт клиентов драйверов по строкам подключения.
+
+</FileKind>
+
+<File path="src/domain/entities/User.ts" kind="entity">
+
+**Entity** `User`: объект домена с правилом `deactivate`. Он ничего не знает о хранилищах, поэтому его можно тестировать без базы. Конфигурации здесь нет.
+
+```ts role="b"
+// Entity: то, что знает домен. Ничего о SQL, Mongo или Redis.
+export class User {
+  readonly id: string;
+  email: string;
+  isActive: boolean;
+  readonly createdAt: Date;
+
+  constructor(id: string, email: string, isActive: boolean, createdAt: Date) {
+    this.id = id;
+    this.email = email;
+    this.isActive = isActive;
+    this.createdAt = createdAt;
+  }
+
+  // Правило домена живёт в entity, а не в DAO.
+  deactivate(): void {
+    if (!this.isActive) throw new Error('User is already inactive');
+    this.isActive = false;
+  }
+}
+```
+
+</File>
+
+<File path="src/domain/repositories/UserRepository.ts" kind="port">
+
+Port: интерфейс, который домен требует от хранилища. Методы принимают и возвращают `User`. Домен владеет интерфейсом, а реализует его infrastructure, поэтому зависимость направлена к домену.
+
+```ts role="b"
+import type { User } from '../entities/User.ts';
+
+// Port: domain описывает, что ему нужно, и не знает, кто это сделает.
+export interface UserRepository {
+  findById(id: string): Promise<User | null>;
+  save(user: User): Promise<void>;
+}
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/sql/SqlClient.ts" kind="client">
+
+Узкий интерфейс SQL-драйвера: один метод `query`. DAO зависит от него, а не от конкретной библиотеки. Строка подключения сюда не попадает: клиент уже создан и подключён.
+
+```ts role="d"
+// Узкий порт драйвера: DAO нужен только query.
+export interface SqlClient {
+  query<T>(sql: string, params: unknown[]): Promise<T[]>;
+}
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/sql/UserRow.ts" kind="schema">
+
+Форма строки таблицы `users` с колонками в snake_case. Это язык хранилища, а не домена.
+
+```ts role="c"
+// Форма данных в таблице: snake_case, как колонки.
+export type UserRow = {
+  id: string;
+  email: string;
+  is_active: boolean;
+  created_at: Date;
+};
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/sql/SqlUserDao.ts" kind="dao">
+
+SQL-запросы и строки таблицы. Метод `findById` возвращает `UserRow`, а не `User`. Имя таблицы `users` это часть схемы и живёт в SQL-тексте: оно одинаково во всех окружениях, поэтому в config его нет.
+
+```ts role="c"
+import type { SqlClient } from './SqlClient';
+import type { UserRow } from './UserRow';
+
+// DAO: SQL-запросы и строки таблицы. Ничего о User и бизнес-правилах.
+export class SqlUserDao {
+  private readonly db: SqlClient;
+
+  constructor(db: SqlClient) {
+    this.db = db;
+  }
+
+  async findById(id: string): Promise<UserRow | null> {
+    const rows = await this.db.query<UserRow>('SELECT * FROM users WHERE id = $1', [id]);
+    return rows[0] ?? null;
+  }
+
+  async upsert(row: UserRow): Promise<void> {
+    await this.db.query(
+      `INSERT INTO users (id, email, is_active, created_at) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, is_active = EXCLUDED.is_active`,
+      [row.id, row.email, row.is_active, row.created_at],
+    );
+  }
+}
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/sql/SqlUserMapper.ts" kind="mapper">
+
+Единственное место, где `UserRow` превращается в `User` и обратно. Если колонка переименуется, правка будет здесь.
+
+```ts role="a"
+import { User } from '../../../domain/entities/User';
+import type { UserRow } from './UserRow';
+
+// Mapper: единственное место, где snake_case строка превращается в User и обратно.
+export const SqlUserMapper = {
+  toDomain(row: UserRow): User {
+    return new User(row.id, row.email, row.is_active, row.created_at);
+  },
+  toPersistence(user: User): UserRow {
+    return { id: user.id, email: user.email, is_active: user.isActive, created_at: user.createdAt };
+  },
+};
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/sql/SqlUserRepository.ts" kind="repository">
+
+Реализует port `UserRepository`. Получает у DAO строку, превращает её mapper-ом в `User` и отдаёт домену.
+
+```ts role="a"
+import type { User } from '../../../domain/entities/User';
+import type { UserRepository } from '../../../domain/repositories/UserRepository';
+import type { SqlUserDao } from './SqlUserDao';
+import { SqlUserMapper } from './SqlUserMapper';
+
+// Repository: реализует port domain, работает с User. Данные берёт у DAO.
+export class SqlUserRepository implements UserRepository {
+  private readonly dao: SqlUserDao;
+
+  constructor(dao: SqlUserDao) {
+    this.dao = dao;
+  }
+
+  async findById(id: string): Promise<User | null> {
+    const row = await this.dao.findById(id);
+    return row ? SqlUserMapper.toDomain(row) : null;
+  }
+
+  async save(user: User): Promise<void> {
+    await this.dao.upsert(SqlUserMapper.toPersistence(user));
+  }
+}
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/mongo/MongoUserDao.ts" kind="dao">
+
+DAO для MongoDB. Работает с коллекцией, которую ему передали, и не знает её имя. Имя коллекции в разных окружениях разное (например, с префиксом), поэтому оно приходит из config через composition root.
+
+```ts role="c"
+// Узкий порт коллекции. Какая это коллекция, DAO не знает: её выбрали снаружи.
+export interface DocumentCollection<T> {
+  findOne(filter: { _id: string }): Promise<T | null>;
+  replaceOne(filter: { _id: string }, doc: T, options: { upsert: boolean }): Promise<unknown>;
+}
+
+export type UserDocument = {
+  _id: string;
+  email: string;
+  isActive: boolean;
+  createdAt: Date;
+};
+
+export class MongoUserDao {
+  private readonly users: DocumentCollection<UserDocument>;
+
+  constructor(users: DocumentCollection<UserDocument>) {
+    this.users = users;
+  }
+
+  findById(id: string): Promise<UserDocument | null> {
+    return this.users.findOne({ _id: id });
+  }
+
+  async upsert(doc: UserDocument): Promise<void> {
+    await this.users.replaceOne({ _id: doc._id }, doc, { upsert: true });
+  }
+}
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/mongo/MongoUserRepository.ts" kind="repository">
+
+Тот же port, другая реализация. Здесь mapping написан прямо в repository, потому что он занимает две строки. Когда он вырастет, его выносят в `MongoUserMapper`, как в SQL-ветке.
+
+```ts role="a"
+import { User } from '../../../domain/entities/User';
+import type { UserRepository } from '../../../domain/repositories/UserRepository';
+import type { MongoUserDao } from './MongoUserDao';
+
+export class MongoUserRepository implements UserRepository {
+  private readonly dao: MongoUserDao;
+
+  constructor(dao: MongoUserDao) {
+    this.dao = dao;
+  }
+
+  async findById(id: string): Promise<User | null> {
+    const doc = await this.dao.findById(id);
+    return doc ? new User(doc._id, doc.email, doc.isActive, doc.createdAt) : null;
+  }
+
+  async save(user: User): Promise<void> {
+    await this.dao.upsert({
+      _id: user.id,
+      email: user.email,
+      isActive: user.isActive,
+      createdAt: user.createdAt,
+    });
+  }
+}
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/redis/RedisUserDao.ts" kind="dao">
+
+DAO для Redis. Ключ `user:<id>` и формат JSON принадлежат DAO. А TTL (сколько живёт запись) DAO получает в конструкторе: это настройка деплоя, а не свойство кода.
+
+```ts role="c"
+export interface KeyValueClient {
+  get(key: string): Promise<string | null>;
+  set(key: string, value: string, ttlSeconds: number): Promise<void>;
+  del(key: string): Promise<void>;
+}
+
+// Форма данных в Redis: JSON-строка. Даты в JSON становятся строками.
+export type UserCache = { id: string; email: string; isActive: boolean; createdAt: string };
+
+export class RedisUserDao {
+  private readonly redis: KeyValueClient;
+  private readonly ttlSeconds: number;
+
+  // TTL не зашит в DAO: его передали снаружи.
+  constructor(redis: KeyValueClient, ttlSeconds: number) {
+    this.redis = redis;
+    this.ttlSeconds = ttlSeconds;
+  }
+
+  async findById(id: string): Promise<UserCache | null> {
+    const raw = await this.redis.get(`user:${id}`);
+    return raw ? (JSON.parse(raw) as UserCache) : null;
+  }
+
+  async put(entry: UserCache): Promise<void> {
+    await this.redis.set(`user:${entry.id}`, JSON.stringify(entry), this.ttlSeconds);
+  }
+
+  async evict(id: string): Promise<void> {
+    await this.redis.del(`user:${id}`);
+  }
+}
+```
+
+</File>
+
+<File path="src/infrastructure/persistence/redis/CachedUserRepository.ts" kind="repository">
+
+Decorator над другим `UserRepository`. Домен не видит, что перед базой появился кэш. Запись в базу сбрасывает кэш, чтобы следующее чтение взяло свежие данные.
+
+```ts role="a"
+import { User } from '../../../domain/entities/User';
+import type { UserRepository } from '../../../domain/repositories/UserRepository';
+import type { RedisUserDao } from './RedisUserDao';
+
+// Тот же port UserRepository: домен не замечает, что перед базой стоит кэш.
+export class CachedUserRepository implements UserRepository {
+  private readonly source: UserRepository;
+  private readonly cache: RedisUserDao;
+
+  constructor(source: UserRepository, cache: RedisUserDao) {
+    this.source = source;
+    this.cache = cache;
+  }
+
+  async findById(id: string): Promise<User | null> {
+    const hit = await this.cache.findById(id);
+    if (hit) return new User(hit.id, hit.email, hit.isActive, new Date(hit.createdAt));
+
+    const user = await this.source.findById(id);
+    if (user) {
+      await this.cache.put({
+        id: user.id,
+        email: user.email,
+        isActive: user.isActive,
+        createdAt: user.createdAt.toISOString(),
+      });
+    }
+    return user;
+  }
+
+  async save(user: User): Promise<void> {
+    await this.source.save(user);
+    await this.cache.evict(user.id); // кэш устарел, следующее чтение возьмёт свежее из базы
+  }
+}
+```
+
+</File>
+
+<File path="src/infrastructure/main/config.ts" kind="config" side="config">
+
+Единственный файл, который читает окружение (`env`). Проверяет значения и отдаёт типизированный объект. Строки подключения, имя коллекции и TTL возникают здесь.
+
+```ts role="f"
+export type PersistenceConfig = {
+  storage: 'sql' | 'mongo';
+  postgresUrl: string; // строка подключения к Postgres
+  mongoUrl: string; // строка подключения к Mongo
+  redisUrl: string; // строка подключения к Redis
+  mongoUsersCollection: string; // имя коллекции, в окружениях оно разное
+  userCacheTtlSeconds: number; // сколько живёт запись в кэше
+};
+
+// Единственное место, где читается окружение. Остальной код получает готовый объект.
+export function readPersistenceConfig(env: Record<string, string | undefined>): PersistenceConfig {
+  const storage = env.USERS_STORAGE ?? 'sql';
+  if (storage !== 'sql' && storage !== 'mongo') throw new Error(`Unknown USERS_STORAGE: ${storage}`);
+  const postgresUrl = env.POSTGRES_URL;
+  if (!postgresUrl) throw new Error('POSTGRES_URL is required');
+  return {
+    storage,
+    postgresUrl,
+    mongoUrl: env.MONGO_URL ?? 'mongodb://localhost:27017/app',
+    redisUrl: env.REDIS_URL ?? 'redis://localhost:6379',
+    mongoUsersCollection: env.MONGO_USERS_COLLECTION ?? 'users',
+    userCacheTtlSeconds: Number(env.USER_CACHE_TTL_SECONDS ?? 60),
+  };
+}
+```
+
+</File>
+
+<File path="src/infrastructure/main/compositionRoot.ts" kind="root" side="config">
+
+Composition root: собирает граф объектов. Берёт значения из config и передаёт их в конструкторы DAO. Домен получает готовый `UserRepository` и не знает, какой он внутри.
+
+```ts role="f"
+import type { UserRepository } from '../../domain/repositories/UserRepository';
+import { MongoUserDao, type DocumentCollection, type UserDocument } from '../persistence/mongo/MongoUserDao';
+import { MongoUserRepository } from '../persistence/mongo/MongoUserRepository';
+import { CachedUserRepository } from '../persistence/redis/CachedUserRepository';
+import { RedisUserDao, type KeyValueClient } from '../persistence/redis/RedisUserDao';
+import type { SqlClient } from '../persistence/sql/SqlClient';
+import { SqlUserDao } from '../persistence/sql/SqlUserDao';
+import { SqlUserRepository } from '../persistence/sql/SqlUserRepository';
+import type { PersistenceConfig } from './config';
+
+// Готовые клиенты драйверов. Их создал createClients по строкам подключения из config.
+export type Clients = {
+  sql: SqlClient;
+  mongoCollection(name: string): DocumentCollection<UserDocument>;
+  redis: KeyValueClient;
+};
+
+export function createUserRepository(config: PersistenceConfig, clients: Clients): UserRepository {
+  // Здесь значения config превращаются в аргументы конструкторов.
+  const source: UserRepository =
+    config.storage === 'mongo'
+      ? new MongoUserRepository(new MongoUserDao(clients.mongoCollection(config.mongoUsersCollection)))
+      : new SqlUserRepository(new SqlUserDao(clients.sql));
+
+  const cache = new RedisUserDao(clients.redis, config.userCacheTtlSeconds);
+  return new CachedUserRepository(source, cache);
+}
+```
+
+</File>
+
+<File path="src/infrastructure/main/createClients.ts" kind="drivers" side="config">
+
+Единственный файл, который импортирует драйверы `pg`, `mongodb` и `ioredis`. Строки подключения из config используются только здесь. Этот файл не запускался: ему нужны живые базы, остальной код проверен запуском с тестовыми клиентами.
+
+```ts role="f"
+import { MongoClient } from 'mongodb';
+import { Pool } from 'pg';
+import Redis from 'ioredis';
+import type { UserDocument } from '../persistence/mongo/MongoUserDao';
+import type { Clients } from './compositionRoot';
+import type { PersistenceConfig } from './config';
+
+// Единственный файл, который импортирует драйверы. Строки подключения нужны только здесь.
+export async function createClients(config: PersistenceConfig): Promise<Clients> {
+  const pool = new Pool({ connectionString: config.postgresUrl });
+  const mongo = await new MongoClient(config.mongoUrl).connect();
+  const redis = new Redis(config.redisUrl);
+
+  return {
+    sql: {
+      async query<T>(sql: string, params: unknown[]): Promise<T[]> {
+        const result = await pool.query(sql, params);
+        return result.rows as T[];
+      },
+    },
+    mongoCollection(name) {
+      const users = mongo.db().collection<UserDocument>(name);
+      return {
+        findOne: (filter) => users.findOne(filter),
+        replaceOne: (filter, doc, options) => users.replaceOne(filter, doc, options),
+      };
+    },
+    redis: {
+      get: (key) => redis.get(key),
+      async set(key, value, ttlSeconds) {
+        await redis.set(key, value, 'EX', ttlSeconds);
+      },
+      async del(key) {
+        await redis.del(key);
+      },
+    },
+  };
+}
+```
+
+</File>
+
+</Files>
+
+Результаты запуска `demo` с тестовыми клиентами вместо драйверов:
+
+- Первое чтение после записи идёт в SQL, потому что запись сбросила кэш.
+- Второе чтение не обращается к SQL вообще: пользователь взят из Redis.
+- TTL в записи кэша равен 120, как задано в `USER_CACHE_TTL_SECONDS`.
+- Деактивация и повторное сохранение снова сбрасывают кэш, и чтение возвращает `isActive: false`.
+- При `USERS_STORAGE=mongo` composition root выбирает коллекцию `staging_users` из config.
+- Без `POSTGRES_URL` `readPersistenceConfig` бросает ошибку при старте, а не при первом запросе.
+
+## Где живёт конфигурация
+
+Конфигурация это значения, которые различаются между окружениями или деплоями, а не между версиями кода. В слоях Repository она встречается в трёх видах.
+
+| Значение | Где используется | Кто его читает |
+| --- | --- | --- |
+| Строка подключения (`POSTGRES_URL`, `MONGO_URL`, `REDIS_URL`) | Client, то есть драйвер | `config.ts`, потом `createClients` |
+| Имя коллекции (`MONGO_USERS_COLLECTION`) | `MongoUserDao` через переданную коллекцию | `config.ts`, потом composition root |
+| TTL кэша (`USER_CACHE_TTL_SECONDS`) | `RedisUserDao` | `config.ts`, потом composition root |
+| Имя таблицы `users`, ключ `user:<id>`, форма документа | DAO | Не config: это часть кода и схемы, она одинакова везде |
+
+Все значения проходят один путь: окружение, потом `readPersistenceConfig`, потом composition root, потом конструкторы. DAO читает только то, что ему передали.
+
+<Cols>
+
+```ts cap="Так не делают: DAO читает окружение сам" role="c"
+class RedisUserDao {
+  async put(entry: UserCache) {
+    // Скрытая зависимость: тест должен подменять process.env,
+    // а ошибка в имени переменной видна только при первой записи.
+    const ttl = Number(process.env.USER_CACHE_TTL_SECONDS ?? 60);
+    await this.redis.set(`user:${entry.id}`, JSON.stringify(entry), ttl);
+  }
+}
+```
+
+```ts cap="Так делают: значение приходит в конструктор" role="c"
+class RedisUserDao {
+  private readonly ttlSeconds: number;
+  constructor(redis: KeyValueClient, ttlSeconds: number) {
+    this.ttlSeconds = ttlSeconds;
+  }
+
+  async put(entry: UserCache) {
+    await this.redis.set(`user:${entry.id}`, JSON.stringify(entry), this.ttlSeconds);
+  }
+}
+```
+
+</Cols>
+
+Почему именно так:
+
+- DAO, который читает `process.env`, нельзя проверить без подмены окружения. DAO с TTL в конструкторе проверяется обычным вызовом `new RedisUserDao(fake, 1)`.
+- Если неверное значение обнаруживается в `readPersistenceConfig`, приложение падает при старте, а не при первой записи в кэш посреди работы.
+- Список всех настроек хранилищ лежит в одном файле, а не разбросан по DAO.
+- Тот же принцип относится к любому слою: окружение читается в одной точке, остальные получают значения аргументами.
+
+Как конфигурация проходит через всё приложение, а не только через слой данных, описано в <PageLink to="computer-science/software-architecture/axes/config" />. Сам composition root разобран в <PageLink to="computer-science/software-architecture/structure/entry-point" />.
+
+## Итог
+
+<Summary title="Repository Architecture">
+<span data-role="b">Домен объявляет port `UserRepository` и работает с `User`.</span> <span data-role="a">Repository реализует port и переводит данные хранилища в `User` через mapper.</span> <span data-role="c">DAO читает и пишет данные в форме хранилища и не знает бизнес-правил.</span> <span data-role="d">Client скрывает драйвер за узким интерфейсом.</span> <span data-role="f">Конфигурация (строки подключения, имена коллекций, TTL) читается один раз в config и попадает в DAO и клиентов через конструкторы из composition root.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Repository и DAO это одно и то же.">
+
+DAO говорит на языке хранилища и возвращает строки или документы. Repository говорит на языке домена и возвращает entity. В маленьком приложении их можно слить, но тогда запросы, формат хранения и перевод в домен живут в одном классе.
+
+</Toggle>
+<Toggle title="Model из mongoose это слой архитектуры.">
+
+Model это артефакт инструмента, внутри которого вместе работают driver, DAO, repository и часть домена. Для архитектуры он не слой, а готовый набор нескольких слоёв.
+
+</Toggle>
+<Toggle title="Каждому DAO можно читать свою настройку из process.env.">
+
+Тогда настройки разбросаны по коду, тесты подменяют окружение, а ошибка в значении видна только при первом вызове. Окружение читается в одном месте, остальные получают значения аргументами.
+
+</Toggle>
+<Toggle title="Если хранилище одно, нужны все слои.">
+
+Для маленького приложения с одним хранилищем и неизменной схемой хватает Repository над драйвером или над ORM. Нижние слои вводят, когда схема, запросы или драйвер должны меняться отдельно.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="repository">A class that gives the domain a collection-like interface to entities and hides where and how they are stored.</Term>
+<Term name="DAO">Data Access Object. A class that performs concrete reads and writes in one storage and returns data in the storage's own shape.</Term>
+<Term name="port">An interface that the domain defines for something it needs from the outside world. Infrastructure implements it.</Term>
+<Term name="mapper">Code that converts the storage shape of data into an entity and back.</Term>
+<Term name="client">A thin adapter over a driver library that exposes only the calls a DAO needs.</Term>
+<Term name="entity">A domain object with identity and rules, independent of any storage.</Term>
+<Term name="composition root">The single place where objects are created and wired together. Config values become constructor arguments here.</Term>
+<Term name="config">Values that differ between environments, such as connection strings, collection names and TTL. Read once at startup.</Term>
+<Term name="TTL">Time to live. How long a cache entry stays valid before storage drops it.</Term>
+<Term name="decorator">A class that implements the same interface as another and adds behaviour around it, such as caching.</Term>
+</Glossary>

@@ -1,0 +1,462 @@
+---
+title: Ось конфигурации
+icon: 🎚️
+order: 20
+status: draft
+description: "Конфигурация как отдельная ось архитектуры: измерения (время связывания, область, секретность, кто меняет), чтение один раз на краю, проверка при старте, срезы по слоям и внедрение через composition root."
+legend:
+  - role: a
+    label: Composition root и загрузка
+  - role: d
+    label: Transport и API
+  - role: e
+    label: Repository и кэш
+  - role: c
+    label: UI и feature flags
+  - role: f
+    label: Вывод
+---
+
+Конфигурация это значения, которые отличаются между запусками одного и того же кода: адрес API в staging и production, время жизни кэша, включённая функция для части пользователей, цвета и логотип для разных клиентов. Код один, значения разные.
+
+Обычно конфигурацию не проектируют: `import.meta.env.VITE_API_URL` читают там, где понадобилось, `process.env.CACHE_TTL` разбирают внутри DAO, а флаг функции проверяют прямо в компоненте. Через год адрес API читается в семи местах, тест не может подменить таймаут, а опечатка в переменной окружения проявляется через час после выкладки, на первом запросе. Причина та же, что у ошибок: конфигурация проходит через все слои, но у неё нет своей модели. Если считать её отдельной осью (<PageLink to="computer-science/software-architecture/axes" />), её проектируют один раз и внедряют в каждый слой срезом.
+
+## Что считать конфигурацией
+
+Три вида значений легко перепутать:
+
+| Вид | Меняется | Кто меняет | Где живёт | Пример |
+| --- | --- | --- | --- | --- |
+| Константа | никогда между окружениями | разработчик коммитом | код | имя таблицы `users`, формат даты в API |
+| Конфигурация | между окружениями, клиентами, выкладками | DevOps, продукт | окружение, файл, сервис настроек | base URL, TTL кэша, feature flag |
+| Пользовательские настройки | по желанию пользователя | пользователь, администратор | база данных | язык интерфейса, поля формы в CRM |
+
+Если значение одинаково во всех окружениях, это константа, и выносить её в конфигурацию значит добавить настройку, которую никто не меняет, но все должны знать. Пользовательские настройки это данные домена: их хранят в базе, и они относятся к характеристике configurability (<PageLink to="computer-science/software-architecture/characteristics" />), а не к конфигурации развёртывания.
+
+## Измерения оси
+
+Как у ошибки, у конфигурационного значения несколько независимых измерений. От них зависит, где значение читать и как его доставлять.
+
+<Tabs>
+<Tab label="Время связывания">
+
+Когда значение становится известно коду:
+
+- **Build time**: подставляется сборщиком. `import.meta.env.VITE_API_URL` в Vite превращается в строку внутри бандла. Чтобы изменить, нужна новая сборка.
+- **Start time**: читается при запуске процесса или загрузке страницы. Переменные окружения сервера, файл `/config.json`, который фронтенд загружает до старта приложения.
+- **Runtime**: меняется во время работы. Feature flags из сервиса настроек, настройки клиента в multi-tenant приложении. Код должен подписываться на изменения.
+
+Чем позже связывание, тем гибче система и тем сложнее код: значение может поменяться, пока оно используется.
+
+</Tab>
+<Tab label="Область">
+
+Для кого значение одно и то же:
+
+- **Приложение**: одно на все окружения (почти всегда это константа).
+- **Окружение**: dev, staging, production. Base URL, ключи сервисов, уровень логов.
+- **Клиент (tenant)**: в white-label и multi-tenant продуктах. Логотип, цвета, включённые модули, лимиты тарифа.
+- **Пользователь или сегмент**: постепенная выкладка, A/B-тест.
+
+</Tab>
+<Tab label="Секретность">
+
+- **Публичное**: можно отдать в браузер. Base URL, публичный ключ аналитики, feature flags.
+- **Секретное**: только на сервере. Ключи платёжного сервиса, пароль базы, токены других сервисов.
+
+Всё, что попало в бандл фронтенда, публично: его видно в DevTools. Поэтому сборщики пропускают в клиент только переменные с префиксом (`VITE_`, `NEXT_PUBLIC_`), и секрет с таким префиксом это утечка, а не настройка.
+
+</Tab>
+<Tab label="Кто меняет">
+
+- **Разработчик**: значения по умолчанию в коде.
+- **DevOps**: переменные окружения и файлы при выкладке.
+- **Продукт**: feature flags и эксперименты в сервисе настроек, без выкладки.
+- **Администратор клиента**: настройки tenant'а.
+
+От того, кто меняет, зависит, нужна ли проверка значения при старте (DevOps ошибается в опечатках) и аудит изменений (продукт выключил функцию в production).
+
+</Tab>
+</Tabs>
+
+## Факты и решения
+
+Правило с оси ошибок работает и здесь. Значение конфигурации это **факт**: `FEATURE_NEW_CHECKOUT=true`, `CACHE_TTL=120`. **Решение** на основе факта принимает слой, который за него отвечает: показать ли этому пользователю новую корзину, кэшировать ли этот ответ. Факты читаются в одном месте и приходят в слои готовыми; решения вычисляются функциями внутри слоёв.
+
+Флаг функции особенно часто нарушает правило. Если компонент сам читает флаг и сам решает, условие `if (flags.newCheckout && user.plan === 'pro' && !isMobile)` расползается по UI. Если решение вынесено в функцию политики (`checkoutVariant(flags, user)`), условие живёт в одном месте, а компонент получает готовый ответ.
+
+## Слои и их срезы
+
+Каждый слой получает только тот срез конфигурации, который ему нужен. Transport не знает про feature flags, UI не знает про таймауты. Это Interface Segregation Principle, применённый к настройкам.
+
+<Figure caption="Источники читаются один раз в composition root, слои получают свои срезы через параметры">
+<svg viewBox="0 0 560 400" width="560" height="400" role="img" aria-label="Env, файл и сервис настроек идут в loadConfig, оттуда срезы в Transport, Repository, Domain policy и UI">
+  <g font-size="13">
+    <rect x="10" y="14" width="160" height="40" rx="8" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="2" />
+    <text x="90" y="39" text-anchor="middle" fill="currentColor">env / .env</text>
+    <rect x="200" y="14" width="160" height="40" rx="8" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="2" />
+    <text x="280" y="39" text-anchor="middle" fill="currentColor">/config.json</text>
+    <rect x="390" y="14" width="160" height="40" rx="8" fill="var(--surface)" stroke="var(--border-strong)" stroke-width="2" />
+    <text x="470" y="39" text-anchor="middle" fill="currentColor">flags service</text>
+    <rect x="110" y="96" width="340" height="70" rx="10" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+    <text x="280" y="122" text-anchor="middle" fill="currentColor" font-weight="700">Composition root: loadConfig()</text>
+    <text x="280" y="146" text-anchor="middle" fill="var(--text-muted)">читает, проверяет, падает при старте</text>
+    <rect x="10" y="230" width="128" height="64" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+    <text x="74" y="256" text-anchor="middle" fill="currentColor" font-weight="700">Transport</text>
+    <text x="74" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="12">baseUrl, timeout</text>
+    <rect x="148" y="230" width="128" height="64" rx="8" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="2" />
+    <text x="212" y="256" text-anchor="middle" fill="currentColor" font-weight="700">Repository</text>
+    <text x="212" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="12">TTL, имена</text>
+    <rect x="286" y="230" width="128" height="64" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+    <text x="350" y="256" text-anchor="middle" fill="currentColor" font-weight="700">Policy</text>
+    <text x="350" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="12">лимиты, правила</text>
+    <rect x="424" y="230" width="128" height="64" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+    <text x="488" y="256" text-anchor="middle" fill="currentColor" font-weight="700">UI</text>
+    <text x="488" y="278" text-anchor="middle" fill="var(--text-muted)" font-size="12">flags, тема</text>
+    <text x="280" y="340" text-anchor="middle" fill="currentColor">Никто ниже composition root не читает</text>
+    <text x="280" y="362" text-anchor="middle" fill="currentColor">process.env и import.meta.env</text>
+  </g>
+  <g stroke="currentColor" stroke-width="1.5" fill="none">
+    <path d="M90 54 L200 96 M280 54 V96 M470 54 L360 96" />
+    <path d="M160 166 L74 230 M240 166 L212 230 M320 166 L350 230 M400 166 L488 230" stroke-dasharray="5 4" />
+  </g>
+</svg>
+</Figure>
+
+| Слой | Срез | Чего не знает |
+| --- | --- | --- |
+| Transport / Driver | base URL, timeout, заголовки, функция получения токена | фичи, флаги |
+| API client / Gateway | политика повторов, версия API | откуда взялся base URL |
+| Repository / DAO | TTL кэша, имя коллекции или bucket, размер пачки | строку подключения (её использует только фабрика клиента) |
+| Domain policy | лимиты и пороги, если они меняются без выкладки | источник значения |
+| UI | feature flags, тема, язык по умолчанию | всё остальное |
+
+Страницы <PageLink to="computer-science/software-architecture/applied/api" /> и <PageLink to="computer-science/software-architecture/applied/repository" /> показывают эти срезы в коде своих слоёв.
+
+## Код: один раз на краю
+
+Конфигурация читается в одном месте, проверяется при старте и превращается в типизированный объект. Дальше она ходит только параметрами.
+
+<Files>
+
+<FileKind name="root" title="composition root">
+
+**Composition root** это единственное место, где модули встречаются с конкретными реализациями и с конфигурацией (<PageLink to="computer-science/software-architecture/structure/entry-point" />).
+
+</FileKind>
+
+<FileKind name="layer" title="слой">
+
+**Слой** получает свой срез конфигурации параметром конструктора или фабрики и не знает, откуда он взялся.
+
+</FileKind>
+
+<File path="config/loadConfig.ts" kind="root" side="config">
+
+Источники читаются один раз. Каждое значение проверяется: опечатка в переменной окружения роняет запуск, а не первый запрос через час.
+
+```ts role="a"
+type Env = Record<string, string | undefined>
+
+export interface AppConfig {
+  http: { baseUrl: string; timeoutMs: number }
+  cache: { ttlSeconds: number }
+  features: { newCheckout: boolean }
+}
+
+class ConfigError extends Error {}
+
+function required(env: Env, key: string): string {
+  const value = env[key]
+  if (!value) throw new ConfigError(`${key} is required`)
+  return value
+}
+
+function int(env: Env, key: string, fallback: number): number {
+  const raw = env[key]
+  if (raw === undefined) return fallback
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n <= 0) throw new ConfigError(`${key} must be a positive integer, got "${raw}"`)
+  return n
+}
+
+export function loadConfig(env: Env): AppConfig {
+  return {
+    // new URL проверяет формат; путь /v1 сохраняется, завершающий слэш убирается
+    http: { baseUrl: new URL(required(env, 'API_URL')).href.replace(/\/$/, ''), timeoutMs: int(env, 'API_TIMEOUT_MS', 10_000) },
+    cache: { ttlSeconds: int(env, 'CACHE_TTL', 60) },
+    features: { newCheckout: env.FEATURE_NEW_CHECKOUT === 'true' },
+  }
+}
+```
+
+</File>
+
+<File path="shared/api/HttpDriver.ts" kind="layer">
+
+Transport получает только `http`-срез.
+
+```ts role="d"
+import type { AppConfig } from '@/config/loadConfig'
+
+export class HttpDriver {
+  private readonly cfg: AppConfig['http']
+  constructor(cfg: AppConfig['http']) {
+    this.cfg = cfg
+  }
+  url(path: string) {
+    return `${this.cfg.baseUrl}${path} (timeout ${this.cfg.timeoutMs} ms)`
+  }
+}
+```
+
+</File>
+
+<File path="entities/post/CachedPosts.ts" kind="layer">
+
+Repository получает driver и `cache`-срез. Он не знает ни base URL, ни флагов.
+
+```ts role="e"
+import type { AppConfig } from '@/config/loadConfig'
+import type { HttpDriver } from '@/shared/api/HttpDriver'
+
+export class CachedPosts {
+  private readonly driver: HttpDriver
+  private readonly cfg: AppConfig['cache']
+  constructor(driver: HttpDriver, cfg: AppConfig['cache']) {
+    this.driver = driver
+    this.cfg = cfg
+  }
+  describe() {
+    return `GET ${this.driver.url('/posts')}, cache ${this.cfg.ttlSeconds} s`
+  }
+}
+```
+
+</File>
+
+<File path="features/checkout/checkoutVariant.ts" kind="layer">
+
+Решение на основе флага вынесено в функцию политики: компонент получает готовый ответ.
+
+```ts role="c"
+import type { AppConfig } from '@/config/loadConfig'
+
+export function checkoutVariant(features: AppConfig['features']): 'new' | 'old' {
+  return features.newCheckout ? 'new' : 'old'
+}
+```
+
+</File>
+
+<File path="app/createApp.ts" kind="root">
+
+Composition root: конфигурация встречается с реализациями. Тест вызывает тот же `createApp` со своим `env`.
+
+```ts role="a"
+import { loadConfig, type Env } from '@/config/loadConfig'
+import { HttpDriver } from '@/shared/api/HttpDriver'
+import { CachedPosts } from '@/entities/post/CachedPosts'
+import { checkoutVariant } from '@/features/checkout/checkoutVariant'
+
+export function createApp(env: Env) {
+  const config = loadConfig(env) // fail fast
+  const driver = new HttpDriver(config.http)
+  return { posts: new CachedPosts(driver, config.cache), checkout: checkoutVariant(config.features) }
+}
+
+const app = createApp({ API_URL: 'https://api.example.com/v1', CACHE_TTL: '120', FEATURE_NEW_CHECKOUT: 'true' })
+console.log(app.posts.describe()) // GET https://api.example.com/v1/posts (timeout 10000 ms), cache 120 s
+console.log(app.checkout) // new
+
+try {
+  createApp({ API_URL: 'https://api.example.com', CACHE_TTL: '2m' })
+} catch (e) {
+  console.log((e as Error).message) // CACHE_TTL must be a positive integer, got "2m"
+}
+```
+
+</File>
+
+</Files>
+
+Во фронтенде срез для UI обычно приходит через React Context, который заполняет composition root приложения (`main.tsx`). Context здесь такой же способ внедрения, как параметр конструктора: компонент не импортирует конфигурацию, а получает её от провайдера, и тест или Storybook подставляет свой.
+
+## Способы доставки
+
+<Tabs>
+<Tab label="Параметры (DI)">
+
+Срез передаётся в конструктор или фабрику. Зависимость видна в сигнатуре, тест передаёт своё значение.
+
+```ts role="d"
+const driver = new HttpDriver({ baseUrl: 'http://localhost:4000', timeoutMs: 500 })
+```
+
+Это основной способ для всех слоёв ниже UI.
+
+</Tab>
+<Tab label="Context">
+
+Для дерева React: провайдер в корне, хук в компоненте.
+
+```tsx role="c"
+const FeaturesContext = createContext<AppConfig['features'] | null>(null)
+
+export function useFeatures() {
+  const features = useContext(FeaturesContext)
+  if (!features) throw new Error('FeaturesContext is missing')
+  return features
+}
+
+// main.tsx
+root.render(
+  <FeaturesContext.Provider value={config.features}>
+    <App />
+  </FeaturesContext.Provider>,
+)
+```
+
+</Tab>
+<Tab label="Чтение на месте">
+
+Так делать не стоит: модуль сам читает окружение.
+
+```ts role="e"
+export class CachedPosts {
+  // Скрытая зависимость: из сигнатуры её не видно, тест вынужден менять process.env
+  private ttl = Number(process.env.CACHE_TTL ?? 60) // "2m" молча станет NaN
+}
+```
+
+Три проблемы сразу: зависимость скрыта, значение не проверено и проявится NaN-ом в рантайме, а тесты меняют глобальное состояние и мешают друг другу.
+
+</Tab>
+<Tab label="Глобальный singleton">
+
+Модуль `config.ts` экспортирует готовый объект, и его импортируют все слои.
+
+```ts role="e"
+import { config } from '@/config' // каждый слой видит всю конфигурацию
+```
+
+Лучше чтения на месте (проверка в одном месте), но каждый слой видит всё, а подменить значение в тесте можно только моком модуля. Подходит для маленьких приложений.
+
+</Tab>
+</Tabs>
+
+## Сценарии
+
+<Toggles>
+<Toggle title="Одна сборка для всех окружений" sub="Build once, deploy many: start-time конфигурация вместо build-time">
+
+`import.meta.env` подставляется при сборке, поэтому бандл для staging нельзя выложить в production: в нём зашит адрес staging. Если нужна одна сборка, которую продвигают из окружения в окружение, конфигурация фронтенда читается при старте: сервер отдаёт `/config.json` (или вставляет `window.__CONFIG__` в HTML), а `main.tsx` загружает его до `createApp`. Тогда в production выкладывается ровно тот бандл, который прошёл проверку в staging.
+
+</Toggle>
+<Toggle title="Feature flags и постепенная выкладка" sub="Runtime-конфигурация, решение в функции политики">
+
+Флаг позволяет выложить код выключенным и включать его для доли пользователей. Флаг читается из сервиса настроек, приходит в UI через Context, а решение «показывать ли этому пользователю» принимает функция политики. Старые флаги удаляют: каждый живой флаг удваивает число путей в коде (conflict configurability и testability на <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" />).
+
+</Toggle>
+<Toggle title="Kill switch" sub="Выключить функцию в production без выкладки">
+
+Флаг, который отключает тяжёлую или рискованную функцию при аварии. Он должен работать, даже если сервис флагов недоступен: значение по умолчанию выбирают безопасным (функция выключена).
+
+</Toggle>
+<Toggle title="White-label и multi-tenant" sub="Конфигурация клиента как данные">
+
+Логотип, цвета, включённые модули и лимиты тарифа меняются по клиенту. Они приходят с сервера вместе с сессией и живут как данные: тема через CSS custom properties, модули через реестр маршрутов, лимиты через функции политики.
+
+</Toggle>
+<Toggle title="Тесты и Storybook" sub="Своя конфигурация через тот же composition root">
+
+Если конфигурация приходит параметрами, тест вызывает `createApp(testEnv)` и получает приложение с локальным API и коротким таймаутом. Storybook оборачивает компонент в провайдер с нужными флагами и показывает оба варианта рядом.
+
+</Toggle>
+<Toggle title="Секреты" sub="Только на сервере, никогда в бандле">
+
+Ключ платёжного сервиса нужен только серверу. Фронтенд вызывает свой backend (или BFF), который подставляет ключ. Если секрет понадобился в браузере, это сигнал, что операцию надо перенести на сервер.
+
+</Toggle>
+</Toggles>
+
+## Путь конфигурации при старте
+
+<Flow
+  lanes={[
+    { id: 's', label: 'Sources', where: 'env, /config.json, flags', role: 'f' },
+    { id: 'r', label: 'Composition root', where: 'loadConfig, createApp', role: 'a' },
+    { id: 'l', label: 'Layers', where: 'Transport, Repository', role: 'd' },
+    { id: 'u', label: 'UI', where: 'Context, policy', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'ok',
+      label: 'Нормальный старт',
+      steps: [
+        { lane: 's', t: 'read', h: 'Источники прочитаны', p: 'Переменные окружения сервера или <code>/config.json</code> для фронтенда.' },
+        { lane: 'r', t: 'loadConfig', h: 'Проверка и типизация', p: 'Строки превращаются в числа и URL, отсутствующие обязательные значения роняют старт.' },
+        { lane: 'r', t: 'createApp', h: 'Сборка объектов', p: 'Composition root создаёт driver, repositories и отдаёт каждому его срез.' },
+        { lane: 'l', t: 'constructor', h: 'Слои получили срезы', p: 'Driver знает base URL и timeout, repository знает TTL. Никто не читает окружение сам.' },
+        { lane: 'u', t: 'Provider', h: 'UI получил флаги', p: 'Флаги кладутся в Context, решения по ним принимают функции политики.' },
+      ],
+    },
+    {
+      id: 'bad',
+      label: 'Опечатка в CACHE_TTL',
+      steps: [
+        { lane: 's', t: 'CACHE_TTL=2m', h: 'Неверное значение', p: 'DevOps написал <code>2m</code> вместо числа секунд.' },
+        { lane: 'r', t: 'ConfigError', h: 'Fail fast', p: '<code>loadConfig</code> бросает <code>CACHE_TTL must be a positive integer, got "2m"</code>. Процесс не стартует, выкладка откатывается.' },
+        { lane: 'l', t: '—', h: 'Ни одного запроса с NaN', p: 'Без проверки TTL стал бы <code>NaN</code>, кэш перестал бы работать, и это заметили бы по нагрузке на базу.' },
+      ],
+    },
+  ]}
+/>
+
+## Почему это важно
+
+Конфигурация влияет сразу на несколько архитектурных характеристик:
+
+- **Deployability**: одна сборка для всех окружений и выкладка без пересборки возможны, только если конфигурация связывается при старте, а не при сборке.
+- **Testability**: тест подменяет конфигурацию параметром, без мока модулей и без глобального состояния.
+- **Security**: секреты отделены от публичных значений на уровне модели, а не на уровне внимательности.
+- **Reliability**: неверная конфигурация обнаруживается при старте, а не на первом запросе.
+- **Configurability**: продукт меняет поведение флагами без выкладки, но каждый флаг стоит testability, поэтому их число держат под контролем.
+
+## Итог
+
+<Summary title="Ось конфигурации">
+<span data-role="a">Конфигурация читается один раз, в composition root, проверяется при старте и превращается в типизированный объект.</span> <span data-role="d">Каждый слой получает только свой срез параметром</span> <span data-role="c">или через Context в UI,</span> и никто ниже composition root не читает окружение сам. Значения это факты, решения на их основе принимают функции политики. Измерения оси (время связывания, область, секретность, кто меняет) решают, где значение читать и как доставлять.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Всё, что может когда-нибудь поменяться, надо вынести в конфигурацию.">
+
+Каждая настройка умножает число комбинаций, которые надо проверять, и становится тем, что все должны знать. Значение, одинаковое во всех окружениях, это константа в коде.
+
+</Toggle>
+<Toggle title="Переменные окружения во фронтенде как на сервере.">
+
+`import.meta.env` подставляется при сборке и попадает в бандл. Это значит, что значение зашито в сборку и что оно публично. Для одной сборки на все окружения нужна загрузка при старте.
+
+</Toggle>
+<Toggle title="Feature flag это просто if в компоненте.">
+
+Флаг это факт, а решение показывать ли функцию зависит ещё от пользователя, тарифа и платформы. Если решение не вынесено в функцию политики, условие расползается по UI и его невозможно удалить целиком.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="configuration">Values that differ between runs of the same code: environments, tenants, deployments.</Term>
+<Term name="binding time">The moment a value becomes known to the code: build, start or runtime.</Term>
+<Term name="composition root">The single place where modules are wired with concrete implementations and configuration.</Term>
+<Term name="fail fast">Validate at startup so a bad value stops the process instead of breaking a request later.</Term>
+<Term name="feature flag">A runtime switch that enables code paths without a deploy.</Term>
+<Term name="kill switch">A flag that disables a risky feature in production during an incident.</Term>
+<Term name="build once, deploy many">Promote the same build artifact through all environments, injecting configuration at start time.</Term>
+</Glossary>

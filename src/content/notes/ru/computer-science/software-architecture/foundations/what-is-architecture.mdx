@@ -1,0 +1,1110 @@
+---
+title: Что такое архитектура
+icon: 📐
+order: 20
+status: draft
+description: "Архитектура по Clean Architecture Роберта Мартина. Бизнес-правила, веб и framework как детали, Screaming и Embedded Architecture, boundaries, partial boundaries и границы применимости."
+legend:
+  - role: a
+    label: "Ядро: Entity и Use Case"
+  - role: b
+    label: "Ports и контракты"
+  - role: c
+    label: "Adapters и детали"
+  - role: d
+    label: "Delivery и запуск"
+  - role: f
+    label: "Общее и вывод запуска"
+---
+
+> Software architecture is the art of drawing lines that are called boundaries. (Robert C. Martin, Clean Architecture)
+
+## Архитектура
+
+Архитектура определяет, что в системе является ядром (domain), что деталями (infrastructure), как они взаимодействуют и как разделены. Boundary отделяет то, что важно и должно жить долго, от того, что меняется и может быть заменено.
+
+У архитектуры две главные цели:
+
+- Показать, какие use cases реализует система.
+- Позволить откладывать технические решения: какая база, какой сервер, какой framework.
+
+Решение «MySQL или Postgres» должно приниматься позже, когда бизнес-логика уже написана и протестирована. Framework в этом смысле остаётся вариантом, который не нужно закрывать заранее.
+
+Из этого следует главное правило Clean Architecture: **зависимости в исходном коде направлены внутрь, к смыслу**. Бизнес не зависит от базы, база зависит от контрактов, которые определил бизнес. Остальные цели следуют из этого правила:
+
+- Важное не зависит от деталей (Dependency Rule).
+- Изменения во внешних частях не ломают ядро, поэтому система легко изменяется.
+- Компоненты взаимозаменяемы, как плагины.
+- Технические решения откладываются.
+- Смысл системы виден из структуры кода.
+- Система остаётся software, а не firmware: защита бизнес-правил от технических деталей даёт долгую жизнь.
+
+## Business Rules
+
+Программа это подробное описание политики, по которой входы превращаются в выходы. Всё, что она делает, автоматизирует решения, которые бизнес мог бы принимать вручную, будь то человек, программа или формула в Excel. Правила описывают, как бизнес зарабатывает или сохраняет деньги.
+
+Правило, без которого бизнес перестаёт существовать, называется **Critical Business Rule**. Правилу нужны данные (**Critical Business Data**): для процентов по кредиту это сумма, ставка и срок. Правило и данные всегда связаны, поэтому их объединяют в один объект, **Entity**. Entity выражает, что делает бизнес и по каким законам, и ничего не знает про базу, API и интерфейс.
+
+Одних Entity недостаточно. Есть ещё способы применения правил: порядок шагов, условия, входные и выходные данные. Это **Use Case**, он содержит **application-specific business rules**. Например, «кредит нельзя создать, пока не проверен рейтинг клиента» не экономическое правило, а правило работы программы: оно задаёт порядок действий.
+
+| | Entity | Use Case |
+| --- | --- | --- |
+| Что содержит | Critical Business Rules и Critical Business Data | Application-specific rules: порядок шагов, условия применения |
+| Пример | У читателя не больше трёх книг | Выдавать книгу только читателю с подтверждённой карточкой |
+| Зависит от | Ни от чего | Entity и ports |
+| Меняется | Редко, правило живёт и без программы | Чаще, под конкретное приложение |
+| Существует без программы | Да, библиотекарь соблюдает то же правило на бумаге | Нет |
+
+Между ними асимметрия зависимостей. Use Case зависит от Entity, потому что сценарий её использует. Entity не зависит от Use Case, потому что модель бизнеса не должна знать, как её применяют. Entity находится на высоком уровне: она живёт дольше и меняется реже. Use Case ближе к входам и выходам, поэтому ниже.
+
+Ещё ниже лежит IO: интерфейсы, базы, сети, файлы. Это способ общения с внешним миром, а не часть бизнес-логики.
+
+<Figure caption="Три уровня. Стрелки показывают зависимость в исходном коде">
+<svg viewBox="0 0 360 300" width="360" height="300" role="img" aria-label="Entity, Use Case и IO: зависимости направлены к Entity">
+  <defs>
+    <marker id="ly-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <rect x="70" y="10" width="280" height="70" rx="8" fill="var(--role-a)" fill-opacity="0.15" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="86" y="38" fill="currentColor" font-size="15" font-weight="700">Entity</text>
+  <text x="86" y="58" fill="var(--text-muted)" font-size="13">Critical Business Rules, меняются реже всего</text>
+  <rect x="70" y="110" width="280" height="70" rx="8" fill="var(--role-b)" fill-opacity="0.15" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="86" y="138" fill="currentColor" font-size="15" font-weight="700">Use Case</text>
+  <text x="86" y="158" fill="var(--text-muted)" font-size="13">Application-specific rules, чаще</text>
+  <rect x="70" y="210" width="280" height="70" rx="8" fill="var(--role-c)" fill-opacity="0.15" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="86" y="238" fill="currentColor" font-size="15" font-weight="700">IO</text>
+  <text x="86" y="258" fill="var(--text-muted)" font-size="13">UI, база, сеть, файлы, чаще всего</text>
+  <path d="M70 130H22V45H68" fill="none" stroke="currentColor" stroke-width="1.8" marker-end="url(#ly-arrow)"/>
+  <path d="M70 260H44V160H68" fill="none" stroke="currentColor" stroke-width="1.8" marker-end="url(#ly-arrow)"/>
+</svg>
+</Figure>
+
+В рантайме управление идёт в обратную сторону: запрос приходит из IO, проходит Use Case и доходит до Entity. Расхождение направления зависимости и направления управления возникает там, где Use Case должен вызвать IO, например сохранить результат. 
+
+Библиотека целиком: Entity и Use Case лежат в `core/`, ports там же, а всё, что зависит от среды, снаружи.
+
+<Files>
+
+<FileKind name="entity" title="Entity">
+
+**Entity** это Critical Business Rules вместе с Critical Business Data. Не знает ни о базе, ни о HTTP, ни о том, кто её вызвал.
+
+</FileKind>
+
+<FileKind name="port" title="Port">
+
+**Port** это интерфейс, который определяет ядро для общения с внешним миром. Контракт принадлежит ядру, реализация лежит снаружи.
+
+</FileKind>
+
+<FileKind name="use-case" title="Use Case">
+
+**Use Case** содержит application-specific rules: порядок шагов, проверки, вызовы Entity и ports. О способе доставки запроса он ничего не знает.
+
+</FileKind>
+
+<FileKind name="adapter" title="Adapter">
+
+**Adapter** реализует port через конкретную технологию: память, Postgres, почтовый сервис. Это деталь, которую можно заменить.
+
+</FileKind>
+
+<FileKind name="delivery" title="Delivery">
+
+**Delivery** это способ доставить запрос в Use Case: HTTP, консоль, очередь. Превращает внешний формат во вход Use Case и результат в ответ.
+
+</FileKind>
+
+<FileKind name="root" title="Composition root">
+
+**Composition root** это единственное место, где выбраны конкретные реализации и собран граф объектов.
+
+</FileKind>
+
+<File path="src/core/entities/Book.ts" kind="entity">
+
+Книга и то, кому она выдана.
+
+```ts role="a"
+// Critical Business Data
+export class Book {
+  readonly id: string
+  readonly title: string
+  borrowedBy: string | null = null
+
+  constructor(id: string, title: string) {
+    this.id = id
+    this.title = title
+  }
+}
+```
+
+</File>
+
+<File path="src/core/entities/Member.ts" kind="entity">
+
+Читатель и правило лимита. Правило живёт в Entity, поэтому работает одинаково из любого Use Case.
+
+```ts role="a"
+import type { Book } from './Book.ts'
+
+// Critical Business Rule: у читателя не больше трёх книг, одна книга у одного читателя
+export class Member {
+  static readonly LIMIT = 3
+
+  readonly id: string
+  readonly cardConfirmed: boolean
+  private loans: string[]
+
+  constructor(id: string, cardConfirmed: boolean, loans: string[] = []) {
+    this.id = id
+    this.cardConfirmed = cardConfirmed
+    this.loans = [...loans]
+  }
+
+  borrow(book: Book): void {
+    if (book.borrowedBy) throw new Error(`Book ${book.id} is already borrowed`)
+    if (this.loans.length >= Member.LIMIT) throw new Error(`Limit of ${Member.LIMIT} books reached`)
+    this.loans.push(book.id)
+    book.borrowedBy = this.id
+  }
+
+  get loanIds(): string[] {
+    return [...this.loans]
+  }
+}
+```
+
+</File>
+
+<File path="src/core/ports/Library.ts" kind="port">
+
+Два контракта: хранилище и уведомления. Оба определены в терминах ядра (`Member`, `Book`), а не базы или почтового сервиса.
+
+```ts role="b"
+import type { Book } from '../entities/Book.ts'
+import type { Member } from '../entities/Member.ts'
+
+export interface Library {
+  findMember(id: string): Promise<Member | undefined>
+  findBook(id: string): Promise<Book | undefined>
+  save(member: Member, book: Book): Promise<void>
+}
+
+export interface Notifier {
+  send(memberId: string, text: string): Promise<void>
+}
+```
+
+</File>
+
+<File path="src/core/use-cases/BorrowBook.ts" kind="use-case">
+
+Сценарий «выдать книгу». Проверка карточки это application-specific rule, лимит и занятость книги проверяет Entity.
+
+```ts role="a"
+import type { Library, Notifier } from '../ports/Library.ts'
+
+// Application-specific rule: выдача идёт только читателю с подтверждённой карточкой
+export class BorrowBook {
+  private library: Library
+  private notifier: Notifier
+
+  constructor(library: Library, notifier: Notifier) {
+    this.library = library
+    this.notifier = notifier
+  }
+
+  async execute(input: { memberId: string; bookId: string }) {
+    const member = await this.library.findMember(input.memberId)
+    const book = await this.library.findBook(input.bookId)
+    if (!member || !book) throw new Error('Member or book not found')
+    if (!member.cardConfirmed) throw new Error('Library card is not confirmed')
+
+    member.borrow(book) // бизнес-правило живёт в Entity
+    await this.library.save(member, book)
+    await this.notifier.send(member.id, `You borrowed "${book.title}"`)
+    return { bookId: book.id, loans: member.loanIds }
+  }
+}
+```
+
+</File>
+
+<File path="src/core/use-cases/BorrowBook.test.ts" kind="use-case">
+
+Тест без веб-сервера, базы и framework: вместо хранилища хватает `Map`.
+
+```ts role="f"
+import assert from 'node:assert/strict'
+import { BorrowBook } from './BorrowBook.ts'
+import { Book } from '../entities/Book.ts'
+import { Member } from '../entities/Member.ts'
+
+const sent: string[] = []
+const members = new Map([['m1', new Member('m1', true)]])
+const books = new Map([['b1', new Book('b1', 'Clean Architecture')]])
+const borrowBook = new BorrowBook(
+  { findMember: async (id) => members.get(id), findBook: async (id) => books.get(id), save: async () => {} },
+  { send: async (_id, text) => { sent.push(text) } },
+)
+
+const result = await borrowBook.execute({ memberId: 'm1', bookId: 'b1' })
+assert.deepEqual(result, { bookId: 'b1', loans: ['b1'] })
+assert.deepEqual(sent, ['You borrowed "Clean Architecture"'])
+console.log('ok') // ok
+```
+
+</File>
+
+<File path="src/infrastructure/InMemoryLibrary.ts" kind="adapter">
+
+Первая реализация портов: данные в памяти. Базу можно выбрать позже.
+
+```ts role="c"
+import type { Library, Notifier } from '../core/ports/Library.ts'
+import { Book } from '../core/entities/Book.ts'
+import { Member } from '../core/entities/Member.ts'
+
+export class InMemoryLibrary implements Library {
+  members = new Map<string, Member>([['m1', new Member('m1', true)], ['m2', new Member('m2', false)]])
+  books = new Map<string, Book>([['b1', new Book('b1', 'Clean Architecture')], ['b2', new Book('b2', 'Refactoring')]])
+
+  async findMember(id: string) { return this.members.get(id) }
+  async findBook(id: string) { return this.books.get(id) }
+  async save(member: Member, book: Book) {
+    this.members.set(member.id, member)
+    this.books.set(book.id, book)
+  }
+}
+
+export class ConsoleNotifier implements Notifier {
+  async send(memberId: string, text: string) { console.log(`notify ${memberId}: ${text}`) }
+}
+```
+
+</File>
+
+<File path="src/delivery/http.ts" kind="delivery">
+
+Доставка по вебу: превращает запрос в вызов Use Case, а результат или ошибку в ответ.
+
+```ts role="d"
+import { BorrowBook } from '../core/use-cases/BorrowBook.ts'
+
+export function borrowHandler(borrowBook: BorrowBook) {
+  return async (req: { method: string; body: { memberId: string; bookId: string } }) => {
+    if (req.method !== 'POST') return { status: 405, body: { error: 'Method not allowed' } }
+    try {
+      return { status: 200, body: await borrowBook.execute(req.body) }
+    } catch (e) {
+      return { status: 422, body: { error: (e as Error).message } }
+    }
+  }
+}
+```
+
+</File>
+
+<File path="src/delivery/cli.ts" kind="delivery">
+
+Тот же Use Case, вызванный из консоли. Другой способ доставки повторяет те же три шага.
+
+```ts role="d"
+import { BorrowBook } from '../core/use-cases/BorrowBook.ts'
+
+export async function runCli(borrowBook: BorrowBook, argv: string[]) {
+  const [memberId, bookId] = argv
+  console.log(await borrowBook.execute({ memberId, bookId }))
+}
+```
+
+</File>
+
+<File path="src/main.ts" kind="root">
+
+Composition root. Здесь выбраны конкретные реализации. Любое другое место в коде знает только контракты.
+
+```ts role="d"
+import { BorrowBook } from './core/use-cases/BorrowBook.ts'
+import { ConsoleNotifier, InMemoryLibrary } from './infrastructure/InMemoryLibrary.ts'
+import { borrowHandler } from './delivery/http.ts'
+import { runCli } from './delivery/cli.ts'
+
+const borrowBook = new BorrowBook(new InMemoryLibrary(), new ConsoleNotifier())
+
+const handle = borrowHandler(borrowBook)
+console.log(await handle({ method: 'POST', body: { memberId: 'm1', bookId: 'b1' } }))
+console.log(await handle({ method: 'POST', body: { memberId: 'm2', bookId: 'b2' } }))
+console.log(await handle({ method: 'POST', body: { memberId: 'm1', bookId: 'b1' } }))
+await runCli(borrowBook, ['m1', 'b2'])
+```
+
+</File>
+
+</Files>
+
+## Детали
+
+Веб, framework и база это детали: способы связать программу с внешним миром. Ядро не должно зависеть ни от одной из них, а значит, и меняться вместе с ними.
+
+### Веб
+
+Веб это механизм доставки, один из вариантов IO. Система не должна зависеть от того, чем её вызывают: консолью, браузером, desktop-приложением, REST или gRPC. То, что приложение доставляется по сети, не должно определять структуру кода. Если код привязан к вебу, архитектура уже нарушена.
+
+В библиотеке выше один `BorrowBook` вызывается и из HTTP-обработчика, и из консоли. Вот результат запуска `src/main.ts`:
+
+```text title="Вывод" role="f"
+notify m1: You borrowed "Clean Architecture"
+{ status: 200, body: { bookId: 'b1', loans: [ 'b1' ] } }
+{ status: 422, body: { error: 'Library card is not confirmed' } }
+{ status: 422, body: { error: 'Book b1 is already borrowed' } }
+notify m1: You borrowed "Refactoring"
+{ bookId: 'b2', loans: [ 'b1', 'b2' ] }
+```
+
+Обе ошибки (неподтверждённая карточка и занятая книга) приходят из ядра. Delivery отвечает только за то, какой статус им присвоить.
+
+### Framework
+
+Framework полезен и опасен: он может подчинить проект себе. Express, Django или NestJS это инструмент. Проект должен выглядеть как «система выдачи книг», а не как «NestJS-приложение». Поэтому код framework остаётся тонким слоем доставки:
+
+```ts title="delivery/express.ts" role="d"
+import express from 'express'
+import type { BorrowBook } from '../core/use-cases/BorrowBook.ts'
+
+// Весь код framework: три строки между HTTP и Use Case
+export function createApp(borrowBook: BorrowBook) {
+  const app = express()
+  app.use(express.json())
+  app.post('/borrow', async (req, res) => {
+    try {
+      res.json(await borrowBook.execute(req.body))
+    } catch (e) {
+      res.status(422).json({ error: (e as Error).message })
+    }
+  })
+  return app
+}
+```
+
+### Отложенные решения
+
+Пока выбор базы не сделан, работает `InMemoryLibrary`. Когда выбор сделан, появляется новый adapter, а ядро не меняется. В composition root меняется одна строка:
+
+<Cols>
+
+```ts cap="Сегодня" role="d"
+const library = new InMemoryLibrary()
+const borrowBook = new BorrowBook(library, new ConsoleNotifier())
+```
+
+```ts cap="Когда выбрана база" role="d"
+const library = new PgLibrary(new Pool({ connectionString: process.env.DB_URL }))
+const borrowBook = new BorrowBook(library, new ConsoleNotifier())
+```
+
+</Cols>
+
+```ts title="infrastructure/PgLibrary.ts" role="c"
+import type { Pool } from 'pg'
+import type { Library } from '../core/ports/Library.ts'
+import { Book } from '../core/entities/Book.ts'
+import { Member } from '../core/entities/Member.ts'
+
+// Адаптер знает ядро: импорт идёт из infrastructure в core, не наоборот
+export class PgLibrary implements Library {
+  private pool: Pool
+
+  constructor(pool: Pool) {
+    this.pool = pool
+  }
+
+  async findMember(id: string) {
+    const { rows } = await this.pool.query('select id, card_confirmed from members where id = $1', [id])
+    if (!rows[0]) return undefined
+    const loans = await this.pool.query('select book_id from loans where member_id = $1', [id])
+    return new Member(rows[0].id, rows[0].card_confirmed, loans.rows.map((r) => r.book_id))
+  }
+
+  async findBook(id: string) {
+    const { rows } = await this.pool.query('select id, title, borrowed_by from books where id = $1', [id])
+    if (!rows[0]) return undefined
+    const book = new Book(rows[0].id, rows[0].title)
+    book.borrowedBy = rows[0].borrowed_by
+    return book
+  }
+
+  async save(member: Member, book: Book) {
+    await this.pool.query('update books set borrowed_by = $1 where id = $2', [book.borrowedBy, book.id])
+    await this.pool.query('insert into loans (member_id, book_id) values ($1, $2) on conflict do nothing', [member.id, book.id])
+  }
+}
+```
+
+### Тестируемость
+
+Если архитектура построена вокруг Use Cases, систему можно тестировать без веб-сервера, базы и framework. Use Cases и Entity это обычные объекты, не привязанные к окружению. Тест `BorrowBook.test.ts` из дерева файлов запускается одной командой без HTTP и подключённой базы: в нём вместо хранилища `Map`. Такую систему называют testable architecture, она не зависит от IO.
+
+## Screaming Architecture
+
+Чертёж дома показывает его назначение: по плану видно, жилое здание перед тобой или библиотека. Так же структура проекта должна показывать его назначение: открыв корень, читатель понимает, что за система, а не какой в ней framework.
+
+Если в корне лежат `controllers`, `services`, `repositories`, структура кричит о Spring, Express или Nest. Это technical partitioning: код разделён по технической роли. Архитектура вокруг смысла использует domain partitioning: код разделён по областям предметной области.
+
+<Cols>
+
+```text cap="Кричит framework: technical partitioning" role="c"
+src/
+  controllers/
+    BookController.ts
+    LoanController.ts
+  services/
+    BookService.ts
+    LoanService.ts
+  repositories/
+    BookRepository.ts
+    LoanRepository.ts
+  models/
+    Book.ts
+    Member.ts
+```
+
+```text cap="Кричит domain: domain partitioning" role="a"
+src/
+  catalog/
+    Book.ts
+    AddBook.ts
+    FindBooks.ts
+  lending/
+    Member.ts
+    BorrowBook.ts
+    ReturnBook.ts
+  membership/
+    RegisterMember.ts
+  infrastructure/
+    http/
+    postgres/
+```
+
+</Cols>
+
+Слева непонятно, что делает система, и пришлось бы открывать файлы. Справа по именам папок и Use Cases видно: каталог, выдача и членство. Framework и база лежат отдельно в `infrastructure/`, потому что это детали. В коде первыми видны смысл и цель, а не инструменты.
+
+<Note kind="warn" title="Когда framework требует свои папки">Некоторые framework определяют структуру сами: в Next.js маршруты лежат в `app/`. Тогда файлы маршрутов остаются тонкими (delivery), а Use Cases и Entity лежат рядом в доменных папках, и `app/` не диктует их структуру.</Note>
+
+## Embedded Architecture
+
+Software без архитектуры превращается в firmware. Firmware это не код, прошитый в чип, а код, который слишком сросся со своей средой: железом, ОС, компилятором, API или framework. Он перестаёт быть актуальным, когда исчезает среда. Software переживает поколения платформ, потому что изолирован от них.
+
+Железо обновляется быстрее, чем код, написанный под него, и старая шутка «хороший код живёт дольше железа» выполняется только для кода, который железа не знает. Большая часть того, что называют программой, на самом деле firmware.
+
+- Hardware, ОС и компилятор это детали, а не центр мира.
+- HAL (Hardware Abstraction Layer) это boundary, который прячет железо.
+- OSAL (Operating System Abstraction Layer) это boundary между ОС и приложением.
+- Код, который нельзя протестировать без железа, уже firmware.
+- Clean Embedded Architecture это та же Clean Architecture в миниатюре: зависимости текут к смыслу, а не к платформе.
+
+Это касается не только embedded. SQL внутри бизнес-логики, Android API без adapter или React-компонент, который напрямую читает `window`, это firmware. Firmware определяется не местом, где живёт код, а зависимостью от среды.
+
+<Tabs>
+<Tab label="Железо">
+
+Логика термостата не должна знать, как читается температура. Контракт датчика играет роль HAL.
+
+```ts title="thermostat.ts" role="b"
+// HAL: контракты, которые знает логика
+interface TemperatureSensor { readCelsius(): number }
+interface Heater { set(on: boolean): void }
+
+// Логика термостата: ни регистров, ни драйверов
+function tick(sensor: TemperatureSensor, heater: Heater, target: number) {
+  heater.set(sensor.readCelsius() < target - 0.5)
+}
+
+// Тест на ноутбуке, без железа
+const readings = [17, 19.8, 21]
+let on = false
+for (const t of readings) {
+  tick({ readCelsius: () => t }, { set: (v) => (on = v) }, 20)
+  console.log(t, on)
+}
+```
+
+```text title="Вывод" role="f"
+17 true
+19.8 false
+21 false
+```
+
+</Tab>
+<Tab label="Браузер">
+
+Та же идея в вебе: логика не должна знать, где лежат данные.
+
+<Cols>
+
+```ts cap="Firmware: логика знает среду" role="c"
+// Не запустить в Node и не проверить без браузера
+export function loadTheme(): 'dark' | 'light' {
+  return (window.localStorage.getItem('theme') as 'dark' | 'light') ?? 'light'
+}
+```
+
+```ts cap="Software: логика знает контракт" role="b"
+interface KeyValueStore {
+  get(key: string): string | null
+}
+
+export function loadTheme(store: KeyValueStore): 'dark' | 'light' {
+  return store.get('theme') === 'dark' ? 'dark' : 'light'
+}
+
+// Браузер: { get: (k) => window.localStorage.getItem(k) }
+// Тест: { get: () => 'dark' }
+```
+
+</Cols>
+
+</Tab>
+</Tabs>
+
+Почему так часто выбирают firmware? Инженеры живут под лозунгом «сделай, чтобы работало». Кент Бек предлагал порядок из трёх шагов: сначала заставить работать, затем сделать правильно, затем быстро. Большинство останавливается на первом шаге: лампочка мигает, проект закрыт. Джеймс Греннинг называет это App-titude test, проверкой инженерной зрелости. Код, который работает, но не структурирован, не тестируем и не абстрагирован, остаётся firmware.
+
+## Boundaries
+
+### Что такое boundary
+
+В коде boundary выглядит как обычный вызов: один модуль импортирует другой и передаёт ему данные. Важно не само обращение, а зависимость в исходном коде. Если модуль `A` импортирует `B`, он зависит от `B`: изменение интерфейса в `B` может сломать `A`. Цепочка импортов превращается в цепочку зависимостей, и правка внизу вызывает лавину изменений наверху. Boundary гасит эту лавину.
+
+Где проводить границу, говорит Single Responsibility Principle. GUI меняется в другое время и с другой скоростью, чем бизнес-правила. Бизнес-правила меняются по другим причинам, чем DI-фреймворк. Поэтому между ними нужна граница. Цель в том, чтобы одни модули были защищены от других: бизнес-правила не должны ломаться, когда меняется вёрстка страницы или схема базы.
+
+В компилируемых языках (C, C++, Java, C#) boundary заметен на двух уровнях. На уровне сборки правка в модуле заставляет пересобирать всех зависимых. На уровне поведения изменение API ломает вызовы в рантайме. Интерфейсы и абстракции отделяют высокоуровневую логику от деталей и спасают от каскадных пересборок.
+
+В интерпретируемых языках (JS, Python, Ruby) пересборки нет: код загружается как есть. Но риск остаётся: если `AuthService` напрямую импортирует `MongoRepo`, любая правка репозитория может сломать сервис. Абстракции здесь нужны не компилятору, а системе. Благодаря им бизнес-логика не рушится при смене базы или SDK, тесты подменяют зависимости, модули развиваются и деплоятся независимо.
+
+### Как boundary выражается в коде
+
+Модуль может знать о другом четыре вещи. Чем глубже знание, тем сильнее связь: Fields, затем Instantiation, затем Import, затем Methods. Остаться должно только знание контрактов: методов и данных в формате DTO.
+
+<Tabs>
+<Tab label="Methods">
+
+«Я знаю, что ты умеешь». Это уровень контракта: интерфейс, public API. Такое знание нормально, без него компонент не вызвать. Чем меньше методов открыто наружу, тем слабее связь, поэтому facade и интерфейсы делают API узким и стабильным. Знать, что делает компонент (контракт), допустимо. Знать, как он это делает, опасно.
+
+```ts role="b"
+// Использую контракт: знаю, что делает, не знаю, как
+const loan = await borrowBook.execute({ memberId, bookId })
+```
+
+</Tab>
+<Tab label="Import">
+
+«Я знаю, где ты живёшь». Импорт это знание физического адреса: пути файла, пакета, URL. Если верхний слой импортирует конкретный низкоуровневый модуль, он завязан на деталь. В мире сервисов это знание конкретного хоста. Адреса правильнее держать снаружи: в конфиге, DI или service discovery.
+
+```ts role="c"
+// Знаю, где ты живёшь: путь файла и есть адрес
+import { PgLibrary } from '../infrastructure/postgres/PgLibrary'
+```
+
+</Tab>
+<Tab label="Instantiation">
+
+«Я знаю, как тебя создать». Если модуль сам вызывает `new Something()`, он знает конкретную реализацию. Это жёсткая зависимость: изменение конструктора ломает всех клиентов. Поэтому создание уводят наружу: в DI, фабрики, composition root. Здесь boundary нарушена: высокий слой залез в детали.
+
+```ts role="c"
+class BorrowBook {
+  // Знаю, как тебя создать: конструктор PgLibrary и Pool стали частью моего кода
+  private library = new PgLibrary(new Pool({ connectionString: process.env.DB_URL }))
+}
+```
+
+</Tab>
+<Tab label="Fields">
+
+«Я знаю, что у тебя внутри». Это самая жёсткая зависимость: доступ к полям и внутреннему состоянию. Это знание про устройство, а не про контракт, и малейшее изменение структуры ломает клиента. Поэтому поля почти всегда прячут за геттерами, DTO или сериализацией.
+
+```ts role="c"
+// Знаю, как ты хранишь выдачи, и правлю это сам
+member.loans.push(book.id)
+book.borrowedBy = member.id
+```
+
+</Tab>
+</Tabs>
+
+### Boundary как стена
+
+Boundary это стена: она защищает от изменений и мешает общению. Чем стена толще, тем меньше части системы влияют друг на друга, но тем дороже каждое слово через неё. Любая стена имеет цену.
+
+<Figure caption="Четыре стены. Чем толще стена, тем дороже вызов через неё">
+<svg viewBox="0 0 360 330" width="360" height="330" role="img" aria-label="Monolith, deployment component, local process и service с разной толщиной стены">
+  <defs>
+    <marker id="wl-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <text x="10" y="22" fill="currentColor" font-size="13" font-weight="700">Monolith</text>
+  <text x="85" y="22" fill="var(--text-muted)" font-size="13">вызов функции, наносекунды</text>
+  <rect x="10" y="32" width="80" height="36" rx="6" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="50" y="56" text-anchor="middle" fill="currentColor" font-size="14">A</text>
+  <rect x="270" y="32" width="80" height="36" rx="6" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="310" y="56" text-anchor="middle" fill="currentColor" font-size="14">B</text>
+  <path d="M90 50H268" stroke="currentColor" stroke-width="1.8" marker-end="url(#wl-arrow)"/>
+  <path d="M180 28V72" stroke="var(--border-strong)" stroke-width="2" stroke-dasharray="4 3"/>
+
+  <text x="10" y="104" fill="currentColor" font-size="13" font-weight="700">Deployment component</text>
+  <text x="178" y="104" fill="var(--text-muted)" font-size="13">тот же вызов</text>
+  <rect x="10" y="114" width="80" height="36" rx="6" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="50" y="138" text-anchor="middle" fill="currentColor" font-size="14">A</text>
+  <rect x="270" y="114" width="80" height="36" rx="6" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="310" y="138" text-anchor="middle" fill="currentColor" font-size="14">B</text>
+  <path d="M90 132H268" stroke="currentColor" stroke-width="1.8" marker-end="url(#wl-arrow)"/>
+  <rect x="177" y="108" width="6" height="48" fill="var(--border-strong)"/>
+
+  <text x="10" y="186" fill="currentColor" font-size="13" font-weight="700">Local process</text>
+  <text x="108" y="186" fill="var(--text-muted)" font-size="13">IPC, миллисекунды</text>
+  <rect x="10" y="196" width="80" height="36" rx="6" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="50" y="220" text-anchor="middle" fill="currentColor" font-size="14">A</text>
+  <rect x="270" y="196" width="80" height="36" rx="6" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="310" y="220" text-anchor="middle" fill="currentColor" font-size="14">B</text>
+  <path d="M90 214H268" stroke="currentColor" stroke-width="1.8" marker-end="url(#wl-arrow)"/>
+  <rect x="174" y="190" width="12" height="48" fill="var(--border-strong)"/>
+
+  <text x="10" y="268" fill="currentColor" font-size="13" font-weight="700">Service</text>
+  <text x="66" y="268" fill="var(--text-muted)" font-size="13">сеть, десятки миллисекунд и выше</text>
+  <rect x="10" y="278" width="80" height="36" rx="6" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="50" y="302" text-anchor="middle" fill="currentColor" font-size="14">A</text>
+  <rect x="270" y="278" width="80" height="36" rx="6" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="310" y="302" text-anchor="middle" fill="currentColor" font-size="14">B</text>
+  <path d="M90 296H268" stroke="currentColor" stroke-width="1.8" marker-end="url(#wl-arrow)"/>
+  <rect x="170" y="272" width="20" height="48" fill="var(--border-strong)"/>
+</svg>
+</Figure>
+
+<Tabs>
+<Tab label="Monolith">
+
+Стена тонкая: это интерфейс или абстракция внутри одного приложения. Пример: одно React-приложение без микрофронтендов, `UserPage` импортирует `UserService`, всё лежит в одном bundle.
+
+```tsx role="c"
+import { getUser } from '../services/UserService'
+
+export function UserPage() {
+  const user = getUser('42')
+  return <div>{user.name}</div>
+}
+```
+
+- Цена общения: вызов функции в памяти почти бесплатный.
+- Болтовня: можно вызывать сколько угодно, система не почувствует.
+- Слабое место: любая правка `UserService` требует пересборки всего bundle.
+
+</Tab>
+<Tab label="Deployment component">
+
+Стена толще: интерфейс оформлен как внешний контракт в виде пакета, и каждое изменение нужно публиковать новой версией. Пример: часть UI вынесена в npm-пакет.
+
+```ts role="c"
+import { Button } from '@company/ui'
+```
+
+- Цена общения: в рантайме те же вызовы функций, всё так же дёшево.
+- Болтовня: технически дёшево, но появляются организационные затраты на публикацию и синхронизацию версий.
+- Особенность: граница видна в процессе сборки и обновления. Чтобы поменять `Button`, нужно выпустить версию пакета и подтянуть её в проект.
+
+</Tab>
+<Tab label="Local process">
+
+Стена массивнее: чтобы пересечь её, данные сериализуются и используется механизм ОС. Пример: Node.js-приложение разделено на процесс, который рендерит страницы, и worker, который обрабатывает задачи из очереди.
+
+```ts role="c"
+// frontend-server
+queue.publish('sendEmail', { to: 'reader@example.com' })
+
+// worker
+queue.on('sendEmail', async (payload) => {
+  await mailer.send(payload.to)
+})
+```
+
+- Цена общения: выше. Сериализация данных, переключение контекста, IPC или Redis. Миллисекунды вместо наносекунд.
+- Болтовня недопустима: если слать мелкие сообщения бездумно, очередь захлебнётся. Задачи группируют и минимизируют трафик.
+
+</Tab>
+<Tab label="Service">
+
+Стена становится крепостью. Контракт фиксирует не интерфейс, а протокол общения (REST, gRPC, GraphQL), и каждое обращение проходит по сети. Пример: фронтенд обращается к user-service по REST, а тот к order-service.
+
+```ts role="c"
+const res = await fetch('https://api.company.com/users/42')
+const user = await res.json()
+```
+
+- Цена общения: самая высокая. Сеть, JSON, TCP, возможные таймауты, задержки от десятков миллисекунд.
+- Болтовня смертельна: нельзя сделать сто REST-вызовов ради одной страницы. Применяют батчинг, GraphQL, кеширование.
+- Сильная сторона: сервисы полностью изолированы. Можно менять технологию, базу и язык внутри сервиса, не трогая остальных.
+
+</Tab>
+</Tabs>
+
+### Направление зависимости через boundary
+
+Boundary проводят так, чтобы стрелка зависимости в исходном коде пересекала её только в одну сторону: от деталей к политике. Политика это ядро, детали это база, веб, SDK. Но в рантайме ядро всё равно должно вызвать базу, например сохранить данные. Эти два направления расходятся, и расхождение решает port.
+
+Port объявляется в ядре, а adapter снаружи реализует его. Вызов идёт вниз через интерфейс, а зависимость в коде идёт вверх, от adapter к port.
+
+<Figure caption="Сплошная стрелка: зависимость в исходном коде. Пунктир: вызов в рантайме">
+<svg viewBox="0 0 360 320" width="360" height="320" role="img" aria-label="Adapter реализует port из ядра, Use Case вызывает adapter через port">
+  <defs>
+    <marker id="bd-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="currentColor"/>
+    </marker>
+  </defs>
+  <rect x="10" y="10" width="340" height="140" rx="10" fill="var(--role-a)" fill-opacity="0.08" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="24" y="34" fill="currentColor" font-size="14" font-weight="700">Политика (ядро)</text>
+  <rect x="26" y="56" width="124" height="44" rx="6" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="88" y="83" text-anchor="middle" fill="currentColor" font-size="14">BorrowBook</text>
+  <rect x="206" y="56" width="124" height="44" rx="6" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="268" y="76" text-anchor="middle" fill="currentColor" font-size="14">Library</text>
+  <text x="268" y="92" text-anchor="middle" fill="var(--text-muted)" font-size="12">port</text>
+  <path d="M150 78H204" stroke="currentColor" stroke-width="1.8" marker-end="url(#bd-arrow)"/>
+  <path d="M10 175H350" stroke="var(--border-strong)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="180" y="168" text-anchor="middle" fill="var(--text-muted)" font-size="12">boundary</text>
+  <rect x="10" y="200" width="340" height="110" rx="10" fill="var(--role-c)" fill-opacity="0.08" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="24" y="224" fill="currentColor" font-size="14" font-weight="700">Детали</text>
+  <rect x="206" y="236" width="124" height="44" rx="6" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="268" y="256" text-anchor="middle" fill="currentColor" font-size="14">PgLibrary</text>
+  <text x="268" y="272" text-anchor="middle" fill="var(--text-muted)" font-size="12">adapter</text>
+  <path d="M268 236V102" stroke="currentColor" stroke-width="1.8" marker-end="url(#bd-arrow)"/>
+  <text x="278" y="196" fill="currentColor" font-size="12">implements</text>
+  <path d="M88 100V258H204" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#bd-arrow)"/>
+  <text x="98" y="228" fill="currentColor" font-size="12">вызов в рантайме</text>
+</svg>
+</Figure>
+
+<Cols>
+
+```ts cap="Ядро импортирует деталь" role="c"
+// core/BorrowBook.ts: стрелка идёт в детали
+import { PgLibrary } from '../infrastructure/PgLibrary'
+
+export class BorrowBook {
+  private library = new PgLibrary()
+
+  async execute(memberId: string, bookId: string) {
+    const member = await this.library.findMember(memberId)
+    const book = await this.library.findBook(bookId)
+    if (!member || !book) throw new Error('Member or book not found')
+    member.borrow(book)
+    await this.library.save(member, book)
+  }
+}
+```
+
+```ts cap="Деталь импортирует ядро" role="b"
+// core/BorrowBook.ts: знает контракт, который сам определил
+import type { Library } from './ports/Library'
+
+export class BorrowBook {
+  private library: Library
+
+  constructor(library: Library) {
+    this.library = library
+  }
+
+  async execute(memberId: string, bookId: string) {
+    const member = await this.library.findMember(memberId)
+    const book = await this.library.findBook(bookId)
+    if (!member || !book) throw new Error('Member or book not found')
+    member.borrow(book)
+    await this.library.save(member, book)
+  }
+}
+
+// infrastructure/PgLibrary.ts: стрелка идёт в ядро (класс целиком выше)
+import type { Library } from '../core/ports/Library'
+export class PgLibrary implements Library { /* findMember, findBook, save */ }
+```
+
+</Cols>
+
+## Partial Boundaries
+
+Boundary создают в тот момент, когда игнорировать её становится дороже, чем реализовать. Строить стены раньше, чем появились «жители», значит нарушать YAGNI. Архитектор предвидит изменения, но не строит границы заранее из страха или перфекционизма. Он наблюдает за системой и действует, когда:
+
+- Изменения в одной части просачиваются в другую.
+- Тестирование или рефакторинг становится болезненным.
+- Появляется дублирование логики.
+
+Тогда вводят API, port или разделение ответственности. Между отсутствием boundary и полной boundary есть промежуточный вариант:
+
+- **Logical boundary** существует в организации кода: роли разделены, контракт условный, но физически модули не разделены.
+- **Physical boundary** построена по-настоящему: интерфейсы, пакеты, adapters.
+
+<Tabs>
+<Tab label="No boundary">
+
+Всё в одной функции: регистрация, база, настройка и отправка почты.
+
+```ts title="registerUser.ts" role="c"
+import { db } from './db'
+import { hash } from './crypto'
+import nodemailer from 'nodemailer'
+
+export async function registerUser(email: string, password: string) {
+  const user = await db.users.insert({ email, passwordHash: hash(password) })
+
+  const transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS },
+  })
+
+  await transporter.sendMail({
+    to: user.email,
+    subject: 'Welcome!',
+    text: 'Thanks for registering!',
+  })
+
+  return user
+}
+```
+
+</Tab>
+<Tab label="Logical boundary">
+
+Отправка письма вынесена в отдельную функцию в другом файле. Модули не разделены физически: `registerUser` импортирует конкретную функцию, но больше не знает про `nodemailer`.
+
+```ts title="registerUser.ts" role="a"
+import { db } from './db'
+import { hash } from './crypto'
+import { sendWelcomeEmail } from './mailer'
+
+export async function registerUser(email: string, password: string) {
+  const user = await db.users.insert({ email, passwordHash: hash(password) })
+  await sendWelcomeEmail(user.email)
+  return user
+}
+```
+
+```ts title="mailer.ts" role="c"
+import nodemailer from 'nodemailer'
+
+export async function sendWelcomeEmail(to: string) {
+  const transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS },
+  })
+
+  await transporter.sendMail({ to, subject: 'Welcome!', text: 'Thanks for registering!' })
+}
+```
+
+</Tab>
+<Tab label="Physical boundary">
+
+Use Case зависит от контрактов, которые объявил сам. Конкретная почта и база подключаются снаружи.
+
+```ts title="core/RegisterUser.ts" role="a"
+import { createHash } from 'node:crypto'
+
+const hash = (password: string) => createHash('sha256').update(password).digest('hex')
+
+// Контракты принадлежат ядру
+export interface UserRepository {
+  save(user: { email: string; passwordHash: string }): Promise<{ email: string }>
+}
+export interface MailService {
+  sendWelcomeEmail(to: string): Promise<void>
+}
+
+export class RegisterUser {
+  private users: UserRepository
+  private mail: MailService
+
+  constructor(users: UserRepository, mail: MailService) {
+    this.users = users
+    this.mail = mail
+  }
+
+  async execute(email: string, password: string) {
+    const user = await this.users.save({ email, passwordHash: hash(password) })
+    await this.mail.sendWelcomeEmail(user.email)
+    return user
+  }
+}
+```
+
+```ts title="infrastructure/NodemailerMailService.ts" role="c"
+import nodemailer from 'nodemailer'
+import type { MailService } from '../core/RegisterUser'
+
+export class NodemailerMailService implements MailService {
+  private transporter = nodemailer.createTransport({
+    service: 'gmail',
+    auth: { user: process.env.MAIL_USER, pass: process.env.MAIL_PASS },
+  })
+
+  async sendWelcomeEmail(to: string) {
+    await this.transporter.sendMail({ to, subject: 'Welcome!', text: 'Thanks for registering!' })
+  }
+}
+```
+
+Тест без базы и почты:
+
+```ts title="RegisterUser.test.ts" role="f"
+const outbox: string[] = []
+const register = new RegisterUser(
+  { save: async (user) => user },
+  { sendWelcomeEmail: async (to) => { outbox.push(to) } },
+)
+
+const user = await register.execute('reader@example.com', '1234')
+console.log(user.email, outbox) // reader@example.com [ 'reader@example.com' ]
+```
+
+</Tab>
+</Tabs>
+
+| | No boundary | Logical | Physical |
+| --- | --- | --- | --- |
+| Тест без почты | Нет, письмо уходит по-настоящему | Только с подменой модуля `./mailer` в тестовом runner | Да, передаётся fake `MailService` |
+| Смена почтового провайдера | Правка в `registerUser` | Правка в `mailer.ts` | Новый adapter, `RegisterUser` не меняется |
+| Цена | Нулевая | Один файл | Два интерфейса, adapter, composition root |
+
+Logical boundary дёшево готовит почву: когда понадобится physical, функция уже изолирована и превращается в port с одним новым интерфейсом.
+
+## Где нужен adapter
+
+Clean Architecture это не религия, а инструмент. Её применяют там, где зависимость может «укусить». Цель не в тотальной изоляции, а в разумной: молоток не нужно прятать за интерфейс, если он не может внезапно превратиться в отвёртку. Прятать нужно то, что может измениться независимо от твоего кода: framework, внешние API, окружение.
+
+Adapter это защита от нестабильной или внешней зависимости, то есть от того, что ты не контролируешь. Чтобы решить, нужен ли он, задай три вопроса:
+
+1. Зависимость выполняет IO: сеть, диск, хранилище?
+2. Её поведение зависит от окружения или framework?
+3. Она навязывает свою модель данных или управляет процессом?
+
+Если ответ хотя бы на один вопрос «да», adapter оправдан.
+
+<Tabs>
+<Tab label="Нужен">
+
+| Зависимость | Почему нужен adapter | Что даёт |
+| --- | --- | --- |
+| Сетевые клиенты: axios, fetch, GraphQL client | Если решишь сменить клиента, без adapter придётся править вызовы по всему проекту | Домен зависит от «HTTP-интерфейса», а не от библиотеки |
+| i18n: i18next, локаль пользователя через Intl | Библиотека хранит состояние (текущую локаль, словари) и зависит от framework или среды | Механику можно менять, не переписывая код, который вызывает перевод |
+| Storage: localStorage, sessionStorage, IndexedDB, файловая система | Разные среды: браузер, Node, мобильное приложение | Единый контракт `get` и `set` |
+
+```ts title="core/ports/HttpClient.ts" role="b"
+// Контракт на языке домена
+export interface HttpClient {
+  getJson<T>(url: string): Promise<T>
+}
+```
+
+```ts title="infrastructure/FetchHttpClient.ts" role="c"
+import type { HttpClient } from '../core/ports/HttpClient'
+
+export class FetchHttpClient implements HttpClient {
+  async getJson<T>(url: string): Promise<T> {
+    const res = await fetch(url)
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
+    return (await res.json()) as T
+  }
+}
+```
+
+```ts title="infrastructure/AxiosHttpClient.ts" role="c"
+import axios from 'axios'
+import type { HttpClient } from '../core/ports/HttpClient'
+
+// Смена клиента: один новый класс, вызовы в проекте не меняются
+export class AxiosHttpClient implements HttpClient {
+  async getJson<T>(url: string): Promise<T> {
+    return (await axios.get<T>(url)).data
+  }
+}
+```
+
+</Tab>
+<Tab label="Не нужен">
+
+| Зависимость | Почему adapter не нужен |
+| --- | --- |
+| Чистые функции без окружения: lodash, Ramda, date-fns, zod, nanoid | Нет IO, нет обращений к сети или системе. Если завтра заменить lodash на native JS, граница не сдвинется |
+| Стабильные части языка и платформы: Math, JSON, `Array.prototype.map`, URL | Они не меняются и не привязаны к framework, адаптировать их бессмысленно |
+| Библиотеки, которые «помогают», а не «решают» | Если библиотека не навязывает модель данных и не управляет процессом, она не нарушает принципы |
+
+```ts title="core/formatLoanDate.ts" role="a"
+import { format } from 'date-fns'
+
+// Чистая функция «значение → строка»: ни сети, ни окружения.
+// Обёртка над format ничего не защитила бы, а только удлинила путь.
+export const formatLoanDate = (d: Date) => format(d, 'yyyy-MM-dd')
+```
+
+</Tab>
+</Tabs>
+
+## Итог
+
+<Summary title="Архитектура">
+<span data-role="a">Архитектура рисует boundaries так, чтобы ядро (Entity и Use Case) не зависело от деталей,</span> <span data-role="b">а зависимость в исходном коде шла от деталей к ядру через port,</span> <span data-role="c">поэтому веб, framework и база остаются заменяемыми и выбираются позже.</span> <span data-role="d">Boundary строят, когда её отсутствие дороже стены, и только там, где зависимость может измениться независимо от твоего кода.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Перед каждой зависимостью нужен interface.">
+
+Adapter ставится только перед тем, что нестабильно или привязано к среде: сеть, хранилище, framework. Чистые функции вроде `date-fns` или `zod` и части языка вроде `JSON` ничего не защищают, и обёртка над ними лишь удлиняет путь.
+
+</Toggle>
+<Toggle title="Если проект на NestJS, то архитектура NestJS.">
+
+Framework это деталь доставки. Структура проекта должна показывать домен, а framework лежит в тонком слое delivery.
+
+</Toggle>
+<Toggle title="Boundary это отдельный пакет или сервис.">
+
+Boundary может быть логической: роли разделены в одном модуле, без стен. Стену строят, когда изменения начинают просачиваться между частями.
+
+</Toggle>
+<Toggle title="Веб-приложение значит, что его структура определяется вебом.">
+
+Веб это один из способов IO. Use Cases не должны знать, вызываются они из HTTP-обработчика или из консоли.
+
+</Toggle>
+<Toggle title="Firmware бывает только в embedded.">
+
+Firmware это код, сросшийся со средой. React-компонент с прямым чтением `window` или бизнес-логика с SQL внутри такая же firmware, как драйвер.
+
+</Toggle>
+<Toggle title="Решение о базе нужно принять до начала разработки.">
+
+Хорошая архитектура откладывает это решение: сначала пишется и тестируется бизнес-логика на `InMemoryLibrary`, а база выбирается позже и подключается новым adapter.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="boundary">A line between things that matter and things that do not, drawn so that source-code dependencies cross it in one direction only, from details toward policy.</Term>
+<Term name="Critical Business Rule">A rule that the business would have even without a computer, such as "a member can hold at most three books".</Term>
+<Term name="Critical Business Data">The data that a Critical Business Rule needs in order to work.</Term>
+<Term name="Entity">An object that bundles Critical Business Rules with Critical Business Data and knows nothing about databases, UI or frameworks.</Term>
+<Term name="Use Case">An application-specific business rule that defines when and how Entities are used, in which order and with which data.</Term>
+<Term name="port">An interface declared in the core that describes what the core needs from the outside world.</Term>
+<Term name="adapter">A class outside the core that implements a port with a concrete technology.</Term>
+<Term name="composition root">The single place where concrete implementations are chosen and the object graph is assembled.</Term>
+<Term name="Dependency Rule">Source-code dependencies point inward, toward higher-level policy, never toward details.</Term>
+<Term name="Screaming Architecture">A project structure whose top-level folders announce the domain of the system instead of the framework it uses.</Term>
+<Term name="technical partitioning">Splitting code by technical role (controllers, services, repositories).</Term>
+<Term name="domain partitioning">Splitting code by area of the problem domain (catalog, lending, membership).</Term>
+<Term name="firmware">Code so tightly bound to its environment (hardware, OS, framework) that it dies with that environment.</Term>
+<Term name="HAL">Hardware Abstraction Layer: a boundary that hides hardware from the logic above it.</Term>
+<Term name="partial boundary">A boundary built only as far as needed: logically separated in code, or physically separated with interfaces and adapters.</Term>
+</Glossary>

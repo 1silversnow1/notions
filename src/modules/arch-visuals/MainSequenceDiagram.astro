@@ -1,0 +1,112 @@
+---
+/**
+ * Интерактивный график Main Sequence (метрики Роберта Мартина).
+ * Ползунки задают входящие и исходящие зависимости модуля и число абстрактных элементов.
+ * Расчёт в modularity.ts: instability по оси X, abstractness по оси Y, distance до диагонали.
+ */
+import './arch-vis.css'
+interface Props {
+  ca?: number
+  ce?: number
+  na?: number
+  nc?: number
+}
+const { ca = 8, ce = 2, na = 1, nc = 10 } = Astro.props
+const presets = [
+  { id: 'contracts', label: 'Пакет интерфейсов', v: [12, 0, 6, 6] },
+  { id: 'utils', label: 'Конкретные утилиты, от них зависят все', v: [15, 0, 0, 10] },
+  { id: 'page', label: 'Страница фичи', v: [0, 9, 0, 6] },
+  { id: 'useless', label: 'Абстракции без пользователей', v: [0, 4, 5, 5] },
+]
+---
+
+<div class="arch-vis" data-main-seq>
+  <div class="arch-vis__chips" role="group" aria-label="Примеры модулей">
+    {presets.map((p) => <button type="button" class="arch-vis__chip" data-v={p.v.join(',')}>{p.label}</button>)}
+  </div>
+  <div class="controls">
+    <label class="ctl"><span>Ca: модулей зависит от этого</span><input type="range" min="0" max="20" value={ca} data-ctl="ca" /><output class="ctl__val" data-out="ca">{ca}</output></label>
+    <label class="ctl"><span>Ce: от скольких зависит этот</span><input type="range" min="0" max="20" value={ce} data-ctl="ce" /><output class="ctl__val" data-out="ce">{ce}</output></label>
+    <label class="ctl"><span>Nc: элементов в модуле</span><input type="range" min="1" max="20" value={nc} data-ctl="nc" /><output class="ctl__val" data-out="nc">{nc}</output></label>
+    <label class="ctl"><span>Na: из них абстрактных</span><input type="range" min="0" max="20" value={na} data-ctl="na" /><output class="ctl__val" data-out="na">{na}</output></label>
+  </div>
+  <div class="stage">
+    <svg viewBox="0 0 420 380" role="img" aria-label="График abstractness от instability с зонами" data-svg></svg>
+  </div>
+  <p class="arch-vis__read" data-read aria-live="polite"></p>
+</div>
+
+<script>
+  import { mainSequence } from './modularity'
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-main-seq]')) {
+    const svg = root.querySelector<SVGSVGElement>('[data-svg]')!
+    const read = root.querySelector<HTMLElement>('[data-read]')!
+    const ctl = (n: string) => root.querySelector<HTMLInputElement>(`[data-ctl="${n}"]`)!
+    const out = (n: string) => root.querySelector<HTMLElement>(`[data-out="${n}"]`)!
+    // Область графика
+    const X0 = 60
+    const Y0 = 320
+    const S = 280
+    const px = (i: number) => X0 + i * S
+    const py = (a: number) => Y0 - a * S
+
+    function draw() {
+      const nc = Number(ctl('nc').value)
+      if (Number(ctl('na').value) > nc) ctl('na').value = String(nc)
+      ctl('na').max = String(nc)
+      const v = { ca: Number(ctl('ca').value), ce: Number(ctl('ce').value), na: Number(ctl('na').value), nc }
+      for (const k of ['ca', 'ce', 'na', 'nc'] as const) out(k).textContent = String(v[k])
+      const r = mainSequence(v)
+
+      let s = ''
+      // Зоны: углы (0,0) и (1,1)
+      s += `<path class="zone zone--pain" d="M${px(0)},${py(0)} L${px(0)},${py(0.5)} A${S * 0.5},${S * 0.5} 0 0 0 ${px(0.5)},${py(0)} Z"/>`
+      s += `<path class="zone zone--useless" d="M${px(1)},${py(1)} L${px(1)},${py(0.5)} A${S * 0.5},${S * 0.5} 0 0 0 ${px(0.5)},${py(1)} Z"/>`
+      s += `<text class="t t--bad" x="${px(0.03)}" y="${py(0.06)}">Zone of Pain</text>`
+      s += `<text class="t t--warn" x="${px(0.97)}" y="${py(0.92)}" text-anchor="end">Zone of Uselessness</text>`
+      // Оси
+      s += `<line class="axis" x1="${px(0)}" y1="${py(0)}" x2="${px(1)}" y2="${py(0)}"/><line class="axis" x1="${px(0)}" y1="${py(0)}" x2="${px(0)}" y2="${py(1)}"/>`
+      s += `<text class="t t--muted" x="${px(0.5)}" y="${Y0 + 34}" text-anchor="middle">Instability I = Ce / (Ca + Ce)</text>`
+      s += `<text class="t t--muted" x="${X0 - 40}" y="${py(0.5)}" text-anchor="middle" transform="rotate(-90 ${X0 - 40} ${py(0.5)})">Abstractness A = Na / Nc</text>`
+      for (const t of [0, 0.5, 1]) {
+        s += `<text class="t t--muted" x="${px(t)}" y="${Y0 + 16}" text-anchor="middle">${t}</text>`
+        s += `<text class="t t--muted" x="${X0 - 8}" y="${py(t) + 4}" text-anchor="end">${t}</text>`
+      }
+      // Main sequence
+      s += `<line class="main-seq" x1="${px(0)}" y1="${py(1)}" x2="${px(1)}" y2="${py(0)}"/>`
+      s += `<text class="t t--good" x="${px(0.52)}" y="${py(0.52) - 8}">Main Sequence</text>`
+      // Точка модуля и расстояние до диагонали
+      const I = r.instability
+      const A = r.abstractness
+      const foot = { i: (I - A + 1) / 2, a: (A - I + 1) / 2 }
+      if (r.zone !== 'isolated') {
+        s += `<line class="dist" x1="${px(I)}" y1="${py(A)}" x2="${px(foot.i)}" y2="${py(foot.a)}"/>`
+        s += `<circle class="point" cx="${px(I)}" cy="${py(A)}" r="8"/>`
+      }
+      svg.innerHTML = s
+
+      const zoneText = {
+        main: 'Модуль рядом с main sequence: его абстрактность соответствует тому, сколько от него зависит.',
+        pain: 'Zone of Pain: от модуля зависят многие, а он конкретный. Любое изменение бьёт по всем зависимым. Для редко меняющегося кода (стандартная библиотека, String) это допустимо.',
+        useless: 'Zone of Uselessness: модуль абстрактный, но от него почти никто не зависит. Интерфейсы без реализаций и пользователей только усложняют код.',
+        isolated: 'У модуля нет связей: instability не определена, график для него не имеет смысла.',
+      }[r.zone]
+      read.innerHTML = `<span><b>I</b> = ${v.ce} / (${v.ca} + ${v.ce}) = ${r.instability}, <b>A</b> = ${v.na} / ${v.nc} = ${r.abstractness}, <b>D</b> = |A + I − 1| = ${r.distance}</span><span>${zoneText}</span>`
+    }
+
+    root.querySelectorAll<HTMLElement>('[data-v]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const [ca, ce, na, nc] = b.dataset.v!.split(',')
+        ctl('nc').value = nc
+        ctl('ca').value = ca
+        ctl('ce').value = ce
+        ctl('na').max = nc
+        ctl('na').value = na
+        draw()
+      }),
+    )
+    root.querySelectorAll('input').forEach((i) => i.addEventListener('input', draw))
+    draw()
+  }
+</script>

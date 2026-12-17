@@ -1,0 +1,155 @@
+---
+title: Как найти характеристики
+icon: 🔎
+order: 20
+status: draft
+description: "Три источника архитектурных характеристик: domain concerns, требования и неявное знание домена. Таблица перевода бизнес-языка в характеристики и ловушка одной характеристики."
+---
+
+Заказчик не говорит «нам нужна elasticity». Он говорит «в пятницу в 18:00 открываются продажи билетов» или «через полгода мы покупаем конкурента». Работа архитектора на этом шаге: перевести слова бизнеса в список характеристик, под которые можно проектировать. Книга называет три источника, из которых этот список собирается.
+
+<Figure caption="Три источника характеристик сходятся в один короткий список">
+<svg viewBox="0 0 560 240" width="560" height="240" role="img" aria-label="Domain concerns, requirements и implicit domain knowledge дают список из трёх primary-характеристик">
+  <rect x="10" y="14" width="200" height="56" rx="10" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <text x="110" y="38" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Domain concerns</text>
+  <text x="110" y="58" text-anchor="middle" fill="var(--text-muted)" font-size="12">«выйти на рынок за квартал»</text>
+  <rect x="10" y="92" width="200" height="56" rx="10" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="110" y="116" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Requirements</text>
+  <text x="110" y="136" text-anchor="middle" fill="var(--text-muted)" font-size="12">«99.9% uptime, 5 языков»</text>
+  <rect x="10" y="170" width="200" height="56" rx="10" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="2" />
+  <text x="110" y="194" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Implicit knowledge</text>
+  <text x="110" y="214" text-anchor="middle" fill="var(--text-muted)" font-size="12">«медицина: защита данных»</text>
+  <path d="M210 42 C 280 42, 280 120, 330 120 M210 120 H330 M210 198 C 280 198, 280 120, 330 120" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <path d="M322 114 l10 6 -10 6" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <rect x="338" y="60" width="212" height="120" rx="10" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="444" y="88" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Primary: не больше трёх</text>
+  <text x="444" y="114" text-anchor="middle" fill="currentColor" font-size="13">1. Agility</text>
+  <text x="444" y="136" text-anchor="middle" fill="currentColor" font-size="13">2. Availability</text>
+  <text x="444" y="158" text-anchor="middle" fill="currentColor" font-size="13">3. Security</text>
+</svg>
+</Figure>
+
+## Источники
+
+<Tabs>
+<Tab label="Domain concerns">
+
+Domain concerns это то, что заботит бизнес в его собственных словах: время выхода на рынок, слияние с другой компанией, удовлетворённость пользователей. Архитектор анализирует проблему и переводит её в характеристики.
+
+Пример: в биржевой торговле сделка должна исполниться в реальном времени, иначе цена уйдёт. Отсюда performance (low latency) как ключевая характеристика, хотя слова «performance» в разговоре не было.
+
+</Tab>
+<Tab label="Requirements">
+
+Часть характеристик явно записана в требованиях, и их достаточно заметить:
+
+- «Система доступна 99.9% времени» даёт availability.
+- «Интерфейс на пяти языках» даёт localization.
+- «Отчёт строится за 2 секунды на 10 млн строк» даёт performance и scalability.
+
+Это explicit характеристики. Их легко найти, но это обычно меньшая часть списка.
+
+</Tab>
+<Tab label="Implicit domain knowledge">
+
+Самые опасные характеристики никто не записывает: их ожидают по умолчанию. Архитектор знает о них из опыта с похожими системами.
+
+- В медицинской системе security и privacy обязательны, даже если требования о них молчат: данные пациентов защищены законом.
+- В системе регистрации на курсы все студенты приходят в последний день записи: нужна elasticity, хотя средняя нагрузка маленькая.
+- В любой системе с деньгами нужна auditability: кто, когда и почему изменил сумму.
+
+</Tab>
+</Tabs>
+
+## Перевод с языка бизнеса
+
+Книга даёт таблицу: что говорит бизнес и какие характеристики за этим стоят. Её удобно держать перед глазами на встрече с заказчиком.
+
+| Domain concern | Architecture characteristics | Почему |
+| --- | --- | --- |
+| Mergers and acquisitions | Interoperability, scalability, adaptability, extensibility | Чужие системы подключаются к нашей, пользователей становится больше сразу |
+| Time to market | Agility, testability, deployability | Изменение надо и сделать быстро, и проверить быстро, и выложить быстро |
+| User satisfaction | Performance, availability, fault tolerance, testability, deployability, agility, security | Пользователь замечает медленный, недоступный, глючный и небезопасный продукт |
+| Competitive advantage | Agility, testability, deployability, scalability, availability, fault tolerance | Новая функция выходит раньше конкурента и выдерживает приток пользователей |
+| Time and budget | Simplicity, feasibility | Сложная архитектура не успеет и не окупится |
+
+Ту же таблицу можно проиграть на доске компромиссов: пресет поднимает характеристики, а связи показывают, чем за них придётся заплатить.
+
+<TradeoffBoard preset="user-satisfaction" />
+
+## Ловушка одной характеристики
+
+Agility не равна time to market: time to market это agility **плюс** testability **плюс** deployability. Сфокусироваться на одной составляющей это как забыть муку в тесте.
+
+Книга разбирает пример. Регулятор требует: расчёт цен фондов на конец дня должен закончиться вовремя. Неопытный архитектор слышит «быстро» и выбирает только performance. Это провал по пяти причинам:
+
+<Flow
+  lanes={[
+    { id: 'q', label: 'Вопрос', where: 'что может пойти не так', role: 'b' },
+    { id: 'c', label: 'Characteristic', where: 'что из этого следует', role: 'a' },
+  ]}
+  scenarios={[
+    {
+      id: 'fund',
+      label: 'Расчёт цен фондов к концу дня',
+      steps: [
+        { lane: 'q', t: 'доступна?', h: 'Система недоступна в момент расчёта', p: 'Неважно, насколько она быстрая, если не отвечает.' },
+        { lane: 'c', t: 'availability', h: 'Availability', p: 'Система должна работать именно в окно расчёта.' },
+        { lane: 'q', t: 'фондов больше', h: 'Число фондов растёт', p: 'Расчёт, который сегодня укладывается, через год не уложится.' },
+        { lane: 'c', t: 'scalability', h: 'Scalability', p: 'Время расчёта не должно расти вместе с числом фондов.' },
+        { lane: 'q', t: 'упала на 85%', h: 'Система падает посреди расчёта', p: 'Запуск с нуля не успеет к сроку.' },
+        { lane: 'c', t: 'reliability + recoverability', h: 'Reliability и recoverability', p: 'Не падать, а упав, продолжить с места остановки.' },
+        { lane: 'q', t: 'цена верная?', h: 'Цена посчитана быстро, но неверно', p: 'Регулятору нужна правильная цена и доказательство, как она получена.' },
+        { lane: 'c', t: 'auditability', h: 'Auditability', p: 'Каждый шаг расчёта записан и проверяем.' },
+      ],
+    },
+  ]}
+/>
+
+Итог примера: одна фраза бизнеса дала шесть характеристик (performance, availability, scalability, reliability, recoverability, auditability). Задача архитектора не угадать главное слово, а пройти по всем способам, которыми требование может не выполниться.
+
+## Короткий список
+
+Когда характеристики найдены, их становится слишком много. Книга советует:
+
+- **Держать список коротким.** Каждая поддержанная характеристика усложняет систему ещё до того, как начата работа над доменом. Антипаттерн «generic architecture» пытается поддержать всё.
+- **Не сортировать весь список.** Заинтересованные стороны не договорятся о порядке двадцати пунктов, и время уйдёт на споры.
+- **Выбрать три главные в любом порядке.** О трёх договориться легко, а спор о том, какие именно три, сам показывает, что важно бизнесу.
+
+Для тренировки книга предлагает architecture katas: короткое описание системы (пользователи, требования, контекст), по которому команда за час находит характеристики и выбирает три главные. Пример каты: сайт аукционов в реальном времени. Ставки идут живым потоком, поэтому нужны availability и elasticity (пик в последние минуты торгов), reliability (ставка не теряется) и scalability (тысячи участников). Security и performance важны, но тут решаются дизайном.
+
+## Итог
+
+<Summary title="Поиск характеристик">
+Характеристики приходят из трёх источников: domain concerns в словах бизнеса, явные требования и неявное знание домена. Бизнес-фраза почти всегда раскладывается на несколько характеристик: проверь каждый способ, которым требование может не выполниться. Список держат коротким и выбирают три главные, не сортируя остальные.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Все характеристики записаны в требованиях.">
+
+Explicit характеристики это меньшая часть. Availability, security, recoverability обычно ожидаются молча, и их архитектор достаёт из знания домена.
+
+</Toggle>
+<Toggle title="Time to market значит agility.">
+
+Time to market это agility, testability и deployability вместе. Любая из трёх без двух других не даёт скорости выпуска.
+
+</Toggle>
+<Toggle title="Список характеристик надо отсортировать по важности.">
+
+Полная сортировка недостижима и тратит время. Достаточно, чтобы заинтересованные стороны выбрали три главные в любом порядке.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="domain concern">A business goal expressed in the language of stakeholders.</Term>
+<Term name="implicit domain knowledge">What the architect knows about a domain that nobody writes down.</Term>
+<Term name="architecture kata">A short exercise: a system description from which a team derives its architecture characteristics.</Term>
+<Term name="auditability">The ability to show who did what and why, step by step.</Term>
+<Term name="feasibility">Whether the system can be built within the given time and budget.</Term>
+</Glossary>

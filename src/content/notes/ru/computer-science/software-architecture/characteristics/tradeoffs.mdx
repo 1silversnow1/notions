@@ -1,0 +1,182 @@
+---
+title: Компромиссы характеристик
+icon: ⚖️
+order: 10
+status: draft
+description: "Как рост одной архитектурной характеристики бьёт по другим: интерактивная доска компромиссов, CAP и PACELC, правило трёх главных характеристик, граница архитектуры и дизайна."
+---
+
+> There are no wrong answers in architecture, only expensive ones.
+
+Первый закон книги звучит так: everything in software architecture is a trade-off. Характеристики не независимы: шифрование ради security замедляет каждый запрос, распределение ради scalability усложняет систему и делает её дороже, строгая consistency мешает availability. Поэтому архитектор не ищет лучшее решение, а выбирает наименее плохой набор компромиссов (least worst set of trade-offs) под приоритеты конкретного бизнеса.
+
+## Доска компромиссов
+
+Доска показывает связи между двадцатью характеристиками. Ползунок задаёт приоритет: 0 характеристика не важна, 1 tertiary, 2 secondary, 3 primary. Каждая связь передаёт давление: **conflict** (красная) тянет соседа вниз, **synergy** (зелёная) помогает. Полоса справа от ползунка и число на круге показывают суммарное давление на характеристику. Клик по характеристике на круге показывает все её связи без ползунков.
+
+<TradeoffBoard />
+
+Как читать результат:
+
+- **Конфликт между выбранными** это главный вывод: обе характеристики важны бизнесу, но мешают друг другу. Здесь архитектор выбирает, какой из них уступить, и записывает решение в ADR.
+- **Давление на остальные** показывает, чем придётся заплатить. Если поднять security, просядет performance: значит, бюджет на performance закладывается заранее (кэш, асинхронная проверка, быстрая криптография).
+- **Synergy** подсказывает, что характеристики идут парой. Agility без testability и deployability не работает: это одна составная характеристика.
+
+Модель учебная: веса 1 и 2 показывают силу связи, а не замер. В реальной системе связь может ослабнуть за счёт решения: например, conflict security и performance почти исчезает, если шифрование делает аппаратный TLS offload. Каждая связь помечена источником: **книга** (главы 4–7 и звёздные таблицы стилей Fundamentals of Software Architecture) или **открытые источники** (CAP, PACELC и практические компромиссы).
+
+## Составные характеристики
+
+Часть характеристик нельзя улучшить напрямую: они складываются из других. Бизнес говорит одним словом, а проектировать приходится все части.
+
+<Figure caption="Agility и time to market раскладываются на измеримые характеристики">
+<svg viewBox="0 0 560 210" width="560" height="210" role="img" aria-label="Agility складывается из modularity, deployability и testability; time to market из agility, testability и deployability">
+  <rect x="200" y="14" width="160" height="44" rx="22" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+  <text x="280" y="42" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Time to market</text>
+  <rect x="30" y="92" width="140" height="40" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="100" y="117" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Agility</text>
+  <rect x="210" y="92" width="140" height="40" rx="8" fill="var(--surface)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="280" y="117" text-anchor="middle" fill="currentColor" font-size="14">Testability</text>
+  <rect x="390" y="92" width="140" height="40" rx="8" fill="var(--surface)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="460" y="117" text-anchor="middle" fill="currentColor" font-size="14">Deployability</text>
+  <path d="M260 58 L110 92 M280 58 L280 92 M300 58 L450 92" stroke="var(--border-strong)" stroke-width="1.5" fill="none" />
+  <rect x="10" y="160" width="120" height="36" rx="8" fill="var(--surface)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="70" y="183" text-anchor="middle" fill="currentColor" font-size="13">Modularity</text>
+  <path d="M80 132 L70 160 M110 132 L270 136 M130 132 L440 136" stroke="var(--role-c)" stroke-width="1.5" stroke-dasharray="4 3" fill="none" />
+  <text x="160" y="182" fill="var(--text-muted)" font-size="12">пунктир: из чего складывается agility</text>
+</svg>
+</Figure>
+
+Ловушка, которую книга разбирает отдельно: бизнес говорит «time to market», архитектор слышит «agility» и улучшает только её. Но agility без быстрых тестов и без безопасной выкладки не даёт скорости: изменение готово за день, а выходит через месяц.
+
+## CAP и PACELC
+
+В распределённой системе данные лежат на нескольких узлах. Теорема CAP описывает, что происходит, когда сеть между узлами рвётся (network partition):
+
+- **Consistency**: любое чтение после записи видит эту запись, на каком бы узле оно ни шло.
+- **Availability**: каждый запрос к живому узлу получает ответ, пусть и не самый свежий.
+- **Partition tolerance**: система продолжает работать при потере сообщений между узлами.
+
+<Figure caption="Разрыв сети: узел B не знает о записи на узле A и должен выбрать">
+<svg viewBox="0 0 560 230" width="560" height="230" role="img" aria-label="Запись пришла на узел A, связь с узлом B оборвана, B выбирает между отказом и старыми данными">
+  <rect x="20" y="40" width="150" height="70" rx="10" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="95" y="70" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Node A</text>
+  <text x="95" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">seat 6A = sold</text>
+  <rect x="390" y="40" width="150" height="70" rx="10" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+  <text x="465" y="70" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Node B</text>
+  <text x="465" y="94" text-anchor="middle" fill="var(--text-muted)" font-size="13">seat 6A = free</text>
+  <path d="M170 75 H250 M310 75 H390" stroke="var(--border-strong)" stroke-width="2" />
+  <path d="M262 62 l24 26 M286 62 l-24 26" stroke="var(--bad)" stroke-width="3" />
+  <text x="280" y="50" text-anchor="middle" fill="var(--bad)" font-size="13">partition</text>
+  <text x="465" y="140" text-anchor="middle" fill="currentColor" font-size="13">Читатель спрашивает B: место свободно?</text>
+  <rect x="300" y="160" width="120" height="56" rx="8" fill="var(--surface)" stroke="var(--role-a)" stroke-width="2" />
+  <text x="360" y="184" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">CP</text>
+  <text x="360" y="204" text-anchor="middle" fill="var(--text-muted)" font-size="12">ошибка, ждём сеть</text>
+  <rect x="430" y="160" width="120" height="56" rx="8" fill="var(--surface)" stroke="var(--role-c)" stroke-width="2" />
+  <text x="490" y="184" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">AP</text>
+  <text x="490" y="204" text-anchor="middle" fill="var(--text-muted)" font-size="12">«свободно» (устарело)</text>
+</svg>
+</Figure>
+
+Формулировку «выберите две из трёх» понимают неверно. Разрывы сети случаются всегда, поэтому partition tolerance не выбирают, она обязательна. Выбор только один: что делать **во время** разрыва. Отказать в ответе и сохранить consistency (CP) или ответить старыми данными и сохранить availability (AP). Пока сеть цела, система даёт и то и другое.
+
+**PACELC** дополняет CAP вторым вопросом: если разрыва нет (Else), что важнее, latency или consistency? Строгая согласованность ждёт подтверждения от реплик и поэтому медленнее даже в спокойное время.
+
+<Tabs>
+<Tab label="Выбрать consistency">
+
+Система отказывает в ответе, но никогда не показывает устаревшие данные. Подходит там, где ошибка дороже недоступности:
+
+- **Продажа билетов**: если место 6A продано на узле A, а узел B во время разрыва покажет его свободным, на рейс придут два пассажира.
+- **Остатки на складе**: последний товар продаётся дважды, приходится отменять заказ.
+- **Финансы**: биржевой стакан с устаревшими ценами ведёт к сделкам по неверной цене.
+
+</Tab>
+<Tab label="Выбрать availability">
+
+Система отвечает всегда, а данные становятся согласованными позже (eventual consistency): через секунды или минуты. Так устроено большинство систем:
+
+- **Соцсеть**: новый аватар пару минут виден не всем, и никто не пострадал.
+- **Каталог фильмов**: старое описание фильма лучше пустой страницы.
+- **Отзывы и часы работы**: слегка устаревшие часы лучше, чем никакие.
+
+</Tab>
+</Tabs>
+
+<Note kind="warn" title="Consistency в CAP и в ACID это разное">В CAP consistency значит linearizability: все узлы видят одну последнюю запись. В ACID consistency значит, что транзакция переводит базу из одного допустимого состояния в другое, не нарушая ограничений. Одна база может быть ACID-согласованной и при этом AP по CAP.</Note>
+
+## Правило трёх характеристик
+
+Книга советует держать список характеристик как можно короче. Антипаттерн «generic architecture» это попытка поддержать всё: каждая поддержанная характеристика усложняет систему ещё до того, как команда начала решать задачу домена.
+
+Расставлять приоритеты по всему списку бесполезно: заинтересованные стороны никогда не согласятся о порядке двадцати пунктов. Книга предлагает другое: попросить их выбрать **три самые важные** характеристики, в любом порядке. О трёх договориться легко, а спор о том, какие три, сам выявляет, что для бизнеса главное. На доске выше пресет «User satisfaction» поднимает семь primary-характеристик, и доска предупреждает: это сигнал вернуться к заказчику.
+
+## Архитектура и дизайн
+
+Не каждая важная характеристика требует архитектурного решения. Пример книги с customizability:
+
+<Cols>
+
+```text cap="Решение архитектурой: microkernel" role="a"
+core/              ядро: общий процесс оформления
+plugins/
+  pricing-eu/      правила цены для региона
+  pricing-us/
+  pricing-ua/
+plugin-registry    ядро находит и подключает plug-ins
+```
+
+```ts cap="Решение дизайном: Template Method" role="c"
+abstract class Checkout {
+  // Общий процесс задаёт родитель
+  run(order: Order) {
+    const price = this.price(order)
+    return this.charge(order, price)
+  }
+  // Точку настройки переопределяет наследник
+  protected abstract price(order: Order): number
+  private charge(order: Order, price: number) {
+    return { id: order.id, price }
+  }
+}
+```
+
+</Cols>
+
+Если customizability primary и важна в масштабе всей системы, её поддерживают структурой: стиль microkernel. Если стиль выбран ради других характеристик, customizability всё равно достижима внутри кода, паттерном Template Method. Отсюда второй вывод книги: архитектору не нужно найти идеальный список характеристик. Если характеристика пропущена, разработчики часто реализуют её дизайном. Важно правильно найти те, которые требуют структуры.
+
+## Итог
+
+<Summary title="Компромиссы">
+Характеристики связаны: рост одной давит на другие или помогает им. Конфликт двух primary-характеристик это решение, которое архитектор принимает явно и записывает. CAP не про «две из трёх», а про выбор между consistency и availability во время разрыва сети; PACELC добавляет выбор между latency и consistency в спокойное время. Primary-характеристик три, остальные достигаются дизайном.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="По CAP можно выбрать любые две из трёх свойств.">
+
+Partition tolerance в распределённой системе обязательна: сеть рвётся всегда. Выбор только между consistency и availability, и только на время разрыва.
+
+</Toggle>
+<Toggle title="Agility улучшается сама по себе.">
+
+Agility составная: она складывается из modularity, testability и deployability. Без них изменения готовы быстро, но выходят медленно.
+
+</Toggle>
+<Toggle title="Компромисс значит, что архитектура плохая.">
+
+Компромисс есть всегда. Плохая архитектура та, в которой компромисс сделан неявно: никто не решал, что чем жертвует, и это выяснилось в production.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="trade-off">Gaining one characteristic at the expense of another.</Term>
+<Term name="CAP theorem">During a network partition, a distributed system must choose between consistency and availability.</Term>
+<Term name="PACELC">If Partition, choose Availability or Consistency; Else, choose Latency or Consistency.</Term>
+<Term name="eventual consistency">Replicas converge to the same value some time after a write.</Term>
+<Term name="linearizability">Every read returns the latest completed write, as if there were one copy of the data.</Term>
+<Term name="generic architecture">An anti-pattern: an architecture that tries to support every characteristic.</Term>
+</Glossary>

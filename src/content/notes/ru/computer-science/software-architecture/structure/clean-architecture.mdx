@@ -1,0 +1,967 @@
+---
+title: Clean Architecture
+icon: 🧅
+order: 30
+status: draft
+description: Dependency Rule и четыре круга, содержимое слоёв, порты и адаптеры, путь запроса через границы, сравнение с Layered, MVC и Hexagonal на одном примере.
+legend:
+  - role: a
+    label: Entities
+  - role: b
+    label: Use Cases и порты
+  - role: c
+    label: Interface Adapters
+  - role: d
+    label: Frameworks, drivers, composition root
+  - role: f
+    label: MVC и общее
+---
+
+Clean Architecture делит систему на концентрические круги. Внутри лежит смысл: бизнес-правила. Снаружи лежат технологии: фреймворки, базы, UI. Одно правило держит всё вместе: зависимости в коде смотрят только внутрь.
+
+## Dependency Rule и круги
+
+**Dependency Rule** это главное правило. Любая зависимость в исходном коде указывает к центру системы, туда, где смысл и бизнес-логика. Ни один класс, тип или функция внешнего круга не упоминается внутри внутреннего. Внешний код может зависеть от внутреннего, внутренний никогда не зависит от внешнего. Если это нарушено, нарушена архитектура.
+
+<Figure caption="Четыре круга. Зависимость направлена от внешнего круга к внутреннему">
+<svg viewBox="0 0 620 440" width="620" height="440" role="img" aria-label="Концентрические круги: Frameworks and Drivers, Interface Adapters, Use Cases, Entities. Стрелка зависимости направлена внутрь.">
+  <defs>
+    <marker id="ca1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <circle cx="215" cy="220" r="205" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <circle cx="215" cy="220" r="155" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <circle cx="215" cy="220" r="105" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <circle cx="215" cy="220" r="55" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="215" y="44" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Frameworks and Drivers</text>
+  <text x="215" y="94" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Interface Adapters</text>
+  <text x="215" y="144" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Use Cases</text>
+  <text x="215" y="224" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Entities</text>
+  <text x="420" y="44" fill="currentColor" font-size="12">Express, React, база, браузер</text>
+  <text x="420" y="94" fill="currentColor" font-size="12">Controllers, Presenters, Gateways</text>
+  <text x="420" y="144" fill="currentColor" font-size="12">Interactors, ports</text>
+  <text x="420" y="224" fill="currentColor" font-size="12">Бизнес-правила</text>
+  <path d="M590 330H290" stroke="currentColor" stroke-width="2.5" marker-end="url(#ca1)"/>
+  <text x="440" y="352" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">зависимости смотрят внутрь</text>
+</svg>
+</Figure>
+
+В коде круги выстраиваются в цепочку `infrastructure → interface → application → domain`:
+
+| Круг | Название в книге | Что внутри | Пример |
+| --- | --- | --- | --- |
+| 1. Domain | Entities, Enterprise Business Rules | Бизнес-сущности, правила которых не зависят от приложения, базы и фреймворка | `User` с проверкой email |
+| 2. Application | Use Cases, Application Business Rules | Как сущности используются в конкретном приложении. Interactors не зависят от UI и базы | `RegisterUser`, `CalculateMonthlyReport` |
+| 3. Interface | Interface Adapters | Перевод данных между внешним миром и use cases: controllers, presenters, gateways, mappers | `UserController`, `UserPresenter` |
+| 4. Infrastructure | Frameworks and Drivers | Всё, что можно заменить: Express, React, база, файловая система | Express, клиент MongoDB |
+
+Что система получает от этого правила:
+
+| Свойство | Что оно значит |
+| --- | --- |
+| Независимость от фреймворка | Фреймворк остаётся инструментом, а систему не загоняют в его ограничения |
+| Независимость от UI | Web-интерфейс можно заменить консольным, правила не изменятся |
+| Независимость от базы | SQL можно заменить на MongoDB, правила с базой не связаны |
+| Независимость от внешних агентов | Правила ничего не знают об интерфейсах внешнего мира |
+| Тестируемость | Правила проверяются без UI, базы и веб-сервера |
+
+## Слои Clean Architecture
+
+Каждый круг состоит из нескольких видов элементов. Домен отвечает на вопрос «что система знает», application на вопрос «что система делает».
+
+<Tabs>
+<Tab label="Domain">
+
+Ядро: смысл программы, её правила и язык предметной области. Если убрать всё остальное, домен всё равно имеет смысл. Он существует вне программы: бизнес пользуется им и без приложений.
+
+| Элемент | Что это |
+| --- | --- |
+| Entity | Объект с identity и поведением. Защищает свои инварианты |
+| Value Object | Неизменяемое значение без identity, всегда валидное |
+| Aggregate | Несколько связанных сущностей, которые меняются только вместе, через aggregate root |
+| Domain Service | Правило, которое касается нескольких сущностей и не принадлежит ни одной |
+| Domain Event | Запись о важном бизнес-факте: `UserRegistered`, `OrderPaid` |
+| Exception | Нарушение правила бизнеса, а не баг программы: `InvalidEmailError` |
+
+</Tab>
+<Tab label="Application">
+
+Сценарии использования: регистрация, оплата заказа, импорт. Слой организует, как применять доменные правила, а что такое бизнес, не решает. Именно он содержит порты, потому что связывает entities с инфраструктурой.
+
+| Элемент | Что это |
+| --- | --- |
+| Use Case (Interactor) | Одно намерение пользователя или процесса. Работает через интерфейсы, про UI и базу не знает |
+| Port (Boundary) | Интерфейс, который описывает границу слоя |
+| DTO | Плоская структура без логики для передачи между слоями |
+| Policy, Workflow | Правило порядка между use cases, например «после оплаты создать доставку» |
+| Handler | Реакция на событие: письмо, начисление |
+| Application Event | Событие уровня приложения, а не бизнес-факт |
+
+</Tab>
+<Tab label="Interface Adapters">
+
+Слой между чистой логикой и грязной инфраструктурой. Всё, что общается с внешним миром (UI, HTTP, CLI), приводит данные в формат use cases и обратно. Это по сути один большой boundary со своим внутренним устройством.
+
+| Элемент | Что это |
+| --- | --- |
+| Controller | Входная точка: принимает HTTP, CLI, событие и вызывает input port |
+| Presenter | Принимает данные от приложения, форматирует и готовит их для View. Тестируемый объект |
+| View Model | Данные в готовой форме для экрана. Создаётся в Presenter |
+| Gateway | Реализация output port для базы, API или файловой системы |
+| Mapper | Преобразование между Entity и DTO |
+| Validator | Проверка формата входных данных |
+
+</Tab>
+<Tab label="Infrastructure">
+
+Всё, что связывает код с технической реальностью. Не решает, что делать, а знает, как.
+
+| Область | Что входит |
+| --- | --- |
+| Persistence | Базы и хранилища, ORM и драйверы |
+| Communication | Сетевые протоколы, HTTP-серверы, очереди |
+| External integrations | Платёжные системы, почта, геолокация |
+| Security | Токены, хеширование паролей |
+| Observability | Логи, метрики, трассировка |
+| Configuration | Файлы и переменные окружения, DI-контейнер, composition root |
+| Testing | In-memory адаптеры, fakes, fixtures |
+| Deployment | CI/CD, контейнеры, оркестрация |
+
+</Tab>
+</Tabs>
+
+## Entity, Value Object, DTO и Data Structure
+
+Четыре вида данных отличаются тем, есть ли у них identity и поведение.
+
+| Вид | Identity | Поведение | Как сравнивают |
+| --- | --- | --- | --- |
+| Entity | Есть (`id`) | Есть, защищает инварианты | По identity |
+| Value Object | Нет | Только валидность и операции над значением | По значению |
+| DTO | Нет | Нет, только данные | Не сравнивают |
+| Data Structure | Нет | Нет, представление для алгоритма или инфраструктуры (строка таблицы, документ) | Не сравнивают |
+
+DTO передаёт данные между слоями одного приложения. Serialization это его частный случай: данные выходят за пределы приложения, например в сеть, и приводятся к формату, который ждёт получатель.
+
+```ts title="tests/identity.ts" role="a"
+import { User } from '../entities/User'
+
+// Value Object: нет identity, равенство по значению, всегда валиден.
+class Email {
+  private readonly value: string
+
+  constructor(raw: string) {
+    if (!/^\S+@\S+\.\S+$/.test(raw)) throw new Error('Invalid email')
+    this.value = raw.toLowerCase()
+  }
+
+  equals(other: Email): boolean {
+    return this.value === other.value
+  }
+
+  toString(): string {
+    return this.value
+  }
+}
+
+console.log(new Email('A@example.com').equals(new Email('a@example.com'))) // true: одно и то же значение
+
+// Entity: те же поля, другой id, значит другой объект.
+const first = new User('1', 'Ann', 'ann@example.com')
+const second = new User('2', 'Ann', 'ann@example.com')
+console.log(first.id === second.id) // false
+
+first.changeEmail('new@example.com') // состояние поменялось, identity прежняя
+console.log(first.id, first.email) // 1 new@example.com
+```
+
+## Порты и адаптеры
+
+**Port** это контракт между слоями: интерфейс, который описывает, что можно сделать, но не как. Где проходит граница между слоями, там появляется порт. Реализация порта это **adapter**. Порты это то, что в Clean Architecture называется boundaries.
+
+Портов два вида: input и output.
+
+| Порт | Кто вызывает | Кто реализует | Пример |
+| --- | --- | --- | --- |
+| Input port | Внешний круг (controller) | Use case | `CreateUserInputBoundary` |
+| Output port | Use case | Внешний круг (gateway, presenter) | `UserGateway`, `CreateUserOutputBoundary` |
+
+Порты почти всегда лежат в application, потому что этот слой связывает entities с инфраструктурой. Интерфейс принадлежит тому, кто им пользуется, а не тому, кто его реализует.
+
+Название **gateway** используют в двух смыслах. В широком это любой output port к внешней системе, и Repository с API Endpoint его частные виды. В узком это порт к внешнему миру: платёжная система, почта. **Repository** в отличие от него хранит и достаёт доменные сущности, это «память системы». По роли это одно и то же, разница только в смысле.
+
+**Driver** это самый низкий уровень реализации: клиент базы, который пишет запросы напрямую. Gateway обычно работает не с драйвером, а с его оболочкой, например с моделью. Вместо `driver.execute(sqlGetUser)` пишут `userModel.getById(id)`.
+
+Кто в диаграмме общается с базой? Use case или entity, но только через интерфейс, не напрямую.
+
+## Пересечение границ
+
+Данные при переходе между кругами принимают форму, удобную внутреннему кругу. Use case не подстраивается под формат базы, база подстраивается под use case. Если внешний круг навязывает свой формат, правило зависимости нарушено. Поэтому границу пересекают простые структуры (`CreateUserRequest`, `CreateUserResponse`), а не Entity и не документы базы.
+
+Ниже путь запроса через границы. Код этих шагов лежит в разделе «Пример: MVC и Clean».
+
+<Flow
+  lanes={[
+    { id: 'fw', label: 'Framework', where: 'HTTP-сервер', role: 'd' },
+    { id: 'ctrl', label: 'Controller', where: 'Interface Adapters', role: 'c' },
+    { id: 'uc', label: 'Interactor', where: 'Use Cases', role: 'b' },
+    { id: 'ent', label: 'Entity', where: 'Entities', role: 'a' },
+    { id: 'gw', label: 'Gateway', where: 'Interface Adapters', role: 'c' },
+    { id: 'pres', label: 'Presenter', where: 'Interface Adapters', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'ok',
+      label: 'Пользователь создан',
+      steps: [
+        { lane: 'fw', t: 'POST /users', h: 'Сервер принимает запрос', p: 'Он читает тело и передаёт его в <code>UserController.create(body)</code>. Решений он не принимает.' },
+        { lane: 'ctrl', t: 'input port', h: 'Controller собирает Request', p: 'Из сырого тела получается <code>CreateUserRequest</code>. Controller создаёт <code>CreateUserPresenter</code> и вызывает <code>CreateUserInputBoundary.execute(request, presenter)</code>. Вызов и зависимость идут в одну сторону: внутрь.' },
+        { lane: 'uc', t: 'new User', h: 'Interactor создаёт Entity', p: '<code>CreateUserInteractor</code> вызывает конструктор <code>User</code>.' },
+        { lane: 'ent', t: 'invariant', h: 'Entity проверяет себя', p: 'Конструктор проверяет email и приводит его к нижнему регистру.' },
+        { lane: 'uc', t: 'UserGateway', h: 'Interactor ищет дубликат', p: 'Он вызывает <code>users.findByEmail</code>. Вызов идёт наружу, но Interactor знает только интерфейс <code>UserGateway</code>, который объявлен в его собственном круге.' },
+        { lane: 'gw', t: 'UserStore', h: 'Gateway говорит с хранилищем', p: '<code>StoreUserGateway</code> превращает <code>User</code> в строку <code>UserRow</code> и обратно. Про драйвер он знает только интерфейс <code>UserStore</code>.' },
+        { lane: 'uc', t: 'output port', h: 'Interactor отдаёт результат', p: 'Interactor сохраняет пользователя и вызывает <code>output.present(response)</code>, где <code>response</code> простая структура. <code>output</code> объявлен в круге Use Cases, а реализован снаружи. Вызов идёт наружу, зависимость идёт внутрь.' },
+        { lane: 'pres', t: 'view model', h: 'Presenter готовит ответ', p: '<code>CreateUserPresenter</code> собирает статус 201 и тело ответа. Interactor не знает, что это HTTP.' },
+        { lane: 'fw', t: 'response', h: 'Сервер отвечает', p: 'Controller вернул <code>presenter.result</code>, сервер записал его в ответ.' },
+      ],
+    },
+    {
+      id: 'invalid',
+      label: 'Некорректный email',
+      steps: [
+        { lane: 'fw', t: 'POST /users', h: 'Сервер принимает запрос', p: 'Тело содержит email без домена и передаётся в controller.' },
+        { lane: 'ctrl', t: 'input port', h: 'Controller вызывает use case', p: 'Тот же <code>execute(request, presenter)</code>. Controller не проверяет email: правило принадлежит Entity.' },
+        { lane: 'uc', t: 'new User', h: 'Interactor создаёт Entity', p: 'Он вызывает конструктор <code>User</code> внутри <code>try</code>.' },
+        { lane: 'ent', t: 'throw', h: 'Entity отказывается существовать', p: 'Конструктор бросает <code>InvalidEmailError</code>.' },
+        { lane: 'uc', t: 'presentError', h: 'Interactor переводит ошибку', p: 'Он ловит <code>InvalidEmailError</code> и вызывает <code>output.presentError(\'invalid-email\')</code>. Исключение доменного круга не выходит за границу.' },
+        { lane: 'pres', t: 'view model', h: 'Presenter выбирает статус', p: 'Код <code>invalid-email</code> становится статусом 422 с телом <code>{ error }</code>. Что значит 422, знает только Presenter.' },
+      ],
+    },
+  ]}
+/>
+
+Два порта показывают разницу между вызовом и зависимостью. Input port вызывают снаружи внутрь, зависимость идёт туда же. Output port вызывают изнутри наружу, а зависимость всё равно идёт внутрь, потому что интерфейс объявлен во внутреннем круге. Подробнее об этом на странице <PageLink to="computer-science/software-architecture/structure/layers-and-levels" />.
+
+## Clean и Layered
+
+Clean Architecture выросла из Layered Architecture. Layered требует, чтобы слои вызывали друг друга сверху вниз, и бизнес-логика оказывается зависимой от доступа к данным. Clean требует, чтобы слои смотрели в сторону домена, поэтому зависимость от доступа к данным разворачивается через интерфейс.
+
+<Figure caption="Layered: зависимость идёт вниз до базы. Clean: зависимость идёт вверх к домену">
+<svg viewBox="0 0 620 330" width="620" height="330" role="img" aria-label="Слева Layered: controllers, services, repositories, DB, стрелки вниз. Справа Clean: infrastructure, interface, application, domain, стрелки вверх.">
+  <defs>
+    <marker id="ca2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+  </defs>
+  <text x="140" y="20" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Layered</text>
+  <rect x="40" y="34" width="200" height="46" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="140" y="62" text-anchor="middle" fill="currentColor" font-size="14">controllers</text>
+  <rect x="40" y="110" width="200" height="46" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="140" y="138" text-anchor="middle" fill="currentColor" font-size="14">services</text>
+  <rect x="40" y="186" width="200" height="46" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="140" y="214" text-anchor="middle" fill="currentColor" font-size="14">repositories</text>
+  <rect x="40" y="262" width="200" height="46" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="140" y="290" text-anchor="middle" fill="currentColor" font-size="14">DB</text>
+  <path d="M140 80V108M140 156V184M140 232V260" stroke="currentColor" stroke-width="2" marker-end="url(#ca2)"/>
+
+  <text x="470" y="20" text-anchor="middle" fill="currentColor" font-size="15" font-weight="700">Clean</text>
+  <rect x="370" y="34" width="200" height="46" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="470" y="62" text-anchor="middle" fill="currentColor" font-size="14">domain</text>
+  <rect x="370" y="110" width="200" height="46" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+  <text x="470" y="138" text-anchor="middle" fill="currentColor" font-size="14">application</text>
+  <rect x="370" y="186" width="200" height="46" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="470" y="214" text-anchor="middle" fill="currentColor" font-size="14">interface</text>
+  <rect x="370" y="262" width="200" height="46" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="470" y="290" text-anchor="middle" fill="currentColor" font-size="14">infrastructure</text>
+  <path d="M470 260V234M470 184V158M470 108V82" stroke="currentColor" stroke-width="2" marker-end="url(#ca2)"/>
+</svg>
+</Figure>
+
+| | Layered | Clean |
+| --- | --- | --- |
+| Цепочка зависимостей | `controllers → services → repositories → DB` | `infrastructure → interface → application → domain` |
+| Кто описывает контракт на хранилище | Конкретный слой repositories | Use case, во внутреннем круге |
+| Смена базы | Затрагивает services | Затрагивает только реализацию gateway |
+| Проверка бизнес-логики | Нужна база или мок конкретного repository | Хватает fake интерфейса |
+| Модели | ORM-модель ходит через все слои | Через границы идут простые структуры |
+| Когда хватает | Простая логика, CRUD | Сложная логика, долгая жизнь, смена технологий |
+
+Layered как стиль разбирается на странице <PageLink to="computer-science/software-architecture/styles/layered-monolith" />.
+
+## MVC и модели
+
+В классическом MVC **Model** это сердце приложения. Она знает всё: как устроены данные, как их проверить, как сохранить и как отдать. Controller вызывает методы Model и решает, что показать, а View отрисовывает результат. Это удобно и быстро, но модель превращается в «божественный объект»: слишком умный и слишком связанный с базой, поэтому система хрупка при росте.
+
+Типичный пример это Mongoose. Он описывает структуру коллекции, проверяет данные, сохраняет их, форматирует и может хранить бизнес-логику в методах схемы. По сути Mongoose объединяет Entity (смысл данных) и Repository (работу с базой) в одном слое. Это даёт простоту и скорость ценой независимости: сменить MongoDB на другую базу значит переписать модель.
+
+В Clean Architecture Model остаётся как понятие, но перестаёт быть одним файлом или классом. Она разделяется по слоям:
+
+| Работа Model в MVC | Кто её делает в Clean |
+| --- | --- |
+| Бизнес-смысл данных и правила, по которым они живут | Entity |
+| Как сущности используются и взаимодействуют | Use Case |
+| Где и как хранить | Gateway, контракт в круге Use Cases, реализация снаружи |
+| Форматирование ответа | Presenter |
+
+Controller и View остаются: первый принимает запрос и передаёт данные в use case, второй отвечает за вывод (HTML, JSON или что угодно). Model не исчезает, а становится идеей, распределённой по слоям. В простой системе Model это реальный объект, в сложной это концепция с тем же смыслом: описать, что такое бизнес и как он себя ведёт.
+
+Название ORM вводит в заблуждение. Он обещает превращать объект в таблицу и обратно, но объект это поведение (методы, инварианты, скрытые поля), а таблица это данные без поведения. Объект и данные не равны. Под названием ORM работает **Data Mapper**: инфраструктурный посредник между программой и базой.
+
+Страница про MV* целиком: <PageLink to="computer-science/software-architecture/structure/mv-star" />.
+
+## Пример: MVC и Clean
+
+Один сценарий в двух архитектурах: `POST /users` создаёт пользователя. Ответ 201 при успехе, 409 для занятого email, 422 для невалидного. Выбери вкладку и кликай по файлам.
+
+<Tabs>
+<Tab label="MVC">
+
+Четыре файла. Модель Mongoose хранит схему, правило, форматирование ответа и сама пишет в базу.
+
+<Files>
+
+<FileKind name="model" title="model">
+
+**Model** в MVC это схема, бизнес-правила и доступ к базе в одном объекте.
+
+</FileKind>
+
+<FileKind name="controller" title="controller">
+
+**Controller** принимает запрос, вызывает модель и отвечает.
+
+</FileKind>
+
+<FileKind name="glue" title="маршруты и сервер">
+
+**Маршруты и сервер** связывают адрес с controller и подключают базу.
+
+</FileKind>
+
+<File path="models/User.ts" kind="model">
+
+Схема, правило email, форматирование ответа. Один объект одновременно Entity, Repository и Presenter. Чтобы заменить MongoDB, модель переписывается.
+
+```ts role="f"
+import mongoose from 'mongoose'
+
+const EMAIL = /^\S+@\S+\.\S+$/
+
+const userSchema = new mongoose.Schema({
+  name: { type: String, required: true, minlength: 2 },
+  email: { type: String, required: true, unique: true, lowercase: true, match: EMAIL },
+  createdAt: { type: Date, default: Date.now },
+})
+
+// Бизнес-правило живёт в модели вместе со схемой хранения.
+userSchema.methods.changeEmail = function (next: string) {
+  if (!EMAIL.test(next)) throw new Error('Invalid email')
+  this.email = next
+}
+
+// Форматирование ответа тоже в модели.
+userSchema.methods.toResponse = function () {
+  return { id: this._id, name: this.name, email: this.email }
+}
+
+// Один объект одновременно Entity, Repository (User.create, User.findOne) и Presenter.
+export const User = mongoose.model('User', userSchema)
+```
+
+</File>
+
+<File path="controllers/userController.ts" kind="controller">
+
+Вызывает `User.create`: валидация и запись происходят внутри модели. Результаты базы (`code === 11000`) и валидатора Mongoose (`ValidationError`) Controller переводит в статусы сам, то есть знает про Mongo.
+
+```ts role="f"
+import type { Request, Response } from 'express'
+import { User } from '../models/User'
+
+export async function createUser(req: Request, res: Response) {
+  try {
+    const user = await User.create({ name: req.body.name, email: req.body.email }) // валидация и запись в базу внутри модели
+    res.status(201).json({ data: user.toResponse() })
+  } catch (err: any) {
+    if (err.code === 11000) return res.status(409).json({ error: 'email-taken' }) // нарушен unique-индекс MongoDB
+    if (err.name === 'ValidationError') return res.status(422).json({ error: 'invalid-email' })
+    res.status(500).json({ error: 'unexpected' })
+  }
+}
+```
+
+</File>
+
+<File path="routes/userRoutes.ts" kind="glue">
+
+Один маршрут.
+
+```ts role="f"
+import { Router } from 'express'
+import { createUser } from '../controllers/userController'
+
+export const userRoutes = Router()
+userRoutes.post('/users', createUser)
+```
+
+</File>
+
+<File path="server.ts" kind="glue" side="config">
+
+Подключает Express и MongoDB.
+
+```ts role="f"
+import express from 'express'
+import mongoose from 'mongoose'
+import { userRoutes } from './routes/userRoutes'
+
+const app = express()
+app.use(express.json())
+app.use(userRoutes)
+
+await mongoose.connect('mongodb://localhost:27017/app')
+app.listen(3000)
+```
+
+</File>
+
+</Files>
+
+</Tab>
+<Tab label="Clean Architecture">
+
+Четырнадцать файлов в четырёх кругах. Ядро (`entities`, `use-cases`) не импортирует ничего снаружи: ни HTTP, ни базу.
+
+<Files>
+
+<FileKind name="entity" title="entity">
+
+**Entity** это объект с identity и правилами, которые всегда истинны. Здесь `User` не позволяет существовать с невалидным email.
+
+</FileKind>
+
+<FileKind name="usecase" title="use case">
+
+**Use case** это один сценарий приложения. Объявляет свои input и output ports и контракт на хранилище, а реализовывать их поручает внешнему кругу.
+
+</FileKind>
+
+<FileKind name="adapter" title="interface adapter">
+
+**Interface adapter** переводит между внешним миром и use case: controller принимает ввод, presenter готовит ответ, gateway работает с хранилищем.
+
+</FileKind>
+
+<FileKind name="framework" title="framework и driver">
+
+**Framework и driver** это технологии: HTTP-сервер, клиент базы. Заменяются без изменений внутри.
+
+</FileKind>
+
+<FileKind name="root" title="composition root">
+
+**Composition root** собирает все круги вместе. Единственное место, где видны все конкретные классы.
+
+</FileKind>
+
+<File path="entities/User.ts" kind="entity">
+
+Правило email проверяется в конструкторе и в `changeEmail`. Ни базы, ни HTTP.
+
+```ts role="a"
+export class InvalidEmailError extends Error {
+  constructor(email: string) {
+    super(`Invalid email: ${email}`)
+    this.name = 'InvalidEmailError'
+  }
+}
+
+// Entity: у неё есть identity (id) и правило, которое всегда истинно: email валиден.
+export class User {
+  private _email: string
+
+  constructor(
+    readonly id: string,
+    readonly name: string,
+    email: string,
+  ) {
+    this._email = User.validate(email)
+  }
+
+  get email(): string {
+    return this._email
+  }
+
+  changeEmail(next: string): void {
+    this._email = User.validate(next)
+  }
+
+  private static validate(email: string): string {
+    if (!/^\S+@\S+\.\S+$/.test(email)) throw new InvalidEmailError(email)
+    return email.toLowerCase()
+  }
+}
+```
+
+</File>
+
+<File path="use-cases/create-user/models.ts" kind="usecase">
+
+Простые структуры, которые пересекают границу. Entity и документы базы наружу не выходят.
+
+```ts role="b"
+// Простые структуры данных: границу пересекают они, а не Entity и не документы базы.
+export interface CreateUserRequest {
+  name: string
+  email: string
+}
+
+export interface CreateUserResponse {
+  id: string
+  name: string
+  email: string
+}
+
+export type CreateUserError = 'invalid-email' | 'email-taken'
+```
+
+</File>
+
+<File path="use-cases/create-user/CreateUserInputBoundary.ts" kind="usecase">
+
+Input port. Через него внешний круг вызывает use case.
+
+```ts role="b"
+import type { CreateUserRequest } from './models'
+import type { CreateUserOutputBoundary } from './CreateUserOutputBoundary'
+
+// Input port: так внешний круг вызывает use case.
+export interface CreateUserInputBoundary {
+  execute(request: CreateUserRequest, output: CreateUserOutputBoundary): Promise<void>
+}
+```
+
+</File>
+
+<File path="use-cases/create-user/CreateUserOutputBoundary.ts" kind="usecase">
+
+Output port. Через него use case отдаёт результат, не зная, кто его получит.
+
+```ts role="b"
+import type { CreateUserError, CreateUserResponse } from './models'
+
+// Output port: так use case отдаёт результат наружу, не зная, кто его получит.
+export interface CreateUserOutputBoundary {
+  present(response: CreateUserResponse): void
+  presentError(error: CreateUserError): void
+}
+```
+
+</File>
+
+<File path="use-cases/UserGateway.ts" kind="usecase">
+
+Контракт на хранилище. Лежит в круге Use Cases, потому что его описывает тот, кому хранилище нужно.
+
+```ts role="b"
+import type { User } from '../entities/User'
+
+// Output port к хранилищу. Лежит во внутреннем круге: его описывает тот, кто им пользуется.
+export interface UserGateway {
+  findByEmail(email: string): Promise<User | null>
+  save(user: User): Promise<void>
+}
+```
+
+</File>
+
+<File path="use-cases/create-user/CreateUserInteractor.ts" kind="usecase">
+
+Сценарий. Создаёт Entity, проверяет уникальность, сохраняет и отдаёт результат через output port. Ошибку Entity превращает в код ошибки.
+
+```ts role="b"
+import { InvalidEmailError, User } from '../../entities/User'
+import type { UserGateway } from '../UserGateway'
+import type { CreateUserInputBoundary } from './CreateUserInputBoundary'
+import type { CreateUserOutputBoundary } from './CreateUserOutputBoundary'
+import type { CreateUserRequest } from './models'
+
+export class CreateUserInteractor implements CreateUserInputBoundary {
+  constructor(private readonly users: UserGateway) {}
+
+  async execute(request: CreateUserRequest, output: CreateUserOutputBoundary): Promise<void> {
+    let user: User
+    try {
+      user = new User(crypto.randomUUID(), request.name, request.email) // правило Entity
+    } catch (e) {
+      if (e instanceof InvalidEmailError) return output.presentError('invalid-email')
+      throw e
+    }
+
+    if (await this.users.findByEmail(user.email)) return output.presentError('email-taken')
+
+    await this.users.save(user)
+    output.present({ id: user.id, name: user.name, email: user.email })
+  }
+}
+```
+
+</File>
+
+<File path="interface-adapters/http.ts" kind="adapter">
+
+Форма ответа, удобная внешнему кругу.
+
+```ts role="c"
+// Ответ в форме, удобной внешнему кругу: статус и тело.
+export interface HttpResult {
+  status: number
+  body: unknown
+}
+```
+
+</File>
+
+<File path="interface-adapters/controllers/UserController.ts" kind="adapter">
+
+Превращает тело запроса в `CreateUserRequest`, создаёт presenter на запрос и вызывает input port. Про Express и `node:http` не знает.
+
+```ts role="c"
+import type { CreateUserInputBoundary } from '../../use-cases/create-user/CreateUserInputBoundary'
+import type { HttpResult } from '../http'
+import { CreateUserPresenter } from '../presenters/CreateUserPresenter'
+
+export class UserController {
+  constructor(private readonly createUser: CreateUserInputBoundary) {}
+
+  // Принимает сырое тело запроса, отдаёт готовый HttpResult. Про Express и node:http ничего не знает.
+  async create(body: { name?: unknown; email?: unknown }): Promise<HttpResult> {
+    const presenter = new CreateUserPresenter() // свой presenter на каждый запрос: общего состояния нет
+    await this.createUser.execute(
+      { name: String(body.name ?? ''), email: String(body.email ?? '') },
+      presenter,
+    )
+    return presenter.result
+  }
+}
+```
+
+</File>
+
+<File path="interface-adapters/presenters/CreateUserPresenter.ts" kind="adapter">
+
+Реализует output port. Знает, что код `email-taken` это статус 409, а `invalid-email` это 422.
+
+```ts role="c"
+import type { CreateUserOutputBoundary } from '../../use-cases/create-user/CreateUserOutputBoundary'
+import type { CreateUserError, CreateUserResponse } from '../../use-cases/create-user/models'
+import type { HttpResult } from '../http'
+
+// Presenter реализует output port и превращает ответ use case в view model: статус и тело.
+export class CreateUserPresenter implements CreateUserOutputBoundary {
+  result: HttpResult = { status: 500, body: { error: 'Use case did not respond' } }
+
+  present(response: CreateUserResponse): void {
+    this.result = { status: 201, body: { data: response } }
+  }
+
+  presentError(error: CreateUserError): void {
+    const status = error === 'email-taken' ? 409 : 422
+    this.result = { status, body: { error } }
+  }
+}
+```
+
+</File>
+
+<File path="interface-adapters/gateways/UserStore.ts" kind="adapter">
+
+Контракт к драйверу: строка в том виде, в каком её хранит база.
+
+```ts role="c"
+// Контракт к драйверу: строка в том виде, в каком её хранит база.
+export interface UserRow {
+  id: string
+  name: string
+  email: string
+}
+
+export interface UserStore {
+  insert(row: UserRow): Promise<void>
+  findByEmail(email: string): Promise<UserRow | undefined>
+}
+```
+
+</File>
+
+<File path="interface-adapters/gateways/StoreUserGateway.ts" kind="adapter">
+
+Gateway. Превращает `User` в строку и обратно. Знает формат хранилища, но не драйвер.
+
+```ts role="c"
+import { User } from '../../entities/User'
+import type { UserGateway } from '../../use-cases/UserGateway'
+import type { UserStore } from './UserStore'
+
+// Gateway: превращает User в строку и обратно. Знает формат хранилища, но не драйвер.
+export class StoreUserGateway implements UserGateway {
+  constructor(private readonly store: UserStore) {}
+
+  async save(user: User): Promise<void> {
+    await this.store.insert({ id: user.id, name: user.name, email: user.email })
+  }
+
+  async findByEmail(email: string): Promise<User | null> {
+    const row = await this.store.findByEmail(email)
+    return row ? new User(row.id, row.name, row.email) : null
+  }
+}
+```
+
+</File>
+
+<File path="frameworks/database/MapUserStore.ts" kind="framework">
+
+Driver. В реальном проекте здесь модель Mongoose или клиент SQL. Остальной код не меняется.
+
+```ts role="d"
+import type { UserRow, UserStore } from '../../interface-adapters/gateways/UserStore'
+
+// Driver. В реальном проекте здесь модель Mongoose или клиент SQL, снаружи ничего не меняется.
+export class MapUserStore implements UserStore {
+  private readonly rows = new Map<string, UserRow>()
+
+  async insert(row: UserRow): Promise<void> {
+    this.rows.set(row.id, row)
+  }
+
+  async findByEmail(email: string): Promise<UserRow | undefined> {
+    return [...this.rows.values()].find((r) => r.email === email)
+  }
+}
+```
+
+</File>
+
+<File path="frameworks/http/server.ts" kind="framework">
+
+HTTP-сервер: адреса и формат HTTP. Решения принимает controller.
+
+```ts role="d"
+import { createServer, type Server } from 'node:http'
+import type { UserController } from '../../interface-adapters/controllers/UserController'
+
+// Framework: сервер знает адреса и формат HTTP, а решения принимает controller.
+export function createHttpServer(users: UserController): Server {
+  return createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/users') {
+      res.writeHead(404).end()
+      return
+    }
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const { status, body } = await users.create(JSON.parse(raw))
+    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+  })
+}
+```
+
+</File>
+
+<File path="app/main.ts" kind="root" side="config">
+
+Composition root. Собирает цепочку снизу вверх: хранилище, gateway, interactor, controller, сервер.
+
+```ts role="d"
+import { MapUserStore } from '../frameworks/database/MapUserStore'
+import { createHttpServer } from '../frameworks/http/server'
+import { StoreUserGateway } from '../interface-adapters/gateways/StoreUserGateway'
+import { UserController } from '../interface-adapters/controllers/UserController'
+import { CreateUserInteractor } from '../use-cases/create-user/CreateUserInteractor'
+
+// Composition root: единственное место, где все круги видны сразу.
+const gateway = new StoreUserGateway(new MapUserStore())
+const interactor = new CreateUserInteractor(gateway)
+const controller = new UserController(interactor)
+
+createHttpServer(controller).listen(3000)
+```
+
+</File>
+
+</Files>
+
+Use case проверяется без HTTP и базы: тест подставляет fake gateway и fake output.
+
+```ts title="tests/CreateUser.test.ts" role="b"
+import { User } from '../entities/User'
+import { CreateUserInteractor } from '../use-cases/create-user/CreateUserInteractor'
+import type { CreateUserOutputBoundary } from '../use-cases/create-user/CreateUserOutputBoundary'
+import type { UserGateway } from '../use-cases/UserGateway'
+
+// Fake вместо базы и fake вместо presenter: ни HTTP, ни базы, ни фреймворка.
+const saved: User[] = []
+const gateway: UserGateway = {
+  findByEmail: async (email) => saved.find((u) => u.email === email) ?? null,
+  save: async (user) => { saved.push(user) },
+}
+const log: string[] = []
+const output: CreateUserOutputBoundary = {
+  present: (r) => log.push(`ok ${r.email}`),
+  presentError: (e) => log.push(`error ${e}`),
+}
+
+async function main() {
+  const interactor = new CreateUserInteractor(gateway)
+  await interactor.execute({ name: 'Ann', email: 'Ann@example.com' }, output)
+  await interactor.execute({ name: 'Ann', email: 'ann@example.com' }, output)
+  await interactor.execute({ name: 'Ann', email: 'oops' }, output)
+  console.log(log) // [ 'ok ann@example.com', 'error email-taken', 'error invalid-email' ]
+}
+main()
+```
+
+</Tab>
+</Tabs>
+
+Что изменилось при переходе:
+
+| | MVC | Clean |
+| --- | --- | --- |
+| Смена MongoDB на PostgreSQL | Переписывается модель, а с ней правило email и форматирование | Пишется новая реализация `UserStore`, остальное не трогается |
+| Где правило «email валиден» | В схеме Mongoose | В `User`, рядом ни одного импорта технологий |
+| Кто знает про коды ошибок базы | Controller (`code === 11000`) | Никто выше gateway |
+| Проверка сценария | Нужна база или мок Mongoose | Хватает двух fakes |
+| Цена | Мало файлов, быстро | Больше файлов и контрактов |
+
+MVC хорошо работает в простых и недолгих системах: CRUD-приложения, админки, внутренние инструменты. Clean становится необходимостью, когда логика сложная, а система должна быть гибкой, тестируемой и не привязанной к технологиям.
+
+## Clean и Hexagonal
+
+Главное различие в том, как устроены порты. Clean Architecture требует, чтобы слои смотрели в сторону домена, но разрешает внешнему кругу напрямую использовать внутренний. Порты собраны в один глобальный слой Interface Adapters. Hexagonal Architecture размещает порты внутри приложения и подключает внешний мир через них. Отдельного слоя-границы нет, адаптеры делятся на входные (primary, driving) и выходные (secondary, driven).
+
+Подходы совмещают: порты в каждом слое при структуре, как в Layered.
+
+<Tabs>
+<Tab label="Clean">
+
+```txt
+src/
+├── core/                      # Домен
+│   ├── entities/              # User, Product, Order
+│   ├── value-objects/         # Email, Money
+│   └── services/              # PaymentPolicy, DiscountCalculator
+├── use-cases/                 # Application
+│   └── users/
+│       ├── CreateUserInteractor.ts
+│       ├── CreateUserInputBoundary.ts    # input port
+│       └── CreateUserOutputBoundary.ts   # output port
+├── interface-adapters/        # Один слой-граница
+│   ├── controllers/
+│   ├── presenters/
+│   ├── gateways/              # Реализации контрактов хранилища
+│   └── mappers/
+├── infrastructure/            # Frameworks and Drivers
+│   ├── persistence/           # mongoose, prisma, in-memory
+│   ├── external-services/
+│   └── http/                  # express, fastify
+└── app/                       # Composition root
+    ├── main.ts
+    └── container.ts
+```
+
+</Tab>
+<Tab label="Hexagonal">
+
+```txt
+src/
+├── domain/                    # Центр шестиугольника
+│   ├── entities/
+│   ├── value-objects/
+│   ├── services/
+│   └── events/
+├── application/
+│   ├── use-cases/             # Каждый use case это входной порт
+│   ├── ports-in/              # CreateUserPort: для входящих адаптеров
+│   ├── ports-out/             # UserRepositoryPort: для внешних ресурсов
+│   └── dto/
+├── adapters/
+│   ├── in/                    # Primary: http, cli, messaging
+│   │   ├── http/
+│   │   └── cli/
+│   └── out/                   # Secondary: persistence, external-services, cache
+│       ├── persistence/
+│       └── external-services/
+├── infrastructure/            # Фреймворки, движки, транспорт
+│   ├── http/
+│   └── db/
+└── app/                       # Composition root, порты и адаптеры собираются здесь
+    ├── main.ts
+    └── container.ts
+```
+
+</Tab>
+</Tabs>
+
+| Clean Architecture | Hexagonal Architecture | Что это |
+| --- | --- | --- |
+| Entities | Domain model | Правила бизнеса, ядро |
+| Use Cases (interactors) | Application (use cases) | Сценарии |
+| Input boundary | Input port (primary, driving) | Как внешний мир вызывает ядро |
+| Output boundary и gateway interface | Output port (secondary, driven) | Как ядро просит внешний мир |
+| Controller, presenter, gateway | Primary и secondary adapters | Реализации портов на конкретной технологии |
+| Frameworks and Drivers | Infrastructure вне шестиугольника | Технологии |
+| Interface Adapters как один слой | Нет отдельного слоя | Где собраны порты |
+| Круги с Dependency Rule | Порты вокруг ядра | Как защищено ядро |
+
+В обеих архитектурах контракт принадлежит ядру, а реализация лежит снаружи. Код примера выше можно переложить в hexagonal-структуру переименованием: `CreateUserInputBoundary` станет входным портом, `UserGateway` станет выходным портом, controller и gateway станут адаптерами `in` и `out`.
+
+## Итог
+
+<Summary title="Clean Architecture">
+<span data-role="a">В центре лежат Entities и правила,</span> <span data-role="b">вокруг них Use Cases, которые объявляют порты,</span> <span data-role="c">дальше Interface Adapters, которые переводят форматы,</span> <span data-role="d">снаружи технологии. Каждая зависимость смотрит внутрь, поэтому замена базы или UI не затрагивает правила.</span> Model из MVC распределяется по Entity, Use Case и Gateway.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Каждый use case должен вызывать базу напрямую через ORM.">
+
+Use case вызывает интерфейс из своего круга. ORM или драйвер спрятаны за gateway.
+
+</Toggle>
+<Toggle title="Clean Architecture это папки entities, use-cases и adapters.">
+
+Это правило направления зависимостей. Папки без него остаются слоями Layered, в которых внутренний код импортирует внешний.
+
+</Toggle>
+<Toggle title="Entity это строка таблицы.">
+
+Строка таблицы это Data Structure. Entity это объект с identity и поведением, а строку в Entity превращает gateway.
+
+</Toggle>
+<Toggle title="Presenter и Controller лучше объединить, чтобы кода было меньше.">
+
+Controller переводит ввод в запрос, Presenter переводит ответ в форму для View. Если их объединить, use case станет знать, куда он отвечает.
+
+</Toggle>
+<Toggle title="Clean Architecture нужна любому проекту.">
+
+Для CRUD и коротко живущих систем хватает MVC. Clean окупается, когда логика сложная и технологии будут меняться.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Dependency Rule">Source code dependencies point only inward, toward higher-level policy.</Term>
+<Term name="entity">An object with identity and business rules that stay true regardless of the application.</Term>
+<Term name="value object">An immutable value without identity, compared by value and valid by construction.</Term>
+<Term name="use case">One application scenario, implemented by an interactor that coordinates entities and ports.</Term>
+<Term name="interactor">The class that implements a use case and the input port.</Term>
+<Term name="input boundary">The port through which an outer circle calls a use case.</Term>
+<Term name="output boundary">The port through which a use case hands its result outward without knowing the receiver.</Term>
+<Term name="presenter">An adapter that turns a use case response into a view model for the View.</Term>
+<Term name="gateway">An implementation of an output port for a database, API or other external system.</Term>
+<Term name="driver">The lowest-level client of an external technology, such as a database client.</Term>
+<Term name="DTO">A data structure without behavior that carries data between layers.</Term>
+<Term name="data mapper">Infrastructure code that moves data between objects and the database.</Term>
+</Glossary>

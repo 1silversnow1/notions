@@ -1,0 +1,578 @@
+---
+title: Ось ошибок
+icon: 🚨
+order: 10
+status: draft
+description: "Ошибка как точка в пространстве семи независимых осей: серьёзность, источник, принадлежность, показ, восстановление, наблюдаемость, механизм. Кто за какую ось отвечает и как это выглядит в коде фронтенда."
+legend:
+  - role: d
+    label: Transport и API
+  - role: e
+    label: Entity
+  - role: b
+    label: Feature domain
+  - role: c
+    label: UI
+  - role: f
+    label: Observability и общее
+---
+
+В коде фронтенда ошибки обычно превращаются в кашу: компонент разбирает `error.data.error_code`, тут же решает, показать тост или текст под полем, и отправляет всё подряд в Sentry. Каша возникает из одной ошибки мышления: ошибку считают «типом» (сетевая, серверная, валидационная), хотя она описывается сразу несколькими независимыми измерениями. Эта страница раскладывает их по осям и назначает каждой оси ответственный слой.
+
+Пример на всю страницу: фича **«пригласить участника в команду»**. Пользователь вводит email, сервер отправляет приглашённому запрос на подтверждение в мобильное приложение, фронтенд опрашивает статус (polling) и показывает таймер на три минуты.
+
+## Ошибка как точка на осях
+
+Возьмём один случай: сервер ответил `409 { error_code: 'email_taken' }`. Это одновременно:
+
+| Ось | Значение для `email_taken` |
+| --- | --- |
+| Серьёзность | Бизнес-отказ: правило запретило, ничего не сломалось |
+| Источник | Контракт эндпоинта: известный `error_code` |
+| Принадлежность | Сущность «участник»: тот же код вернёт любой эндпоинт, который добавляет участника |
+| Показ | Текст под полем email |
+| Восстановление | Ввести другой email |
+| Наблюдаемость | Аналитика (сколько раз так бывает), не Sentry (чинить нечего) |
+
+Одна и та же «ошибка» требует решений по шести осям, и принимают их разные слои. Если все шесть решений собраны в одной функции компонента, получается каша. Если каждая ось принадлежит своему слою, порядок.
+
+## Семь осей
+
+<Tabs>
+<Tab label="Факты">
+
+Оси 1–3 это **факты**: их знает тот, кто ошибку получил. Они не зависят от того, где и как ошибку покажут.
+
+| Ось | Вопрос | Значения |
+| --- | --- | --- |
+| 1. Серьёзность | Насколько это вообще ошибка? | ввод, ожидаемый исход, бизнес-отказ, сбой, нарушение инварианта |
+| 2. Источник | Где возникла? | транспорт (сеть, timeout, CORS), HTTP status, контракт эндпоинта (`error_code`, 422 с полями), фронтовая логика (таймер, проверка), рендер (исключение в компоненте), форма (клиентская валидация) |
+| 3. Принадлежность | Чей это смысл? | общий (сеть, 500, сессия истекла), сущности (участник уже в команде), эндпоинта (только у создания приглашения есть `rate_limited`), фичи (приглашённый отказался), UI (компонент упал) |
+
+</Tab>
+<Tab label="Решения">
+
+Оси 4–6 это **решения**: их принимает слой, который за это отвечает. Одна и та же ошибка в разных фичах может показываться по-разному.
+
+| Ось | Вопрос | Значения |
+| --- | --- | --- |
+| 4. Показ | Где пользователь это увидит? | под полем, плашка в форме, экран ошибки вместо шага, тост, fallback ErrorBoundary, никак (тихий повтор) |
+| 5. Восстановление | Что делать дальше? | исправить ввод, повторить (сам или кнопкой), другой путь, ничего (лимит тарифа), перезайти |
+| 6. Наблюдаемость | Кому сообщить? | Sentry (разработчику чинить), аналитика (продукту считать), никуда |
+
+</Tab>
+<Tab label="Реализация">
+
+Ось 7 это **реализация**: как ошибка живёт в коде. Её выбирают под слой, а не под ошибку.
+
+| Ось | Вопрос | Значения |
+| --- | --- | --- |
+| 7. Механизм | Как она представлена в коде? | `throw` и класс `Error`, discriminated union, `Result`, шаг машины состояний в reducer, поле `error` у RTK Query, ErrorBoundary |
+
+</Tab>
+</Tabs>
+
+Оси в основном независимы, но коррелируют: бизнес-отказ почти всегда приходит из контракта эндпоинта, сбой почти всегда из транспорта или 5xx. Корреляция не повод склеивать оси в одну: `429 Too Many Requests` приходит из HTTP status, но по серьёзности это бизнес-отказ, а не сбой.
+
+<Note title="Правило">В объекте ошибки хранятся **факты**: откуда пришла, status, код, поля. **Решения** (где показать, что предложить, слать ли в Sentry) не хранятся, а вычисляются функциями в том слое, который за них отвечает.</Note>
+
+## Ступени серьёзности
+
+Серьёзность самая важная ось: от неё зависит, бросать ли исключение и слать ли в Sentry. Первые три ступени это не исключения, а состояния, которые надо нарисовать.
+
+<Figure caption="Чем ниже ступень, тем меньше это ошибка и тем больше это обычное состояние экрана">
+<svg viewBox="0 0 560 270" width="560" height="270" role="img" aria-label="Пять ступеней серьёзности от ввода до нарушения инварианта">
+  <g font-size="13">
+    <rect x="10" y="214" width="200" height="46" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+    <text x="110" y="242" text-anchor="middle" fill="currentColor" font-weight="700">Ввод</text>
+    <rect x="70" y="164" width="200" height="46" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+    <text x="170" y="192" text-anchor="middle" fill="currentColor" font-weight="700">Ожидаемый исход</text>
+    <rect x="130" y="114" width="200" height="46" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+    <text x="230" y="142" text-anchor="middle" fill="currentColor" font-weight="700">Бизнес-отказ</text>
+    <rect x="190" y="64" width="200" height="46" rx="8" fill="color-mix(in oklab, var(--bad) 14%, var(--surface))" stroke="var(--bad)" stroke-width="2" />
+    <text x="290" y="92" text-anchor="middle" fill="currentColor" font-weight="700">Сбой</text>
+    <rect x="250" y="14" width="200" height="46" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="2" />
+    <text x="350" y="42" text-anchor="middle" fill="currentColor" font-weight="700">Нарушение инварианта</text>
+  </g>
+  <line x1="500" y1="250" x2="500" y2="30" stroke="var(--border-strong)" stroke-width="2" />
+  <path d="M494 40 l6 -10 6 10" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <text x="510" y="140" fill="var(--text-muted)" font-size="12" transform="rotate(90 510 140)" text-anchor="middle">состояние → исключение</text>
+  <line x1="220" y1="237" x2="400" y2="237" stroke="var(--border-strong)" stroke-dasharray="4 3" />
+  <text x="405" y="241" fill="var(--text-muted)" font-size="12">рисуем</text>
+  <line x1="400" y1="87" x2="400" y2="87" />
+  <text x="405" y="91" fill="var(--text-muted)" font-size="12">чиним</text>
+</svg>
+</Figure>
+
+| Ступень | Что это | Механизм | Sentry | Аналитика |
+| --- | --- | --- | --- | --- |
+| Ввод | Поле пустое или неверное, запроса ещё не было | Состояние формы (react-hook-form, схема валидации) | нет | иногда |
+| Ожидаемый исход | Нормальный ответ с «плохим» результатом: приглашённый нажал «Отклонить», status `200 { state: 'declined' }` | Данные → шаг машины состояний | нет | да |
+| Бизнес-отказ | Сервер отказал по правилу: `409 email_taken`, `403 member_limit`, `429` | Union, известный код → свой текст | нет, если код известен | да |
+| Сбой | Сеть упала, 500, три ошибки polling подряд, неизвестный код | Union или `throw` | да | иногда |
+| Нарушение инварианта | Такого не может быть: успех без `memberId` | `throw` / `captureException` | да | нет |
+
+Граница, которую чаще всего проводят неверно, идёт между ожидаемым исходом и ошибкой. «Приглашённый отказался» это не ошибка: сервер ответил успешно, сценарий пошёл по одной из предусмотренных веток. Такой исход моделируется шагом машины состояний, а не исключением.
+
+## Матрица сценариев
+
+Все случаи фичи «пригласить участника», разложенные по осям. Видно, что одна «ошибка приглашения» на деле одиннадцать разных вещей.
+
+| Случай | Серьёзность | Источник | Принадлежность | Показ | Восстановление | Наблюдаемость |
+| --- | --- | --- | --- | --- | --- | --- |
+| Email пустой | ввод | форма | фича | под полем | исправить | — |
+| Приглашённый отклонил | исход | данные polling, 200 | фича | экран результата | ещё раз / другой человек | аналитика |
+| Таймер дошёл до нуля | исход | фронтовая логика | фича | экран результата | ещё раз | аналитика |
+| Приглашение не нашлось после перезагрузки, 404 | исход | HTTP | эндпоинт | никак, возврат к вводу email | ввести email | — |
+| Email уже в команде | отказ | контракт: `email_taken` | сущность «участник» | под полем | другой email | аналитика |
+| Лимит тарифа | отказ | контракт: `member_limit` | общий (тариф) | плашка | сменить тариф | аналитика |
+| Слишком часто | отказ | HTTP 429 | эндпоинт | плашка | подождать | аналитика |
+| Создание упало с 500 | сбой | HTTP 5xx | общий | экран ошибки | ещё раз | Sentry |
+| Три ошибки polling подряд | сбой | транспорт / HTTP | общий | экран ошибки | ещё раз | Sentry |
+| Успех без `memberId` | инвариант | контракт нарушен | эндпоинт | никак, считаем успехом | — | Sentry |
+| Виджет упал при рендере | инвариант | рендер | UI | ErrorBoundary | — | Sentry |
+
+## Слои ответственности
+
+Как в Clean Architecture: внешний формат переводится в свой один раз, на границе (anti-corruption layer), дальше каждый слой знает только соседа. Transport не знает, что такое «email занят». Domain не знает HTTP status и текстов. UI не разбирает `error.data.error_code`.
+
+<Figure caption="Ошибка идёт снизу вверх и на каждой границе получает больше смысла и меньше деталей транспорта">
+<svg viewBox="0 0 560 420" width="560" height="420" role="img" aria-label="Transport, API, Entity, Feature domain, UI и сбоку Observability policy">
+  <g font-size="13">
+    <rect x="20" y="340" width="330" height="60" rx="10" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+    <text x="185" y="364" text-anchor="middle" fill="currentColor" font-weight="700">Transport: RTK Query baseQuery</text>
+    <text x="185" y="386" text-anchor="middle" fill="var(--text-muted)">FetchBaseQueryError, сырое, зависит от библиотеки</text>
+    <rect x="20" y="258" width="330" height="60" rx="10" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="2" />
+    <text x="185" y="282" text-anchor="middle" fill="currentColor" font-weight="700">API: ApiFailure</text>
+    <text x="185" y="304" text-anchor="middle" fill="var(--text-muted)">network | server | rejected | validation</text>
+    <rect x="20" y="176" width="330" height="60" rx="10" fill="var(--role-e-bg)" stroke="var(--role-e)" stroke-width="2" />
+    <text x="185" y="200" text-anchor="middle" fill="currentColor" font-weight="700">Entity «участник»</text>
+    <text x="185" y="222" text-anchor="middle" fill="var(--text-muted)">известные коды: email_taken</text>
+    <rect x="20" y="94" width="330" height="60" rx="10" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="2" />
+    <text x="185" y="118" text-anchor="middle" fill="currentColor" font-weight="700">Feature domain</text>
+    <text x="185" y="140" text-anchor="middle" fill="var(--text-muted)">InviteRejection: email-taken, plan-limit…</text>
+    <rect x="20" y="12" width="330" height="60" rx="10" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="2" />
+    <text x="185" y="36" text-anchor="middle" fill="currentColor" font-weight="700">Feature UI</text>
+    <text x="185" y="58" text-anchor="middle" fill="var(--text-muted)">место показа + текст из i18n</text>
+    <rect x="400" y="150" width="150" height="110" rx="10" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="2" />
+    <text x="475" y="190" text-anchor="middle" fill="currentColor" font-weight="700">Observability</text>
+    <text x="475" y="212" text-anchor="middle" fill="var(--text-muted)">Sentry</text>
+    <text x="475" y="232" text-anchor="middle" fill="var(--text-muted)">аналитика / никуда</text>
+  </g>
+  <g stroke="currentColor" stroke-width="2" fill="none">
+    <path d="M185 340 V320 M179 326 l6 -6 6 6" />
+    <path d="M185 258 V238 M179 244 l6 -6 6 6" />
+    <path d="M185 176 V156 M179 162 l6 -6 6 6" />
+    <path d="M185 94 V74 M179 80 l6 -6 6 6" />
+  </g>
+  <g fill="var(--text-muted)" font-size="12">
+    <text x="196" y="334">нормализация, один раз</text>
+    <text x="196" y="252">типизация кодов</text>
+    <text x="196" y="170">доменный маппинг</text>
+    <text x="196" y="88">маппинг в показ</text>
+  </g>
+  <path d="M350 288 C 380 288, 380 240, 400 230 M350 124 C 380 124, 380 170, 400 180" fill="none" stroke="var(--role-f)" stroke-width="2" stroke-dasharray="5 4" />
+</svg>
+</Figure>
+
+| Слой | Знает | Не знает | Пример функции |
+| --- | --- | --- | --- |
+| Transport | HTTP, fetch, status | смысл кодов | `baseQuery` |
+| API, общий | виды неудачи | фичи, тексты | `toApiFailure()` |
+| Entity | коды своей сущности | где показать | `isMemberExists()` |
+| Feature domain | что неудача значит для сценария | HTTP | `toInviteRejection()` |
+| Feature UI | куда и каким текстом | сырые ошибки | `present()` |
+| Observability | что чинить, что считать | — | `observe()` |
+| Рендер | компонент упал | запросы | `ErrorBoundary` |
+
+## Код по слоям
+
+Вся цепочка для фичи «пригласить участника». Каждый файл знает только соседа снизу.
+
+<Files>
+
+<FileKind name="boundary" title="граница слоя">
+
+**Граница слоя** это файл, который переводит формат нижнего слоя в формат своего. Только он импортирует тип снизу.
+
+</FileKind>
+
+<FileKind name="policy" title="политика">
+
+**Политика** это функция-решение: по фактам об ошибке вычисляет, что делать (показ, восстановление, канал наблюдаемости).
+
+</FileKind>
+
+<File path="shared/api/apiFailure.ts" kind="boundary">
+
+Нормализация: единственное место, которое знает формат RTK Query. Дальше по приложению ходит только `ApiFailure`.
+
+```ts role="d"
+import type { FetchBaseQueryError } from '@reduxjs/toolkit/query'
+
+// Общая модель неудачи: без React и без текстов
+export type ApiFailure =
+  | { kind: 'network' }
+  | { kind: 'server'; status: number }
+  | { kind: 'rejected'; status: number; code: string }
+  | { kind: 'validation'; fields: Record<string, string> }
+
+function isBody(data: unknown): data is { error_code?: string; fields?: Record<string, string> } {
+  return typeof data === 'object' && data !== null
+}
+
+export function toApiFailure(raw: FetchBaseQueryError): ApiFailure {
+  // FETCH_ERROR, TIMEOUT_ERROR: до сервера не дошли
+  if (typeof raw.status !== 'number') return { kind: 'network' }
+  if (raw.status >= 500) return { kind: 'server', status: raw.status }
+  const body = 'data' in raw && isBody(raw.data) ? raw.data : {}
+  if (raw.status === 422 && body.fields) return { kind: 'validation', fields: body.fields }
+  return { kind: 'rejected', status: raw.status, code: body.error_code ?? 'unknown' }
+}
+```
+
+</File>
+
+<File path="entities/member/memberErrors.ts" kind="boundary">
+
+Коды сущности «участник». Любая фича, которая добавляет участника, получит `email_taken` одинаково, поэтому проверка живёт в сущности, а не в фиче.
+
+```ts role="e"
+import type { ApiFailure } from '@/shared/api/apiFailure'
+
+export const isMemberExists = (f: ApiFailure) => f.kind === 'rejected' && f.code === 'email_taken'
+```
+
+</File>
+
+<File path="features/invite/model/inviteRejection.ts" kind="boundary">
+
+Доменный смысл для сценария приглашения. Здесь уже нет HTTP: только причины, о которых говорит продукт.
+
+```ts role="b"
+import type { ApiFailure } from '@/shared/api/apiFailure'
+import { isMemberExists } from '@/entities/member'
+
+export type InviteRejection =
+  | { reason: 'email-taken' }
+  | { reason: 'plan-limit' }
+  | { reason: 'too-often' }
+  | { reason: 'broken'; failure: ApiFailure }
+
+export function toInviteRejection(f: ApiFailure): InviteRejection {
+  if (isMemberExists(f)) return { reason: 'email-taken' }
+  if (f.kind === 'rejected' && f.code === 'member_limit') return { reason: 'plan-limit' }
+  if (f.kind === 'rejected' && f.status === 429) return { reason: 'too-often' }
+  return { reason: 'broken', failure: f }
+}
+```
+
+</File>
+
+<File path="features/invite/ui/inviteMessages.ts" kind="policy">
+
+Решения по осям «показ» и «восстановление». `switch` исчерпывающий: если в `InviteRejection` появится новая причина, компилятор потребует её обработать.
+
+```ts role="c"
+import type { InviteRejection } from '../model/inviteRejection'
+
+type Placement = 'field' | 'banner' | 'error-screen'
+export interface Presentation { placement: Placement; message: string; recovery: string }
+
+export function present(r: InviteRejection): Presentation {
+  switch (r.reason) {
+    case 'email-taken': return { placement: 'field', message: 'Этот email уже в команде', recovery: 'другой email' }
+    case 'plan-limit': return { placement: 'banner', message: 'Достигнут лимит участников тарифа', recovery: 'сменить тариф' }
+    case 'too-often': return { placement: 'banner', message: 'Слишком много попыток', recovery: 'подождать' }
+    case 'broken': return { placement: 'error-screen', message: 'Не удалось отправить приглашение', recovery: 'повторить' }
+    default: return assertNever(r)
+  }
+}
+
+function assertNever(value: never): never {
+  throw new Error(`Unhandled: ${JSON.stringify(value)}`)
+}
+```
+
+</File>
+
+<File path="shared/observability/observe.ts" kind="policy">
+
+Решение по оси «наблюдаемость». Политика записана в одном месте, а не размазана по `catch` в фичах.
+
+```ts role="f"
+import type { InviteRejection } from '@/features/invite/model/inviteRejection'
+
+type Channel = 'sentry' | 'analytics' | 'none'
+
+// Отказы считает продукт, сбои чинит разработчик
+export function observe(r: InviteRejection): Channel {
+  return r.reason === 'broken' ? 'sentry' : 'analytics'
+}
+```
+
+</File>
+
+<File path="features/invite/run.ts">
+
+Прогон трёх сырых ошибок через все слои.
+
+```ts role="f"
+const cases: [string, FetchBaseQueryError][] = [
+  ['409 email_taken', { status: 409, data: { error_code: 'email_taken' } }],
+  ['500', { status: 500, data: 'Internal Server Error' }],
+  ['сеть', { status: 'FETCH_ERROR', error: 'TypeError: Failed to fetch' }],
+]
+
+for (const [name, raw] of cases) {
+  const failure = toApiFailure(raw)
+  const rejection = toInviteRejection(failure)
+  console.log(name, '→', failure.kind, '→', rejection.reason, '→', present(rejection).placement, '→', observe(rejection))
+}
+// 409 email_taken → rejected → email-taken → field → analytics
+// 500 → server → broken → error-screen → sentry
+// сеть → network → broken → error-screen → sentry
+```
+
+</File>
+
+</Files>
+
+<Note kind="warn" title="Где импорт observe.ts смотрит вверх">Файл `shared/observability/observe.ts` импортирует тип из фичи, а `shared` не должен знать о фичах. В настоящем коде политику наблюдаемости делят: общая часть в `shared` работает с `ApiFailure` (сбой → Sentry), а решение по доменным причинам фича принимает у себя и вызывает общий `track` или `captureException`. Здесь файл упрощён ради одного прогона.</Note>
+
+## Путь ошибки по слоям
+
+<Flow
+  lanes={[
+    { id: 't', label: 'Transport', where: 'baseQuery', role: 'd' },
+    { id: 'a', label: 'API', where: 'toApiFailure', role: 'd' },
+    { id: 'e', label: 'Entity', where: 'memberErrors', role: 'e' },
+    { id: 'b', label: 'Feature domain', where: 'toInviteRejection', role: 'b' },
+    { id: 'c', label: 'Feature UI', where: 'present', role: 'c' },
+    { id: 'o', label: 'Observability', where: 'observe', role: 'f' },
+  ]}
+  scenarios={[
+    {
+      id: 'taken',
+      label: '409 email_taken',
+      steps: [
+        { lane: 't', t: '409', h: 'Сервер отказал', p: 'RTK Query отдаёт <code>{ status: 409, data: { error_code: "email_taken" } }</code>.' },
+        { lane: 'a', t: 'rejected', h: 'Нормализация', p: 'Число в <code>status</code>, меньше 500, не 422: это <code>{ kind: "rejected", code: "email_taken" }</code>.' },
+        { lane: 'e', t: 'isMemberExists', h: 'Код сущности', p: 'Сущность «участник» узнаёт свой код.' },
+        { lane: 'b', t: 'email-taken', h: 'Смысл для сценария', p: 'Фича получает причину <code>email-taken</code>, без HTTP.' },
+        { lane: 'c', t: 'field', h: 'Показ', p: 'Текст под полем email, предлагаем ввести другой.' },
+        { lane: 'o', t: 'analytics', h: 'Наблюдаемость', p: 'Отказ по правилу: считаем в аналитике, в Sentry не шлём.' },
+      ],
+    },
+    {
+      id: 'server',
+      label: '500',
+      steps: [
+        { lane: 't', t: '500', h: 'Сервер упал', p: 'RTK Query отдаёт <code>{ status: 500 }</code>.' },
+        { lane: 'a', t: 'server', h: 'Нормализация', p: '5xx это <code>{ kind: "server" }</code>.' },
+        { lane: 'b', t: 'broken', h: 'Смысл для сценария', p: 'Известной причины нет: <code>broken</code> с исходной неудачей внутри.' },
+        { lane: 'c', t: 'error-screen', h: 'Показ', p: 'Экран ошибки вместо шага и кнопка «Повторить».' },
+        { lane: 'o', t: 'sentry', h: 'Наблюдаемость', p: 'Сбой: в Sentry, разработчику чинить.' },
+      ],
+    },
+    {
+      id: 'declined',
+      label: 'Приглашённый отклонил',
+      steps: [
+        { lane: 't', t: '200', h: 'Успешный ответ polling', p: 'Сервер отвечает <code>200 { state: "declined" }</code>. Для transport это успех.' },
+        { lane: 'b', t: 'reducer', h: 'Шаг машины состояний', p: 'Reducer фичи переходит в состояние <code>declined</code>. Это ожидаемый исход, а не ошибка: ни <code>ApiFailure</code>, ни <code>throw</code>.' },
+        { lane: 'c', t: 'result', h: 'Экран результата', p: 'Пользователь видит, что приглашение отклонено, и может пригласить снова.' },
+        { lane: 'o', t: 'analytics', h: 'Наблюдаемость', p: 'Событие для продукта: сколько приглашений отклоняют.' },
+      ],
+    },
+  ]}
+/>
+
+## Механизмы в коде
+
+Иерархия классов ошибок (`AppError → ApiError → ValidationError`) пришла из бэкенда. На фронте с React и Redux она работает хуже: RTK Query отдаёт обычные объекты, Redux требует сериализуемого состояния, а `instanceof` ломается между бандлами и после передачи через `postMessage`. Поэтому на фронте ошибки в основном данные и union, а классы остаются там, где ошибку действительно бросают.
+
+<Tabs>
+<Tab label="Discriminated union">
+
+Ошибка как данные в состоянии и props. Подходит для всего, что надо нарисовать.
+
+```ts role="d"
+type ApiFailure =
+  | { kind: 'network' }
+  | { kind: 'server'; status: number }
+  | { kind: 'rejected'; status: number; code: string }
+```
+
+- Плюсы: исчерпывающий `switch` с проверкой компилятором, сериализуется, кладётся в Redux.
+- Минусы: нет стека вызовов, нужен маппинг на границе.
+
+</Tab>
+<Tab label="Result">
+
+Функция, которая может не получиться, возвращает успех или неудачу в типе.
+
+```ts role="b"
+type Result<T, E> = { ok: true; value: T } | { ok: false; error: E }
+
+function parseEmail(input: string): Result<string, 'empty' | 'invalid'> {
+  if (!input) return { ok: false, error: 'empty' }
+  if (!input.includes('@')) return { ok: false, error: 'invalid' }
+  return { ok: true, value: input.trim().toLowerCase() }
+}
+```
+
+- Плюсы: ошибка видна в сигнатуре, вызывающий не может о ней забыть.
+- Минусы: многословно; для запросов RTK Query уже даёт `data | error`, второй слой `Result` не нужен.
+
+</Tab>
+<Tab label="Машина состояний">
+
+Ожидаемые исходы сценария это шаги reducer, а не исключения.
+
+```ts role="b"
+type InviteState =
+  | { step: 'form' }
+  | { step: 'waiting'; inviteId: string; deadline: number }
+  | { step: 'accepted'; memberId: string }
+  | { step: 'declined' }
+  | { step: 'expired' }
+
+type InviteEvent =
+  | { type: 'sent'; inviteId: string; now: number }
+  | { type: 'polled'; state: 'pending' | 'accepted' | 'declined'; memberId?: string }
+  | { type: 'tick'; now: number }
+
+function invite(state: InviteState, e: InviteEvent): InviteState {
+  if (e.type === 'sent') return { step: 'waiting', inviteId: e.inviteId, deadline: e.now + 180_000 }
+  if (state.step !== 'waiting') return state
+  if (e.type === 'tick') return e.now >= state.deadline ? { step: 'expired' } : state
+  if (e.state === 'declined') return { step: 'declined' }
+  if (e.state === 'accepted') {
+    // Нарушение инварианта: успех без memberId. Это уже не состояние, а баг контракта
+    if (!e.memberId) throw new Error('Invite accepted without memberId')
+    return { step: 'accepted', memberId: e.memberId }
+  }
+  return state
+}
+```
+
+- Плюсы: отказ и таймаут это обычные шаги, их видно в типе состояния и легко протестировать.
+- Минусы: работает внутри одного сценария.
+
+</Tab>
+<Tab label="Класс Error">
+
+Класс нужен там, где ошибку бросают и где важен стек: нарушение инварианта, отправка в Sentry. Данные кладутся в `cause`.
+
+```ts role="f"
+export class AppError extends Error {
+  constructor(message: string, readonly failure: ApiFailure) {
+    super(message, { cause: failure })
+    this.name = 'AppError'
+  }
+}
+
+// Sentry получает стек и структурированную причину
+captureException(new AppError('Invite failed', failure))
+```
+
+- Плюсы: стек, `cause`, привычно для `try/catch`.
+- Минусы: не сериализуется, RTK Query не отдаёт классы, `instanceof` хрупкий.
+
+</Tab>
+<Tab label="ErrorBoundary">
+
+Ловит исключения рендера и изолирует падение части экрана.
+
+```tsx role="c"
+<ErrorBoundary fallback={null} onError={(error) => captureException(error)}>
+  <TeamWidget />
+</ErrorBoundary>
+```
+
+- Плюсы: упавший виджет не роняет страницу.
+- Минусы: не ловит ошибки в обработчиках событий, async-коде и запросах: они не идут через рендер.
+
+</Tab>
+</Tabs>
+
+## Решения при проектировании
+
+Вопросы, которые надо решить один раз для всего приложения. У каждого рекомендованный ответ и причина.
+
+<Toggles>
+<Toggle title="Какие оси поля, а какие функции?" sub="Факты в данных, решения в функциях">
+
+Серьёзность, источник и код это поля объекта ошибки: они известны в момент получения. Показ, восстановление и наблюдаемость это функции: одна и та же ошибка в разных фичах показывается по-разному, поэтому решение принимает фича.
+
+</Toggle>
+<Toggle title="Один ApiFailure на всё приложение или union кодов на каждый эндпоинт?" sub="Общий ApiFailure плюс коды в сущностях и фичах">
+
+Общий `ApiFailure` нужен всем, он описывает вид неудачи. Конкретные коды типизируются там, где у них есть смысл: код, общий для сущности (`email_taken` у любого добавления участника), живёт в сущности; код одного эндпоинта (`rate_limited` только у создания приглашения) живёт в фиче. Отдельный union на каждый эндпоинт без общего ядра размножает одинаковые ветки `network` и `server`.
+
+</Toggle>
+<Toggle title="Где нормализовать?" sub="Обёртка над baseQuery для всех эндпоинтов">
+
+Обёртка над `baseQuery` нормализует один раз для всех эндпоинтов, и компоненты никогда не видят `FetchBaseQueryError`. `transformErrorResponse` на каждом эндпоинте оставляет шанс забыть его в новом эндпоинте. Он полезен как дополнение: доменный маппинг для конкретного эндпоинта поверх общей нормализации.
+
+</Toggle>
+<Toggle title="Нужен ли класс AppError?" sub="Только для throw и Sentry">
+
+Для данных в состоянии хватает union. Класс нужен там, где ошибку бросают (нарушение инварианта) или отправляют в Sentry со стеком. Достаточно одного класса с `cause`, иерархия наследников на фронте не окупается.
+
+</Toggle>
+<Toggle title="Где записать политику наблюдаемости?" sub="ADR и одна функция">
+
+Правило «отказы в аналитику, сбои и инварианты в Sentry» записывают в ADR и реализуют одной функцией. Иначе политика соблюдается случайно и расходится между фичами.
+
+</Toggle>
+<Toggle title="Как переходить на модель, если кода уже много?" sub="Пилотная фича, потом постепенно">
+
+Выбирают фичу, где слои уже есть, но неявно (отдельные файлы для разбора ошибок, маппинга в отказ и контекста Sentry), и переводят её на общую модель. Остальные фичи переводят, когда их всё равно трогают.
+
+</Toggle>
+</Toggles>
+
+## Итог
+
+<Summary title="Ось ошибок">
+<span data-role="d">Transport отдаёт сырую ошибку, API-слой один раз нормализует её в `ApiFailure`,</span> <span data-role="e">сущность узнаёт свои коды,</span> <span data-role="b">фича переводит неудачу в доменную причину,</span> <span data-role="c">UI решает, где и каким текстом показать,</span> <span data-role="f">политика наблюдаемости решает, кому сообщить.</span> Факты хранятся в объекте ошибки, решения вычисляются функциями. Ввод, ожидаемый исход и бизнес-отказ это состояния, которые рисуют; сбой и нарушение инварианта это то, что чинят.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Любой неуспешный исход это ошибка, и её надо бросить.">
+
+Отказ приглашённого и истёкший таймер это предусмотренные ветки сценария. Их моделируют шагами машины состояний и рисуют, а не бросают.
+
+</Toggle>
+<Toggle title="Все ошибки надо слать в Sentry.">
+
+Sentry для того, что разработчик должен чинить: сбоев и нарушений инварианта. Бизнес-отказы с известным кодом там шум; их считают в аналитике.
+
+</Toggle>
+<Toggle title="4xx это ошибка клиента, 5xx ошибка сервера, и этого достаточно.">
+
+HTTP status это только источник. `429` по серьёзности бизнес-отказ, `404` после перезагрузки страницы ожидаемый исход, а `200` с `state: 'declined'` тоже неуспех. Серьёзность определяет смысл, а не код.
+
+</Toggle>
+<Toggle title="ErrorBoundary ловит все ошибки компонента.">
+
+Только ошибки рендера и методов жизненного цикла. Ошибки в обработчиках событий, промисах и запросах идут мимо него.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="error axis">An independent dimension that describes an error: severity, source, ownership, presentation, recovery, observability, mechanism.</Term>
+<Term name="expected outcome">A valid response with an unwanted result; a state to render, not an error to throw.</Term>
+<Term name="business rejection">The server refused by a domain rule, e.g. a known error code.</Term>
+<Term name="invariant violation">A state that must never happen; a bug on one side of the contract.</Term>
+<Term name="anti-corruption layer">A boundary that translates an external model into the internal one exactly once.</Term>
+<Term name="discriminated union">A union of object types distinguished by a common literal field, e.g. kind.</Term>
+<Term name="ErrorBoundary">A React component that catches render errors in its subtree and shows a fallback.</Term>
+</Glossary>

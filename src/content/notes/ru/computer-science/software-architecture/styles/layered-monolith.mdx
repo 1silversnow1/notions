@@ -1,0 +1,421 @@
+---
+title: Layered Monolith
+icon: 🥞
+order: 20
+status: draft
+description: "Слоистый монолит: четыре слоя, закрытые и открытые слои, изоляция слоёв, anti-pattern sinkhole и случаи, когда стиль подходит и когда нет."
+legend:
+  - role: a
+    label: Presentation layer
+  - role: b
+    label: Business layer
+  - role: c
+    label: Persistence layer
+  - role: f
+    label: Точка входа и сборка
+---
+
+Layered architecture (слоистая, или n-tier) это один из самых распространённых стилей. Причина проста: он дёшев, привычен и повторяет организацию большинства IT-команд. У команды есть frontend-разработчики (presentation), backend-разработчики (business logic), разработчики доступа к данным (persistence) и DBA, которые отвечают за сами базы. Структура кода повторяет структуру людей, поэтому стиль кажется естественным выбором.
+
+Layered Monolith это layered, развёрнутый как одна deployment unit. Тип разбиения у него technical: верхний уровень делится на технические роли, а не на предметные области (разница описана в <PageLink to="computer-science/software-architecture/styles/architecture-styles" />).
+
+## Топология
+
+Классический вариант состоит из четырёх слоёв.
+
+<Figure caption="Четыре слоя: запрос идёт вниз, ответ возвращается вверх">
+<svg viewBox="0 0 360 330" width="360" height="330" role="img" aria-label="Presentation, Business, Persistence и Database: запрос идёт сверху вниз">
+  <defs>
+    <marker id="lm-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="currentColor" />
+    </marker>
+  </defs>
+  <rect x="20" y="10" width="320" height="56" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <text x="180" y="34" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Presentation</text>
+  <text x="180" y="54" text-anchor="middle" fill="var(--text-muted)" font-size="12">controller, UI, формат ответа</text>
+
+  <rect x="20" y="96" width="320" height="56" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <text x="180" y="120" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Business</text>
+  <text x="180" y="140" text-anchor="middle" fill="var(--text-muted)" font-size="12">service, правила, валидация</text>
+
+  <rect x="20" y="182" width="320" height="56" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2" />
+  <text x="180" y="206" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Persistence</text>
+  <text x="180" y="226" text-anchor="middle" fill="var(--text-muted)" font-size="12">repository, DAO, ORM</text>
+
+  <rect x="20" y="268" width="320" height="52" rx="8" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <text x="180" y="300" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">Database</text>
+
+  <path d="M150 66V96M150 152V182M150 238V268" stroke="currentColor" stroke-width="1.5" marker-end="url(#lm-arrow)" />
+  <path d="M210 96V66M210 182V152M210 268V238" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#lm-arrow)" />
+</svg>
+</Figure>
+
+| Слой | Отвечает за | Что в нём лежит |
+| --- | --- | --- |
+| Presentation | Взаимодействие с пользователем или клиентом | HTML, CSS, React или Vue. Для серверного приложения это controller, который принимает запрос и возвращает данные в нужном формате: слой presentation не обязан что-то показывать буквально |
+| Business | Основная логика | Принимает данные от presentation, считает, валидирует и принимает бизнес-решения |
+| Persistence | Связь бизнес-логики с базой | Repository, DAO (Data Access Object), ORM (Hibernate, Sequelize) |
+| Database | Физическое хранение | PostgreSQL, MySQL, MongoDB |
+
+Часть вариантов склеивает Business и Persistence в один слой или добавляет слой Service или API Gateway. Четыре слоя это базовая форма, а не требование.
+
+Физически слои можно развернуть по-разному. Тип разбиения остаётся technical, меняется только число процессов.
+
+| Вариант развёртывания | Что вместе | Что отдельно |
+| --- | --- | --- |
+| Один процесс | Presentation, Business, Persistence, часто и встроенная база | Ничего |
+| Presentation отдельно | Business и Persistence | Presentation как самостоятельное приложение |
+| Database отдельно | Presentation, Business и Persistence | Сервер базы данных |
+
+### Принцип: только соседний слой
+
+Каждый слой обращается только к слою непосредственно под собой. Presentation не может сразу пойти в Database: запрос идёт через Business, а тот обращается к Persistence. Это Separation of Concerns, разделение ответственности: у каждого слоя одна причина измениться.
+
+Приложение целиком:
+
+<Files>
+
+<FileKind name="layer" title="файл слоя">
+
+**Файл слоя** относится ровно к одному слою. Он импортирует только слой непосредственно под собой, поэтому видна граница: импорт из верхнего слоя или через слой означал бы нарушение.
+
+</FileKind>
+
+<FileKind name="entry" title="точка входа">
+
+**Точка входа** собирает слои: создаёт нижние, передаёт их в верхние через конструктор и запускает приложение. Она единственный файл, который знает о всех слоях сразу.
+
+</FileKind>
+
+<File path="persistence.ts" kind="layer">
+
+Persistence layer знает таблицы и ничего не знает о правилах. Он возвращает строки таблицы (`OrderRow`), а не бизнес-объекты.
+
+```ts role="c"
+// Persistence layer: знает таблицы, ничего не знает о правилах.
+export type OrderRow = { id: string; user_id: string; total_cents: number };
+
+export class OrderRepository {
+  private readonly rows = new Map<string, OrderRow>();
+
+  async findById(id: string): Promise<OrderRow | null> {
+    return this.rows.get(id) ?? null;
+  }
+
+  async insert(row: OrderRow): Promise<void> {
+    this.rows.set(row.id, row);
+  }
+
+  async countByUser(userId: string): Promise<number> {
+    return [...this.rows.values()].filter((r) => r.user_id === userId).length;
+  }
+}
+```
+
+</File>
+
+<File path="business.ts" kind="layer">
+
+Business layer получает `OrderRepository` через конструктор, то есть зависит от слоя под собой и больше ни от чего. Наружу он отдаёт свой тип `Order`, а не строку таблицы `OrderRow`, поэтому слой выше не знает, как хранятся данные. Два метода показывают две судьбы запроса: `getOrder` не принимает решений (это sinkhole, он разобран ниже), а `placeOrder` принимает.
+
+```ts role="b" mark="15-19,21-28"
+import type { OrderRepository, OrderRow } from './persistence';
+
+// Тип бизнес-слоя: наружу уходит он, а не строка таблицы.
+export type Order = { id: string; userId: string; totalCents: number };
+
+const toOrder = (row: OrderRow): Order => ({ id: row.id, userId: row.user_id, totalCents: row.total_cents });
+
+export class OrderService {
+  private readonly orders: OrderRepository;
+
+  constructor(orders: OrderRepository) {
+    this.orders = orders;
+  }
+
+  // Sinkhole: бизнес-решений нет, слой передаёт вызов вниз и переименовывает поля.
+  async getOrder(id: string): Promise<Order | null> {
+    const row = await this.orders.findById(id);
+    return row ? toOrder(row) : null;
+  }
+
+  // Не sinkhole: здесь решения, ради которых слой существует.
+  async placeOrder(userId: string, totalCents: number): Promise<Order> {
+    if (totalCents <= 0) throw new Error('Order total must be positive');
+    if ((await this.orders.countByUser(userId)) >= 2) throw new Error('Order limit reached');
+    const row = { id: `o-${userId}-${totalCents}`, user_id: userId, total_cents: totalCents };
+    await this.orders.insert(row);
+    return toOrder(row);
+  }
+}
+```
+
+</File>
+
+<File path="presentation.ts" kind="layer">
+
+Presentation layer переводит ошибки бизнес-слоя в коды ответа. Это его работа: бизнес-слой бросает `Error`, а HTTP знает только controller.
+
+```ts role="a"
+import type { OrderService } from './business';
+
+type Reply = { status: number; body: unknown };
+
+export class OrderController {
+  private readonly service: OrderService;
+
+  constructor(service: OrderService) {
+    this.service = service;
+  }
+
+  async get(id: string): Promise<Reply> {
+    const order = await this.service.getOrder(id);
+    return order ? { status: 200, body: order } : { status: 404, body: { error: 'Not found' } };
+  }
+
+  async post(userId: string, totalCents: number): Promise<Reply> {
+    try {
+      return { status: 201, body: await this.service.placeOrder(userId, totalCents) };
+    } catch (e) {
+      return { status: 422, body: { error: (e as Error).message } };
+    }
+  }
+}
+```
+
+</File>
+
+<File path="main.ts" kind="entry">
+
+Сборка идёт снизу вверх: сначала `OrderRepository`, потом `OrderService`, потом `OrderController`. Результаты запросов (в комментариях) получены запуском этого файла.
+
+```ts role="f"
+import { OrderService } from './business';
+import { OrderRepository } from './persistence';
+import { OrderController } from './presentation';
+
+const controller = new OrderController(new OrderService(new OrderRepository()));
+
+console.log((await controller.post('u1', 0)).status);          // 422: сумма должна быть больше нуля
+const created = await controller.post('u1', 2500);
+console.log(created.body);   // { id: 'o-u1-2500', userId: 'u1', totalCents: 2500 }
+await controller.post('u1', 100);
+console.log((await controller.post('u1', 300)).body);          // { error: 'Order limit reached' }
+console.log((await controller.get('nope')).status);             // 404
+```
+
+</File>
+
+</Files>
+
+## Closed и open слои
+
+Слой может быть closed (закрытым) или open (открытым). Закрытый слой значит: запрос обязан пройти через него, перескочить его нельзя. Открытый слой значит: вышестоящий слой вправе его пропустить.
+
+<Tabs>
+<Tab label="Все слои closed">
+
+<Figure caption="Каждый слой видит только соседа ниже">
+<svg viewBox="0 0 360 290" width="360" height="290" role="img" aria-label="Все слои закрыты: стрелки только между соседями">
+  <defs>
+    <marker id="lm-c-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker>
+  </defs>
+  <rect x="80" y="10" width="200" height="40" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="80" y="82" width="200" height="40" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="80" y="154" width="200" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2" />
+  <rect x="80" y="226" width="200" height="40" rx="8" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <g fill="currentColor" font-size="13" text-anchor="middle">
+    <text x="180" y="35">Presentation (closed)</text>
+    <text x="180" y="107">Business (closed)</text>
+    <text x="180" y="179">Persistence (closed)</text>
+    <text x="180" y="251">Database</text>
+  </g>
+  <path d="M180 50V82M180 122V154M180 194V226" stroke="currentColor" stroke-width="1.5" marker-end="url(#lm-c-arrow)" />
+</svg>
+</Figure>
+
+Любой запрос проходит всю цепочку Presentation, Business, Persistence, Database. Слои изолированы друг от друга, и архитектура модульна. Цена: запросы, которым логика не нужна, всё равно идут через каждый слой.
+
+</Tab>
+<Tab label="Один слой open">
+
+<Figure caption="Business открыт: Presentation может обратиться к Persistence напрямую">
+<svg viewBox="0 0 360 290" width="360" height="290" role="img" aria-label="Business открыт: стрелка от Presentation к Persistence минует Business">
+  <defs>
+    <marker id="lm-o-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker>
+  </defs>
+  <rect x="60" y="10" width="200" height="40" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="60" y="82" width="200" height="40" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2" stroke-dasharray="6 4" />
+  <rect x="60" y="154" width="200" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2" />
+  <rect x="60" y="226" width="200" height="40" rx="8" fill="none" stroke="var(--border-strong)" stroke-width="2" />
+  <g fill="currentColor" font-size="13" text-anchor="middle">
+    <text x="160" y="35">Presentation</text>
+    <text x="160" y="107">Business (open)</text>
+    <text x="160" y="179">Persistence</text>
+    <text x="160" y="251">Database</text>
+  </g>
+  <path d="M160 50V82M160 122V154M160 194V226" stroke="currentColor" stroke-width="1.5" marker-end="url(#lm-o-arrow)" />
+  <path d="M260 30H300V174H262" fill="none" stroke="var(--warn)" stroke-width="2" marker-end="url(#lm-o-arrow)" />
+  <text x="330" y="106" text-anchor="middle" fill="var(--warn)" font-size="12">skip</text>
+</svg>
+</Figure>
+
+Запрос на чтение, которому правила не нужны, идёт мимо Business. Это быстрее и убирает пустую передачу вызова. Цена: Presentation теперь знает контракт Persistence, поэтому смена Persistence ломает и Presentation. Изоляция слоёв пропала.
+
+</Tab>
+<Tab label="Общий open слой">
+
+Бывает, что часть кода нужна Business, но не должна быть доступна Presentation: например, общие компоненты (логирование, аудит, форматирование). Для этого между Business и Persistence добавляют новый слой Services и делают его open.
+
+<Figure caption="Services открыт: Business может его пропустить, Presentation до него не дотянется">
+<svg viewBox="0 0 360 290" width="360" height="290" role="img" aria-label="Слой Services между Business и Persistence открыт">
+  <defs>
+    <marker id="lm-s-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker>
+  </defs>
+  <rect x="60" y="10" width="200" height="40" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2" />
+  <rect x="60" y="82" width="200" height="40" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2" />
+  <rect x="60" y="154" width="200" height="40" rx="8" fill="none" stroke="var(--role-f)" stroke-width="2" stroke-dasharray="6 4" />
+  <rect x="60" y="226" width="200" height="40" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2" />
+  <g fill="currentColor" font-size="13" text-anchor="middle">
+    <text x="160" y="35">Presentation (closed)</text>
+    <text x="160" y="107">Business (closed)</text>
+    <text x="160" y="179">Services (open)</text>
+    <text x="160" y="251">Persistence</text>
+  </g>
+  <path d="M160 50V82M160 122V154M160 194V226" stroke="currentColor" stroke-width="1.5" marker-end="url(#lm-s-arrow)" />
+  <path d="M260 102H300V246H262" fill="none" stroke="var(--warn)" stroke-width="2" marker-end="url(#lm-s-arrow)" />
+  <text x="330" y="176" text-anchor="middle" fill="var(--warn)" font-size="12">skip</text>
+</svg>
+</Figure>
+
+Presentation закрыт от Business и вообще не видит Services, потому что идёт только к соседу. Business может обратиться как к Services, так и сразу к Persistence. Без открытого слоя Business пришлось бы ходить через Services даже тогда, когда ему там нечего делать.
+
+</Tab>
+</Tabs>
+
+Выбор между закрытым и открытым слоем это выбор между изоляцией и скоростью. Открытый слой оправдан, когда у него есть причина (общие компоненты), и опасен, когда его открывают ради удобства.
+
+## Layers of isolation
+
+Если слои закрыты и контракты между ними определены, любой слой можно заменить, не затрагивая остальные. Это концепция layers of isolation. Пример: заменить старый presentation на JavaServer Faces (JSF) на React.js. Business и Persistence ничего не заметят, потому что контракт Business не изменился.
+
+Ту же идею даёт и подмена нижнего слоя: смена SQL-базы на другую, если контракт Persistence сохранён. Всё, что выше, не меняется.
+
+Изоляция держится на двух условиях:
+
+- Слой закрыт, то есть выше него никто не видит слой под ним.
+- Типы нижнего слоя (строки таблиц, ORM-модели) не попадают в сигнатуры верхнего. В примере выше `OrderRow` остаётся в Persistence, а Business отдаёт `Order`. Как только Business начинает зависеть от ORM-моделей или специфики базы, изоляция исчезает, и менять фундамент становится больно.
+
+## Sinkhole anti-pattern
+
+Sinkhole (воронка) возникает, когда запрос проходит слои как простая передача вызова вниз, и ни один слой ничего с ним не делает. В примере выше `getOrder` именно такой: Business читает строку через `orders.findById(id)` и переименовывает поля.
+
+<Flow
+  lanes={[
+    { id: 'a', label: 'Presentation', where: 'OrderController', role: 'a' },
+    { id: 'b', label: 'Business', where: 'OrderService', role: 'b' },
+    { id: 'c', label: 'Persistence', where: 'OrderRepository', role: 'c' },
+  ]}
+  scenarios={[
+    {
+      id: 'sinkhole',
+      label: 'Получить заказ (sinkhole)',
+      steps: [
+        { lane: 'a', t: 'get(id)', h: 'Controller принимает запрос', p: 'Он вызывает <code>service.getOrder(id)</code> и больше ничего не делает.' },
+        { lane: 'b', t: 'getOrder', h: 'Service пересылает вызов', p: 'Ни правил, ни вычислений: только чтение строки и переименование полей.' },
+        { lane: 'c', t: 'findById', h: 'Repository читает строку', p: 'Единственное, что тут происходит на самом деле.' },
+        { lane: 'a', t: '200 или 404', h: 'Controller формирует ответ', p: 'Business-слой в этом запросе ничего не решал.' },
+      ],
+    },
+    {
+      id: 'logic',
+      label: 'Создать заказ (с логикой)',
+      steps: [
+        { lane: 'a', t: 'post', h: 'Controller принимает данные', p: 'Он вызывает <code>service.placeOrder(userId, total)</code>.' },
+        { lane: 'b', t: 'validate', h: 'Service проверяет правила', p: 'Сумма больше нуля, у клиента меньше двух заказов. Это бизнес-решения.' },
+        { lane: 'c', t: 'insert', h: 'Repository сохраняет строку', p: 'Вызывается только если правила прошли.' },
+        { lane: 'a', t: '201 или 422', h: 'Controller переводит исход в код', p: 'Ошибка правила превращается в ответ 422.' },
+      ],
+    },
+  ]}
+/>
+
+Sinkhole встречается в любом layered: у любой системы есть запросы, которые просто читают данные. Значение имеет доля таких запросов:
+
+| Доля sinkhole-запросов | Вывод |
+| --- | --- |
+| Около 20 процентов | Нормально, правило 80-20 соблюдается |
+| Около 80 процентов | Layered не подходит этой предметной области, слои стоят дорого и ничего не дают |
+
+Если доля слишком большая, есть два пути. Первый: сменить стиль. Второй: сделать слои открытыми, но тогда изменения управляются сложнее, потому что изоляция слоёв исчезла.
+
+## Когда подходит и когда нет
+
+Оценки из книги Fundamentals of Software Architecture (первое издание), от одной до пяти звёзд:
+
+| Характеристика | Оценка | Причина |
+| --- | --- | --- |
+| Overall cost | ★★★★★ | Не нужна сеть между слоями, привычная структура команд |
+| Simplicity | ★★★★★ | Одна deployment unit, понятная схема |
+| Reliability | ★★★☆☆ | Вызовы между слоями в одном процессе, нет сети |
+| Performance | ★★☆☆☆ | Запрос проходит все слои, даже если слои ничего не делают |
+| Testability | ★★☆☆☆ | Слои можно мокать, но один запрос всё равно затрагивает весь стек |
+| Deployability, elasticity, evolutionary, fault tolerance, modularity, scalability | ★☆☆☆☆ | Любое изменение требует нового deploy всей системы, а масштабируется всё приложение целиком |
+
+Подходит:
+
+- Маленькие и средние проекты.
+- Стабильный стек и простая доменная логика.
+- Бюджет и сроки важнее гибкости.
+- Отправная точка, когда будущая архитектура неизвестна.
+
+Не подходит:
+
+- Бизнес-логика одного домена размазана по всем слоям, и рефакторинг становится сложным.
+- Нужно менять структуру слоёв под требования: гибкость слабая.
+- Высокая нагрузка: каждый запрос проходит все слои.
+- Доля sinkhole-запросов приближается к 80 процентам.
+
+## Итог
+
+<Summary title="Layered Monolith">
+<span data-role="a">Presentation принимает запрос,</span> <span data-role="b">Business принимает решения,</span> <span data-role="c">Persistence читает и пишет данные.</span> Закрытые слои дают изоляцию и возможность заменить слой целиком. Открытые слои дают скорость, но стоят изоляции. Если больше примерно 80 процентов запросов проходят слои как sinkhole, стиль выбран неверно. Layered дёшев и прост, и слаб по всему, что связано с изменением и масштабом.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Слои означают, что бизнес-логика защищена от базы.">
+
+Защита существует только пока слой закрыт и контракт между слоями не протекает. Если Business принимает ORM-модели или SQL-типы, замена базы снова затрагивает всё приложение.
+
+</Toggle>
+<Toggle title="Sinkhole означает, что слои лишние.">
+
+Sinkhole есть в каждом layered. Диагноз ставит доля таких запросов: около 20 процентов это нормально, около 80 это сигнал выбрать другой стиль.
+
+</Toggle>
+<Toggle title="Presentation layer это всегда интерфейс.">
+
+Presentation это самый верхний слой, с которым общается клиент. Для серверного приложения это controller, который принимает запрос и отдаёт данные в нужном формате.
+
+</Toggle>
+<Toggle title="Layered подходит для любой системы, потому что он простой.">
+
+Простота и дешевизна это его сила. Но слабые deployability, elasticity и scalability означают, что при росте нагрузки или числа команд стиль начинает мешать.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="layered architecture">A style that splits an application into horizontal layers with a defined direction of calls, usually presentation, business, persistence and database.</Term>
+<Term name="closed layer">A layer that a request must pass through. The layer above cannot skip it.</Term>
+<Term name="open layer">A layer that the layer above may skip when it has nothing to do there.</Term>
+<Term name="layers of isolation">The property that a closed layer can be replaced without changing other layers, as long as the contracts stay the same.</Term>
+<Term name="sinkhole anti-pattern">Requests move through layers as plain pass-through calls and no layer adds any logic.</Term>
+<Term name="separation of concerns">Each layer has one responsibility and one reason to change.</Term>
+<Term name="DAO">Data Access Object. A class that performs concrete reads and writes in a storage.</Term>
+<Term name="deployment unit">The smallest part of a system that is built, released and started as one piece.</Term>
+</Glossary>

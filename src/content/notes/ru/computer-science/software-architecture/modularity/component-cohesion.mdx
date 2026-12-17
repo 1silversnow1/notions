@@ -1,0 +1,269 @@
+---
+title: Component Cohesion
+icon: 🧲
+order: 20
+status: draft
+description: "Принципы REP, CCP и CRP отвечают, какие классы и файлы класть в один компонент, и спорят друг с другом. Треугольник напряжения показывает цену отказа от каждого."
+legend:
+  - role: a
+    label: Нарушение, проблема
+  - role: b
+    label: Решение
+  - role: f
+    label: Общее
+---
+
+Компонент это единица выпуска: пакет, который версионируется и подключается целиком. Component cohesion отвечает на вопрос, какие классы и файлы лежат внутри одного компонента. Ответов три, и они тянут в разные стороны: REP, CCP и CRP. Понять, какой из них сейчас важнее, это и есть работа архитектора. Эта страница разбирает сами принципы, их конфликт и способ выбора. Метрики модуля из соседней главы описаны в <PageLink to="computer-science/software-architecture/modularity/modularity" />, а принципы связей между компонентами в <PageLink to="computer-science/software-architecture/modularity/component-coupling" />.
+
+## Три принципа
+
+<Tabs>
+<Tab label="REP">
+
+Reuse/Release Equivalence Principle: единица переиспользования равна единице выпуска. Код становится переиспользуемым, только когда у него есть версия, список изменений и способ подключить его целиком. Пока код нельзя установить или обновить независимо, это кусок чужого приложения, а не компонент.
+
+REP отвечает на вопрос не «что положить внутрь», а «что считать компонентом». Библиотека `@auth/core`, опубликованная как npm-пакет, и есть компонент в смысле REP. Границы компонента определяются тем, что можно выпустить и переиспользовать как целое.
+
+```json title="packages/auth-core/package.json" role="b"
+{
+  "name": "@auth/core",
+  "version": "2.3.1",
+  "exports": { ".": "./dist/index.js" }
+}
+```
+
+Из этого следует практическое правило: классы внутри компонента должны быть связаны так, чтобы пользователь, читая список изменений версии, не пропускал половину строк как не относящиеся к нему.
+
+</Tab>
+<Tab label="CCP">
+
+Common Closure Principle: в один компонент собирают классы, которые меняются по одной причине и в одно время. Это Single Responsibility Principle на уровне компонентов. SRP спрашивает, почему меняется класс. CCP спрашивает, какие классы меняются вместе.
+
+Цель: одно изменение в системе должно задевать как можно меньше компонентов. Если правило расчёта заказа затрагивает три файла, они лежат рядом. Файл, который меняется по другой причине, например из-за базы данных, лежит в другом месте.
+
+```txt role="b"
+orders/                  меняются при изменении правил заказа
+├── OrderCalculator.ts
+└── OrderValidator.ts
+persistence/             меняется при смене базы
+└── OrderRepository.ts
+```
+
+</Tab>
+<Tab label="CRP">
+
+Common Reuse Principle: не заставляй пользователей компонента зависеть от того, что им не нужно. Классы в компоненте обычно используют вместе. Если вместе их не используют, зависимость становится токсичной: импортируешь одно, а за ним приезжают десять лишних вещей и релизы, которые тебя не касаются.
+
+Мысль в обратную сторону: CCP говорит «меняется вместе, но не обязательно используется вместе», CRP говорит «используется вместе, но не обязательно меняется вместе».
+
+Пример: пакет `@ui` содержит `Button`, `Modal`, `Form`. Другой проект импортирует только `Button`, но обязан обновляться при каждой правке `Modal`. CRP предлагает разделить пакет, чтобы у каждой части были свои релизы и зависимости. Те же слова про tree-shaking: в сборку попадает только импортируемое, если нет общей инициализации и скрытых связей.
+
+<Cols>
+
+```ts cap="Толстый пакет: побочные эффекты и перекрёстные связи" role="a"
+// packages/ui/index.ts
+import { theme } from './theme' // побочный импорт
+console.log('UI package loaded') // побочный эффект при загрузке
+
+export { Button } from './Button'
+export { Modal } from './Modal' // Modal импортирует Button
+export { Tooltip } from './Tooltip'
+
+// Modal.ts
+import { Button } from './Button' // Modal знает о Button
+// Сборщик не может выбросить неиспользуемое: загрузка пакета что-то делает
+```
+
+```ts cap="Три маленьких пакета: каждый подключается отдельно" role="b"
+// packages/ui-theme/index.ts
+export const theme = { color: 'blue', bg: 'white' }
+
+// packages/ui-button/index.ts
+import { theme } from '@ui-theme'
+export const Button = () => `<button style="${theme.color}">Click</button>`
+
+// packages/ui-modal/index.ts
+import { theme } from '@ui-theme'
+export const Modal = (content: string) => `<div style="${theme.bg}">${content}</div>`
+// Проект с Button получает Button и theme, и ничего больше
+```
+
+</Cols>
+
+```json title="packages/ui-button/package.json" role="b"
+{
+  "name": "@ui-button",
+  "sideEffects": false
+}
+```
+
+Поле `sideEffects: false` сообщает сборщику, что неиспользуемый импорт из пакета можно выбросить без последствий.
+
+</Tab>
+</Tabs>
+
+## Треугольник напряжения
+
+Все три принципа выполнить одновременно нельзя. Каждая пара принципов приносит цену за пренебрежение третьим. Вершина выключается кликом, а ребро напротив неё подсвечивает цену отказа.
+
+<CohesionTension />
+
+Три пары по очереди. В каждом случае берётся один и тот же набор файлов о пользователе: форма, валидатор, сервис, форматтер телефона и утилиты дат.
+
+<Tabs>
+<Tab label="CCP и REP">
+
+Принципы: всё про пользователя в одном месте, которое выпускается как один компонент. Отброшен CRP.
+
+```txt role="a"
+user/
+├── UserForm.tsx
+├── UserValidator.ts
+├── UserService.ts
+├── PhoneNumberFormatter.ts
+└── DateUtils.ts
+```
+
+Админке понадобился `PhoneNumberFormatter`, и она импортирует его из `user/`. Через неделю кто-то правит `UserForm.tsx` и выпускает новый релиз компонента. Админка получает релиз, хотя нужный ей файл не менялся: обновляться приходится при каждой правке чужого файла. Цена: too many unneeded releases.
+
+</Tab>
+<Tab label="REP и CRP">
+
+Принципы: каждый файл это отдельный выпускаемый компонент, ничего лишнего не подключается. Отброшен CCP.
+
+```txt role="a"
+user-form/UserForm.tsx
+user-validator/UserValidator.ts
+user-service/UserService.ts
+date-utils/DateUtils.ts
+formatters/PhoneNumberFormatter.ts
+```
+
+Приходит правка: изменить логику поля email. Нужно тронуть форму, валидатор, сервис и форматтер, у каждого свой пакет, свой импорт, возможно, свои тесты и свой релиз. Одно изменение расползается по пяти компонентам. Цена: too many components change.
+
+</Tab>
+<Tab label="CRP и CCP">
+
+Принципы: группировка по изменениям, без лишних зависимостей между использующими. Отброшен REP.
+
+```txt role="a"
+features/user/
+├── UserForm.tsx
+├── UserValidator.ts
+├── UserService.ts
+├── PhoneNumberFormatter.ts
+└── DateUtils.ts
+```
+
+Меняется одна вещь, и всё рядом. Но в новом проекте снова нужен `PhoneNumberFormatter`. Он завязан на фичу: тянет `UserService`, `DateUtils`, возможно, `UserContext`. Вырезать его трудно, использовать как есть невозможно. Цена: hard to reuse.
+
+</Tab>
+</Tabs>
+
+## Баланс
+
+Выбор между крайностями делается по частям: то, что реально принадлежит фиче и меняется вместе с ней, остаётся в фиче. То, что переиспользуют и что не тянет за собой ничего из фичи, выносится в общие пакеты.
+
+<Cols>
+
+```txt cap="Один CCP: всё слиплось" role="a"
+features/user/
+├── UserForm.tsx
+├── UserValidator.ts
+├── UserService.ts
+├── DateUtils.ts
+└── PhoneNumberFormatter.ts
+```
+
+```txt cap="Один CRP: всё разнесено" role="a"
+features/user/UserForm.tsx
+shared/validators/UserValidator.ts
+shared/services/UserService.ts
+shared/utils/DateUtils.ts
+shared/formatters/PhoneNumberFormatter.ts
+```
+
+</Cols>
+
+```txt cap="Баланс: фича держит своё, общее вынесено атомами" role="b"
+features/user/
+├── UserForm.tsx
+├── UserValidator.ts
+└── UserService.ts
+shared/
+├── utils/date/index.ts                 @shared/utils/date
+└── formatters/phone/index.ts           @shared/formatters/phone
+```
+
+Граница реального выпуска проходит по импортам. В зависимости от выбранной границы один и тот же вызов тянет разное:
+
+<Cols>
+
+```ts cap="Вся утилитная библиотека как один компонент" role="a"
+import { formatDate } from '@shared/utils'
+// Потенциально приезжают MathUtils, ColorUtils, RegexUtils и всё остальное
+```
+
+```ts cap="Функциональный атом как компонент" role="b"
+import { formatDate } from '@shared/utils/date'
+// Зависимость ровно от нужного
+```
+
+</Cols>
+
+## Выбор принципа по этапу проекта
+
+Выбор принципа зависит от зрелости проекта, а не от вкуса.
+
+- В начале проекта приоритет у CCP. Команда быстро меняет фичи, переиспользовать пока нечего, и главное удобство это поменять одну вещь в одном месте.
+- В зрелом проекте центр тяжести смещается к REP и CRP. Появляются потребители вне фичи, релизы и версии становятся важны, а лишние зависимости дорожают.
+
+Структура компонентов поэтому развивается вместе с кодом, и это нормальный путь, а не признак ошибки в начале.
+
+## Связь с разбиением на технические слои и домены
+
+Приоритет принципа определяет стиль разбиения:
+
+| Принцип в приоритете | Разбиение | Проблема при перегибе |
+| --- | --- | --- |
+| CRP | Техническое (по слоям: `utils`, `validators`, `services`) | Сложность сопровождения: код одной фичи разбросан, много мелких правок в разных местах |
+| CCP | Доменное (по фичам: `user`, `orders`) | Трудно переиспользовать: всё связано, кусок нельзя вынуть без фичи |
+
+Подробно эти два способа разбиения, их плюсы и закон Конвея разобраны в <PageLink to="computer-science/software-architecture/modularity/component-based-thinking" />.
+
+## Итог
+
+<Summary title="Component Cohesion">
+<span data-role="b">REP</span> определяет, что считать компонентом: то, что выпускается и версионируется как целое. <span data-role="b">CCP</span> группирует то, что меняется вместе, чтобы одно изменение задевало один компонент. <span data-role="b">CRP</span> не заставляет зависеть от ненужного, потому что вместе используют то, что лежит вместе. Выполнить все три нельзя: пара CCP и REP даёт лишние релизы, пара REP и CRP размазывает изменение по компонентам, пара CRP и CCP мешает переиспользованию. Начинай с CCP, а по мере роста переходи к REP и CRP.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Чем мельче пакеты, тем лучше.">
+
+Дробление по CRP без CCP превращает одно изменение в правку пяти пакетов. Размер определяется тем, что меняется и используется вместе.
+
+</Toggle>
+<Toggle title="Папка на диске это компонент.">
+
+Папка с файлами становится компонентом, только когда её можно выпустить и подключить независимо, как говорит REP. До этого она лишь часть приложения.
+
+</Toggle>
+<Toggle title="Принципы надо соблюдать все сразу и всегда.">
+
+Принципы взаимно напряжены. Архитектор определяет, какой из них важнее на текущем этапе, и сознательно нарушает остальные.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="REP">Reuse/Release Equivalence Principle: the granule of reuse is the granule of release.</Term>
+<Term name="CCP">Common Closure Principle: group classes that change for the same reason and at the same time.</Term>
+<Term name="CRP">Common Reuse Principle: do not force users of a component to depend on things they do not use.</Term>
+<Term name="tension diagram">A triangle of REP, CCP and CRP showing what is lost when one of the three principles is dropped.</Term>
+<Term name="tree-shaking">Removal of unused exports from a bundle; it needs modules without side effects on import.</Term>
+<Term name="barrel file">An index file that re-exports many modules; importing from it can pull in all of them.</Term>
+</Glossary>

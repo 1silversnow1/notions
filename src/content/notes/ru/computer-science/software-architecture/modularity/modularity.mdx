@@ -1,0 +1,912 @@
+---
+title: Модульность
+icon: 🧱
+order: 10
+status: draft
+description: "Модуль, cohesion, coupling, Main Sequence и connascence как три способа измерить качество разбиения кода на части, с TypeScript-примерами «было — стало»."
+legend:
+  - role: a
+    label: Было, зависимость сильная
+  - role: b
+    label: Стало, зависимость слабая
+  - role: f
+    label: Общий код и вывод
+---
+
+Модуль это логическая группа связанного кода с понятным интерфейсом для остальной системы. Он делит сложность на независимые единицы с разной ответственностью, и от этого код легче поддерживать и переиспользовать. Метрики, fitness functions и визуализации, которыми архитектор проверяет систему, опираются на три понятия этой страницы: cohesion, coupling и connascence.
+
+## Модуль
+
+Модуль существует ради инкапсулированного состояния: он владеет данными и поведением, а снаружи виден только интерфейс. Без состояния, которое модуль защищает, он превращается в папку с файлами и теряет смысл.
+
+```ts title="cart.ts" role="b"
+// Модуль: состояние закрыто внутри файла, наружу экспортируются только функции
+const items = new Map<string, number>() // нельзя изменить мимо add и remove
+
+export function add(id: string, qty = 1): void {
+  items.set(id, (items.get(id) ?? 0) + qty)
+}
+
+export function remove(id: string): void {
+  items.delete(id)
+}
+
+export const count = (): number => [...items.values()].reduce((a, b) => a + b, 0)
+```
+
+Критерии модуля:
+
+- Собственное состояние, которое можно настраивать и развивать.
+- Инкапсуляция: детали реализации скрыты, наружу выходит публичный интерфейс.
+- Интерфейс: список того, что доступно снаружи.
+- Separation of Concerns: модуль решает одну задачу или набор тесно связанных.
+- Reusability: модуль можно взять в другое место приложения или в другой проект.
+- Namespace: модуль даёт собственное пространство имён, поэтому имена не конфликтуют.
+
+Модулем бывает разное по размеру:
+
+- Файл.
+- Функция или набор функций.
+- Класс.
+- Пакет или namespace.
+- Компонент или сервис. В микросервисах модулем становится целый сервис.
+
+<Cols>
+
+```ts cap="Namespace pattern: данные и поведение сгруппированы, но открыты" role="a"
+export const cart = {
+  items: new Map<string, number>(),
+  add(id: string) {
+    this.items.set(id, (this.items.get(id) ?? 0) + 1)
+  },
+}
+cart.items.clear() // любой код лезет внутрь
+```
+
+```ts cap="Module pattern: сгруппированы и закрыты" role="b"
+export function createCart() {
+  const items = new Map<string, number>() // снаружи недоступно
+  return {
+    add(id: string) {
+      items.set(id, (items.get(id) ?? 0) + 1)
+    },
+    count: () => items.size,
+  }
+}
+```
+
+</Cols>
+
+Хороший модуль имеет высокую cohesion и низкий coupling. Эти два свойства связаны: чем цельнее модуль внутри, тем меньше ему нужно от соседей.
+
+## Cohesion
+
+Cohesion показывает, насколько элементы внутри одного модуля связаны между собой и работают на общую цель. Метрика применяется на любом уровне, от функций и переменных до сервисов. Уровни идут от лучшего к худшему, и каждый ниже предыдущего по цельности.
+
+<Toggles>
+<Toggle title="Functional" sub="Все элементы решают одну задачу">
+
+Лучший уровень. Модуль оплаты содержит всё нужное для одной задачи, от проверки карты до завершения транзакции. Его легко читать, тестировать и переиспользовать. Цена: такое разбиение надо проектировать заранее.
+
+```ts role="b"
+// charge.ts: три шага нужны только для одной задачи, списать деньги
+export const validateCard = (card: Card): boolean => /^\d{16}$/.test(card.number)
+export const authorize = async (card: Card, cents: number): Promise<string> => bank.hold(card, cents)
+export const capture = async (holdId: string): Promise<void> => bank.capture(holdId)
+```
+
+</Toggle>
+<Toggle title="Sequential" sub="Выход одного элемента это вход следующего">
+
+Элементы выстроены в конвейер: прочитал, очистил, сохранил. Передача данных между шагами понятна, но связывает их только порядок, а не общая цель.
+
+```ts role="b"
+export const importUsers = async (csv: string) => save(clean(parse(csv)))
+```
+
+</Toggle>
+<Toggle title="Communicational" sub="Элементы работают с одними и теми же данными">
+
+Все функции модуля читают и пишут одну структуру, например данные клиента. Данные лежат рядом, но функции могут делать разное и по поведению почти не связаны.
+
+```ts role="b"
+// customer.ts: общее только то, что все работают с Customer
+export const load = (id: string): Promise<Customer> => db.customers.get(id)
+export const rename = (c: Customer, name: string): Customer => ({ ...c, name })
+export const save = (c: Customer): Promise<void> => db.customers.put(c)
+```
+
+</Toggle>
+<Toggle title="Procedural" sub="Элементы идут в определённом порядке выполнения">
+
+Шаги сгруппированы потому, что выполняются друг за другом: проверить заказ, обновить склад, отправить уведомление. По смыслу это три разные ответственности.
+
+```ts role="a"
+export async function processOrder(order: Order) {
+  validate(order) // правила заказа
+  await inventory.reserve(order) // склад
+  await notify.customer(order) // уведомления
+}
+```
+
+</Toggle>
+<Toggle title="Temporal" sub="Элементы выполняются в один момент времени">
+
+Классика: модуль инициализации. Настройка базы, открытие файлов и запуск сервера объединены только тем, что случаются при старте.
+
+```ts role="a"
+export async function init() {
+  await db.connect()
+  config.load()
+  logger.open()
+  server.listen(3000)
+}
+```
+
+</Toggle>
+<Toggle title="Logical" sub="Сгруппировано по виду операции">
+
+Утилиты для массивов, строк и файлов в одном файле. Принцип группировки есть (всё «вспомогательное»), но у функций нет общей причины меняться, и модуль разрастается.
+
+```ts role="a"
+// utils.ts
+export const unique = <T,>(a: T[]) => [...new Set(a)]
+export const slugify = (s: string) => s.toLowerCase().replace(/\s+/g, '-')
+export const readJson = (p: string) => JSON.parse(fs.readFileSync(p, 'utf8'))
+```
+
+</Toggle>
+<Toggle title="Coincidental" sub="Элементы собраны случайно">
+
+Худший уровень. Логирование, отправка писем и расчёт налога лежат в одном файле без общего принципа. Единственный плюс: такой файл быстро создать на раннем этапе. Читать, переиспользовать и поддерживать его трудно.
+
+```ts role="a"
+// misc.ts
+export const log = (m: string) => console.log(m)
+export const sendEmail = (to: string) => mailer.send(to)
+export const tax = (amount: number) => amount * 0.2
+```
+
+</Toggle>
+</Toggles>
+
+### LCOM
+
+Уровни выше оценивает человек. Для класса есть и числовая метрика, LCOM (Lack of Cohesion of Methods). Вариант LCOM4 строит граф: методы это узлы, два метода соединены, если используют общее поле. Метрика равна числу компонент связности. Единица значит, что класс цельный. Двойка и больше значит, что внутри живут несколько независимых классов, склеенных в один.
+
+```ts title="lcom.ts" role="f"
+// Класс описан картой «метод -> поля, которые он использует»
+type MethodFields = Record<string, string[]>
+
+export function lcom4(methods: MethodFields): number {
+  const names = Object.keys(methods)
+  const parent = new Map(names.map((n) => [n, n]))
+  const root = (n: string): string => (parent.get(n) === n ? n : root(parent.get(n)!))
+  const owner = new Map<string, string>() // поле -> первый метод, который его использует
+
+  for (const method of names) {
+    for (const field of methods[method]) {
+      const first = owner.get(field)
+      if (first === undefined) owner.set(field, method)
+      else parent.set(root(method), root(first)) // общее поле склеивает методы в одну группу
+    }
+  }
+  return new Set(names.map(root)).size
+}
+
+const cart = { addItem: ['items'], removeItem: ['items'], total: ['items', 'discount'], applyCoupon: ['discount'] }
+const mixed = { addItem: ['items'], total: ['items'], sendEmail: ['smtp'], formatDate: ['locale'] }
+console.log(lcom4(cart)) // 1: все методы связаны через items и discount
+console.log(lcom4(mixed)) // 3: корзина, почта и даты не пересекаются, класс стоит разрезать
+```
+
+## Coupling
+
+Coupling это степень зависимости одного модуля от другого. Чем сильнее связь, тем труднее менять и тестировать модуль отдельно. Цель не в том, чтобы связей не было, а в том, чтобы они были ограниченными, направленными и управляемыми.
+
+Это различие важно для событий и сообщений. Redux, Kafka, системные вызовы и OSI-модель передают сообщения по фиксированным каналам с заданным форматом и порядком. Такая связь прозрачна и тестируется. Глобальная шина событий, в которую любой код пишет в любом месте без общего контекста, создаёт скрытую связь: никто не знает, кто кого слушает.
+
+### Виды coupling
+
+От самой слабой связи к самой сильной:
+
+<Toggles>
+<Toggle title="Data coupling" sub="Модули обмениваются только значениями">
+
+Минимальная зависимость: аргументы функции и её результат.
+
+```ts role="b"
+const total = sum(prices) // sum знает только про массив чисел
+```
+
+</Toggle>
+<Toggle title="Stamp coupling" sub="Передаётся вся структура, нужна её часть">
+
+Функция принимает целый объект, а использует одно поле. Теперь любое изменение формы объекта задевает функцию.
+
+```ts role="a"
+function greet(user: User) {
+  return `Hi, ${user.name}` // нужно только name
+}
+```
+
+</Toggle>
+<Toggle title="Control coupling" sub="Вызывающий управляет ветвлением вызываемого">
+
+Флаг или enum заставляет вызываемого модуля выбирать ветку `if` или `switch`. Вызывающий знает, как устроен получатель внутри.
+
+<Cols>
+
+```ts cap="Режим передаётся флагом" role="a"
+class Logger {
+  log(message: string, mode: 'info' | 'warning' | 'error') {
+    switch (mode) {
+      case 'info': console.info(message); break
+      case 'warning': console.warn(message); break
+      case 'error': console.error(message); break
+    }
+  }
+}
+logger.log('Something broke!', 'error')
+```
+
+```ts cap="Выбор сделан именем метода" role="b"
+class Logger {
+  info(message: string) { console.info(message) }
+  warning(message: string) { console.warn(message) }
+  error(message: string) { console.error(message) }
+}
+logger.error('Something broke!')
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="External coupling" sub="Зависимость от внешнего формата или сервиса">
+
+Файл, база данных, API стороннего сервиса. Изменение за пределами кода ломает модуль, и зависимость стоит изолировать за одним адаптером.
+
+```ts role="a"
+const res = await fetch('https://api.example.com/v1/users') // формат ответа задан чужим сервисом
+```
+
+</Toggle>
+<Toggle title="Common coupling" sub="Общие данные или глобальные переменные">
+
+Несколько модулей читают и пишут одну глобальную структуру. Порядок обращений меняет результат, и тесты влияют друг на друга.
+
+```ts role="a"
+// state.ts
+export const session = { user: null as User | null }
+// a.ts: session.user = u
+// b.ts: if (session.user) { ... } // b зависит от того, что a сделал раньше
+```
+
+</Toggle>
+<Toggle title="Content (pathological) coupling" sub="Один модуль лезет во внутренности другого">
+
+Самая сильная связь: модуль напрямую меняет внутреннее состояние или использует непубличные детали соседа. Любая правка соседа ломает его.
+
+```ts role="a"
+cart['items'].clear() // обход интерфейса через строковый ключ к закрытому полю
+```
+
+</Toggle>
+</Toggles>
+
+### Afferent и efferent coupling
+
+Для метрик связь считается в двух направлениях:
+
+- Afferent coupling (`Ca`) это число модулей, которые зависят от данного. Модуль с большим `Ca`, например модуль базы данных, от которого зависят авторизация, товары и корзина, критичен: его правка задевает всех.
+- Efferent coupling (`Ce`) это число модулей, от которых зависит данный. Корзина, которая использует каталог, скидки, оплату и доставку, имеет большой `Ce` и ломается по любой из четырёх причин.
+
+Stability измеряет, насколько трудно менять модуль, не задев других. Для неё нужны `Ca` и `Ce`:
+
+```txt
+I = Ce / (Ca + Ce)
+```
+
+`I` называется instability: 0 это максимально стабильный модуль (от него зависят все, он сам не зависит ни от кого), 1 это максимально нестабильный (он зависит от других, а на него никто не опирается).
+
+## Abstractness и Main Sequence
+
+Abstractness это доля абстрактных элементов в модуле:
+
+```txt
+A = Na / Nc
+```
+
+`Na` это число интерфейсов, абстрактных классов и типов, `Nc` это число всех элементов модуля. Модуль из одних интерфейсов имеет `A = 1`, из одних конкретных классов `A = 0`.
+
+Две метрики соединяются в одно правило: чем стабильнее модуль, тем абстрактнее он должен быть. Стабильный модуль менять дорого, поэтому он обязан быть расширяемым без правок, то есть абстрактным. Нестабильный модуль меняют часто, и абстракции в нём лишние.
+
+Расстояние от идеала это distance:
+
+```txt
+D = |A + I − 1|
+```
+
+На графике по оси X лежит `I`, по оси Y лежит `A`. Линия `A + I = 1` называется Main Sequence. Модуль на ней или рядом с ней сбалансирован.
+
+- Zone of Pain внизу слева: стабильный и конкретный. От модуля зависят многие, но расширить его без правок нельзя. Каждая новая фича превращается в каскад изменений.
+- Zone of Uselessness вверху справа: нестабильный и абстрактный. Интерфейсы, которые никто не использует, добавляют сложность без пользы.
+
+<MainSequenceDiagram />
+
+Метрики считаются по графу зависимостей. Код ниже берёт пять модулей приложения и считает `Ca`, `Ce`, `I`, `A` и `D` для каждого.
+
+```ts title="metrics.ts" role="f"
+// Модуль: от каких модулей зависит, абстрактных элементов (interface, type, abstract class), всего элементов
+type Mod = { deps: string[]; abstract: number; total: number }
+
+const modules: Record<string, Mod> = {
+  ui: { deps: ['features', 'utils'], abstract: 0, total: 12 },
+  features: { deps: ['domain', 'utils'], abstract: 1, total: 8 },
+  domain: { deps: ['contracts'], abstract: 2, total: 6 },
+  contracts: { deps: [], abstract: 5, total: 5 },
+  utils: { deps: [], abstract: 0, total: 10 },
+}
+
+for (const [name, m] of Object.entries(modules)) {
+  const ce = m.deps.length // исходящие: от скольких зависит этот модуль
+  const ca = Object.values(modules).filter((o) => o.deps.includes(name)).length // входящие
+  const instability = ca + ce === 0 ? 0 : ce / (ca + ce)
+  const abstractness = m.abstract / m.total
+  const distance = Math.abs(abstractness + instability - 1)
+  console.log(name.padEnd(10), { ca, ce, I: +instability.toFixed(2), A: +abstractness.toFixed(2), D: +distance.toFixed(2) })
+}
+// ui         { ca: 0, ce: 2, I: 1, A: 0, D: 0 }       страница: нестабильная и конкретная, на линии
+// features   { ca: 1, ce: 2, I: 0.67, A: 0.13, D: 0.21 }
+// domain     { ca: 1, ce: 1, I: 0.5, A: 0.33, D: 0.17 }
+// contracts  { ca: 1, ce: 0, I: 0, A: 1, D: 0 }       стабильный и абстрактный, на линии
+// utils      { ca: 2, ce: 0, I: 0, A: 0, D: 1 }       стабильный и конкретный: Zone of Pain
+```
+
+Метрика предупреждает, но не приговаривает. Конкретный модуль в Zone of Pain безвреден, пока он не меняется: так работают стандартная библиотека и схемы данных. Боль возникает, когда стабильное ещё и волатильное, то есть его регулярно приходится менять. Эту связь разбирает <PageLink to="computer-science/software-architecture/modularity/component-coupling" />.
+
+## Connascence
+
+Connascence это способ описать вид и силу зависимости между двумя элементами кода. Coupling отвечает на вопрос «насколько A зависит от B». Connascence отвечает на более практичный вопрос: если я изменю A, придётся ли менять B и насколько трудно будет это сделать.
+
+Два элемента находятся в connascence, если изменение одного требует изменения другого, чтобы система осталась корректной. Каждая зависимость описывается тремя свойствами:
+
+- Strength: насколько зависимость трудно обнаружить и исправить. Определяется видом connascence.
+- Locality: как далеко друг от друга находятся элементы.
+- Degree: сколько элементов вовлечено в зависимость.
+
+### Strength
+
+Виды connascence делятся на статические и динамические. Статическую видно в тексте кода без запуска: её находят компилятор, линтер и поиск по проекту. Динамическая проявляется только при выполнении: её находят тесты, и то не всегда. Шкала идёт от слабой к сильной.
+
+<Figure caption="Девять видов connascence по возрастанию силы">
+<svg viewBox="0 0 600 392" width="600" height="392" role="img" aria-label="Шкала connascence от Name до Identity">
+  <g fill="currentColor" font-size="14">
+  <text x="10" y="22" font-weight="700" font-size="14">Static: видно в коде без запуска</text>
+  <text x="10" y="40" font-size="12" fill="var(--text-muted)">находят компилятор, линтер, поиск по проекту</text>
+  <g stroke-width="2" fill-opacity="0.18">
+    <rect x="120" y="50" width="50" height="22" rx="4" stroke="var(--good)" fill="var(--good)"/>
+    <rect x="120" y="82" width="100" height="22" rx="4" stroke="var(--good)" fill="var(--good)"/>
+    <rect x="120" y="114" width="150" height="22" rx="4" stroke="var(--role-a)" fill="var(--role-a)"/>
+    <rect x="120" y="146" width="200" height="22" rx="4" stroke="var(--role-a)" fill="var(--role-a)"/>
+    <rect x="120" y="178" width="250" height="22" rx="4" stroke="var(--warn)" fill="var(--warn)"/>
+  </g>
+  <text x="10" y="67">Name</text>
+  <text x="10" y="99">Type</text>
+  <text x="10" y="131">Meaning</text>
+  <text x="10" y="163">Position</text>
+  <text x="10" y="195">Algorithm</text>
+  <text x="10" y="226" font-weight="700">Dynamic: видно только при выполнении</text>
+  <text x="10" y="244" font-size="12" fill="var(--text-muted)">находят тесты, и не всегда</text>
+  <g stroke-width="2" fill-opacity="0.18">
+    <rect x="120" y="254" width="300" height="22" rx="4" stroke="var(--warn)" fill="var(--warn)"/>
+    <rect x="120" y="286" width="350" height="22" rx="4" stroke="var(--bad)" fill="var(--bad)"/>
+    <rect x="120" y="318" width="400" height="22" rx="4" stroke="var(--bad)" fill="var(--bad)"/>
+    <rect x="120" y="350" width="450" height="22" rx="4" stroke="var(--bad)" fill="var(--bad)"/>
+  </g>
+  <text x="10" y="271">Execution</text>
+  <text x="10" y="303">Timing</text>
+  <text x="10" y="335">Values</text>
+  <text x="10" y="367">Identity</text>
+  </g>
+</svg>
+</Figure>
+
+Задача при проектировании: сдвигать зависимости вниз по шкале, к Name. Каждый вид ниже показан на коде, который его создаёт, и на коде, в котором он ослаблен.
+
+#### Static
+
+<Toggles>
+<Toggle title="Name" sub="Элементы договорились об имени">
+
+Самая слабая и самая частая форма: одно место ссылается на другое по имени. Переименование ломает ссылки, но IDE и компилятор находят и исправляют их автоматически, если имя видно им, а не спрятано в строку.
+
+<Cols>
+
+```ts cap="Было: имя спрятано в строку" role="a"
+const user: Record<string, any> = await fetchUser()
+// userName переименовали в name: ошибки нет, значение undefined
+console.log(user['userName'])
+```
+
+```ts cap="Стало: имя видно компилятору" role="b"
+interface User { name: string }
+const user: User = await fetchUser()
+// переименование поля в IDE правит все места, опечатка не компилируется
+console.log(user.name)
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Type" sub="Элементы договорились о типе значения">
+
+Вызывающий и вызываемый согласны, какой тип у значения. Если тип поля изменился, нужно менять всех, кто его использует. Зависимость ослабляется сужением типа до того, что реально нужно.
+
+<Cols>
+
+```ts cap="Было: зависимость от всего User" role="a"
+function notify(user: User) {
+  mailer.send(user.email) // изменение любого поля User задевает notify
+}
+```
+
+```ts cap="Стало: зависимость только от email" role="b"
+function notify(contact: Pick<User, 'email'>) {
+  mailer.send(contact.email)
+}
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Meaning" sub="Элементы договорились о смысле значения (convention)">
+
+Значение само ничего не говорит, смысл известен по договорённости: код `3` значит «оплачен», строка `'VIP'` значит особый тариф. Если договорённость изменится, компилятор не заметит.
+
+<Cols>
+
+```ts cap="Было: магическое значение в двух местах" role="a"
+// orders.ts
+if (order.status === 3) ship(order)
+// report.ts
+const paid = orders.filter((o) => o.status === 3)
+```
+
+```ts cap="Стало: смысл получил имя" role="b"
+// order-status.ts
+export const OrderStatus = { New: 1, Packed: 2, Paid: 3 } as const
+export type OrderStatus = (typeof OrderStatus)[keyof typeof OrderStatus]
+// orders.ts и report.ts
+if (order.status === OrderStatus.Paid) ship(order)
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Position" sub="Элементы договорились о порядке значений">
+
+Значения должны идти в одном порядке: аргументы функции, элементы кортежа, колонки массива. Перестановка двух аргументов одного типа не ловится компилятором.
+
+<Cols>
+
+```ts cap="Было: порядок решает всё" role="a"
+createUser('Ann', email, 30, true)
+// Что значит true? Поменять местами name и email компилятор позволит
+```
+
+```ts cap="Стало: позицию заменило имя" role="b"
+createUser({ name: 'Ann', email, age: 30, isAdmin: true })
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Algorithm" sub="Элементы должны применять один и тот же алгоритм">
+
+Две части системы реализуют одну и ту же процедуру независимо: подпись и проверка подписи, кодирование и декодирование, расчёт цены на клиенте и на сервере. Изменение алгоритма с одной стороны ломает другую, причём без ошибки: просто проверка перестаёт проходить.
+
+<Cols>
+
+```ts cap="Было: два независимых расчёта" role="a"
+// client.ts
+const sign = (body: string) =>
+  createHash('sha256').update(body + SECRET).digest('hex')
+// server.ts: порядок склейки перепутали, подпись никогда не совпадёт
+const ok = (body: string, sig: string) =>
+  createHash('sha256').update(SECRET + body).digest('hex') === sig
+```
+
+```ts cap="Стало: алгоритм в одном модуле" role="b"
+// signature.ts
+export const sign = (body: string) =>
+  createHash('sha256').update(body + SECRET).digest('hex')
+export const verify = (body: string, sig: string) => sign(body) === sig
+// client.ts и server.ts импортируют sign и verify: связь стала Name
+```
+
+</Cols>
+
+</Toggle>
+</Toggles>
+
+#### Dynamic
+
+<Toggles>
+<Toggle title="Execution" sub="Важен порядок выполнения">
+
+Операции правильны только в определённом порядке. Нарушение порядка видно лишь при запуске.
+
+<Cols>
+
+```ts cap="Было: порядок знает только вызывающий" role="a"
+const db = new Database(url)
+db.connect() // обязан быть первым
+db.query('select 1') // до connect() бросит ошибку
+```
+
+```ts cap="Стало: порядок закодирован в типах" role="b"
+// Подключённый объект существует только после connect, query до него недоступен
+const db = await Database.connect(url)
+db.query('select 1')
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Timing" sub="Важно время выполнения">
+
+Корректность зависит от того, когда что-то происходит: гонки, таймауты, задержки.
+
+<Cols>
+
+```ts cap="Было: надеемся, что загрузка успела" role="a"
+startUpload(file)
+await sleep(2000) // на медленной сети не хватит
+publish(file.name)
+```
+
+```ts cap="Стало: ожидание завершения явное" role="b"
+await startUpload(file) // promise сообщает о завершении сам
+publish(file.name)
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Values" sub="Несколько значений должны меняться вместе">
+
+Независимо объявленные значения обязаны согласованно меняться: размер страницы на клиенте и на сервере, границы диапазона, поля одной записи. Измени одно, и система сломана, хотя оба места по отдельности корректны.
+
+<Cols>
+
+```ts cap="Было: два числа, которые обязаны совпасть" role="a"
+// client.ts
+const visible = items.slice(0, 20)
+// server.ts
+const rows = await db.posts.findMany({ take: 20 })
+```
+
+```ts cap="Стало: единственный источник значения" role="b"
+// config.ts
+export const PAGE_SIZE = 20
+// client.ts и server.ts импортируют PAGE_SIZE: связь стала Name
+```
+
+</Cols>
+
+</Toggle>
+<Toggle title="Identity" sub="Элементы должны ссылаться на один и тот же объект">
+
+Сильнейшая форма: два места обязаны работать с одним и тем же экземпляром. Второй экземпляр, созданный случайно, молча расходится с первым.
+
+<Cols>
+
+```ts cap="Было: нужен именно этот экземпляр" role="a"
+// cart.ts
+export const bus = new EventBus()
+bus.on('added', recalc)
+// checkout.ts
+const bus = new EventBus() // другая шина: cart её не слышит
+bus.emit('added', item)
+```
+
+```ts cap="Стало: связь по имени канала" role="b"
+// bus.ts: экземпляры скрыты, наружу только имя
+const channels = new Map<string, Set<(p: unknown) => void>>()
+export const channel = (name: string) => {
+  if (!channels.has(name)) channels.set(name, new Set())
+  return channels.get(name)!
+}
+// cart.ts и checkout.ts обращаются к channel('cart'): связь стала Name
+```
+
+</Cols>
+
+</Toggle>
+</Toggles>
+
+### Locality и degree
+
+Strength говорит, насколько зависимость сложна. Два других свойства определяют, насколько она опасна на деле.
+
+- Locality это расстояние между зависимыми элементами. Внутри одной функции или модуля (intra-module) зависимость остаётся в поле зрения одного читателя. Между модулями, пакетами и сервисами (inter-module) изменение требует согласования с другим владельцем.
+- Degree это число элементов, вовлечённых в зависимость. Позиционные аргументы у функции с двумя вызовами это мелочь. Те же позиционные аргументы у функции, которую вызывают в 50 местах, это 50 правок при каждой перестановке.
+
+Правила, по которым эти свойства применяют:
+
+- Page-Jones: разбей систему на инкапсулированные элементы, чтобы общее число connascence стало меньше. Сведи к минимуму connascence, пересекающую границы инкапсуляции. Увеличивай connascence внутри границ инкапсуляции.
+- Weirich, Rule of Degree: сильные формы connascence заменяй слабыми, чем больше элементов вовлечено, тем настойчивее.
+- Weirich, Rule of Locality: чем дальше друг от друга элементы, тем слабее должна быть допустимая форма connascence.
+
+Практический вывод: позиционные аргументы и общий алгоритм внутри одного файла приемлемы, а между пакетами или сервисами они недопустимы.
+
+## Паттерны снижения coupling
+
+Каждый паттерн ниже снижает конкретный вид connascence, и в каждой вкладке это названо. Исходный код везде рабочий: паттерн показан целиком, с использованием.
+
+<Tabs>
+<Tab label="Dependency Injection">
+
+Модуль получает зависимости извне, а не создаёт их сам. Так он зависит от интерфейса, а не от конкретной реализации. Identity (нужен именно `MySQLDatabase`) превращается в Type (нужен любой объект с методом `getUser`).
+
+<Cols>
+
+```ts cap="Было: зависимость создаётся внутри" role="a"
+import { MySQLDatabase } from './MySQLDatabase'
+
+class UserController {
+  private readonly db = new MySQLDatabase() // замена базы требует правки класса
+  info(id: string) {
+    return this.db.getUser(id)
+  }
+}
+```
+
+```ts cap="Стало: зависимость приходит снаружи" role="b"
+interface Database {
+  getUser(id: string): string
+}
+
+class UserController {
+  private readonly db: Database
+  constructor(db: Database) {
+    this.db = db
+  }
+  info(id: string) {
+    return this.db.getUser(id)
+  }
+}
+
+new UserController(new MySQLDatabase()).info('42')
+// В тесте вместо базы передаётся заглушка
+new UserController({ getUser: (id) => `fake ${id}` }).info('42') // 'fake 42'
+```
+
+</Cols>
+
+</Tab>
+<Tab label="Interface Segregation">
+
+Интерфейс делят на узкие части, чтобы клиент зависел только от нужных ему методов. Сила связи по Type падает: изменение `refundPayment` больше не касается тех, кто его не вызывает.
+
+<Cols>
+
+```ts cap="Было: клиент зависит от всего интерфейса" role="a"
+interface PaymentGateway {
+  charge(cents: number): Promise<string>
+  refund(id: string): Promise<void>
+  report(): Promise<string>
+}
+
+// Чекауту нужен только charge, но он получает и ломается из-за всех трёх
+async function checkout(gateway: PaymentGateway) {
+  return gateway.charge(1000)
+}
+```
+
+```ts cap="Стало: клиент зависит от нужной части" role="b"
+interface Charger {
+  charge(cents: number): Promise<string>
+}
+interface Refunder {
+  refund(id: string): Promise<void>
+}
+interface Reporter {
+  report(): Promise<string>
+}
+
+async function checkout(gateway: Charger) {
+  return gateway.charge(1000)
+}
+// Одна реализация может поддерживать все три интерфейса
+class Stripe implements Charger, Refunder, Reporter { /* ... */ }
+```
+
+</Cols>
+
+</Tab>
+<Tab label="Events">
+
+Модули общаются через события: отправитель публикует факт, подписчики на него реагируют. Отправитель не вызывает их по очереди, поэтому порядок вызовов (Execution) и знание друг о друге пропадают, остаётся только согласованное имя события (Name) и форма данных. Цена: путь выполнения становится неочевидным.
+
+```ts title="events.ts" role="b"
+type Events = { orderCreated: { orderId: string } }
+
+// Типизированная шина: имя события и форма данных проверяются компилятором
+function createBus<E extends Record<string, unknown>>() {
+  const handlers: { [K in keyof E]?: Array<(payload: E[K]) => void> } = {}
+  return {
+    on<K extends keyof E>(event: K, handler: (payload: E[K]) => void) {
+      ;(handlers[event] ??= []).push(handler)
+    },
+    emit<K extends keyof E>(event: K, payload: E[K]) {
+      handlers[event]?.forEach((h) => h(payload))
+    },
+  }
+}
+
+const bus = createBus<Events>()
+// Подписчики не знают друг о друге и об отправителе
+bus.on('orderCreated', ({ orderId }) => console.log('email for', orderId))
+bus.on('orderCreated', ({ orderId }) => console.log('stock for', orderId))
+// OrderService не знает, сколько подписчиков и в каком порядке они сработают
+bus.emit('orderCreated', { orderId: 'o-1' }) // email for o-1, stock for o-1
+```
+
+</Tab>
+<Tab label="Service Locator">
+
+Модуль просит нужный сервис у общего реестра, а не создаёт его. Identity снижается до Name: сервис нужен по имени. Но реестр прячет зависимость: по сигнатуре класса не видно, что ему нужно, а отсутствие сервиса обнаруживается только при выполнении.
+
+<Note kind="warn" title="Осторожно">Service Locator считается компромиссным решением. Зависимость, явная в конструкторе при Dependency Injection, здесь скрыта внутри метода и проверяется в рантайме. Он оправдан на границе приложения (Composition Root), но не внутри бизнес-логики.</Note>
+
+```ts title="locator.ts" role="b"
+const registry = new Map<string, unknown>()
+
+export const register = <T,>(name: string, service: T): void => {
+  registry.set(name, service)
+}
+
+export const resolve = <T,>(name: string): T => {
+  if (!registry.has(name)) throw new Error(`No service "${name}"`) // ошибка только в рантайме
+  return registry.get(name) as T
+}
+
+class NotificationController {
+  // Зависимость не видна в конструкторе
+  private readonly mailer = resolve<{ send(to: string): string }>('mailer')
+  notify(to: string) {
+    return this.mailer.send(to)
+  }
+}
+
+register('mailer', { send: (to: string) => `sent to ${to}` })
+new NotificationController().notify('user-1') // 'sent to user-1'
+```
+
+</Tab>
+<Tab label="Facade">
+
+Фасад даёт одну простую точку входа в подсистему из нескольких частей. Клиент не знает, какие классы вызывать и в каком порядке: порядок (Execution) спрятан внутри фасада, остаётся зависимость от имени одного метода.
+
+<Cols>
+
+```ts cap="Было: клиент знает порядок шагов" role="a"
+const auth = new AuthService()
+const roles = new RoleService()
+
+auth.authenticate('john') // сначала вход
+roles.authorize('john', 'report:read') // потом права
+```
+
+```ts cap="Стало: порядок спрятан в фасаде" role="b"
+class SecurityFacade {
+  private readonly auth = new AuthService()
+  private readonly roles = new RoleService()
+
+  secureAction(user: string, action: string): void {
+    this.auth.authenticate(user)
+    this.roles.authorize(user, action)
+  }
+}
+
+new SecurityFacade().secureAction('john', 'report:read')
+```
+
+</Cols>
+
+</Tab>
+<Tab label="Adapter">
+
+Адаптер приводит несовместимый интерфейс к тому, который ждёт клиент. Клиент зависит от своего интерфейса (Type), а не от конкретного старого или внешнего класса (Identity), и замена поставщика затрагивает только адаптер.
+
+<Cols>
+
+```ts cap="Было: клиент вызывает чужой класс" role="a"
+class LegacyPayments {
+  makePayment(cents: number) {
+    return `legacy ${cents}`
+  }
+}
+
+// Клиент обязан знать, что у старой системы центы и своё имя метода
+new LegacyPayments().makePayment(1250)
+```
+
+```ts cap="Стало: клиент знает только свой интерфейс" role="b"
+interface Payments {
+  pay(amount: number): string // сумма в валюте
+}
+
+class LegacyAdapter implements Payments {
+  private readonly legacy: LegacyPayments
+  constructor(legacy: LegacyPayments) {
+    this.legacy = legacy
+  }
+  pay(amount: number) {
+    return this.legacy.makePayment(Math.round(amount * 100)) // перевод в центы здесь
+  }
+}
+
+new LegacyAdapter(new LegacyPayments()).pay(12.5) // 'legacy 1250'
+```
+
+</Cols>
+
+</Tab>
+</Tabs>
+
+## Итог
+
+<Summary title="Модульность">
+Модуль владеет закрытым состоянием и показывает интерфейс. <span data-role="b">Cohesion</span> измеряет цельность внутри модуля, от functional (одна задача) до coincidental (случайный набор). <span data-role="a">Coupling</span> измеряет зависимости между модулями через `Ca`, `Ce` и instability `I`. Сочетание `I` и abstractness `A` даёт distance `D` от Main Sequence: стабильное должно быть абстрактным. Connascence уточняет, какого рода зависимость и насколько она сильна, и расставляет виды по шкале от Name до Identity. Сила, locality и degree вместе подсказывают, какую зависимость ослаблять первой.
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Low coupling значит, что модули вообще не связаны.">
+
+Модули всегда связаны, иначе они не образуют систему. Важна природа связи: она должна быть ограниченной, направленной и проходить через интерфейс. Модули, общающиеся через события, всё равно зависят друг от друга по имени события и форме данных.
+
+</Toggle>
+<Toggle title="Любой интерфейс снижает coupling.">
+
+Интерфейс снижает связь, когда он узкий и принадлежит клиенту. Интерфейс на двадцать методов, из которых клиент использует один, оставляет клиента связанным со всеми двадцатью.
+
+</Toggle>
+<Toggle title="Модуль в Zone of Pain надо срочно переписывать.">
+
+Distance показывает риск, а не поломку. Стабильный и конкретный модуль, который не меняется (стандартная библиотека, схема данных), безвреден. Опасно сочетание с высокой волатильностью.
+
+</Toggle>
+<Toggle title="Events всегда лучше прямых вызовов.">
+
+События снимают связь по порядку выполнения, но делают путь выполнения неявным и добавляют связь по имени события и форме данных. Хаотичная шина без контроля создаёт скрытую связь.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="module">A logical grouping of related code that encapsulates state and behavior behind a public interface.</Term>
+<Term name="cohesion">How strongly the elements inside one module belong together and work toward a common purpose.</Term>
+<Term name="LCOM">Lack of Cohesion of Methods: a class metric that counts groups of methods which share no fields; 1 means the class is cohesive.</Term>
+<Term name="coupling">The degree to which one module depends on another.</Term>
+<Term name="afferent coupling (Ca)">The number of modules that depend on this module.</Term>
+<Term name="efferent coupling (Ce)">The number of modules this module depends on.</Term>
+<Term name="instability (I)">I = Ce / (Ca + Ce): 0 is maximally stable, 1 is maximally unstable.</Term>
+<Term name="abstractness (A)">A = Na / Nc: the share of interfaces, abstract classes and types among all elements of a module.</Term>
+<Term name="distance (D)">D = |A + I − 1|: how far a module is from the Main Sequence.</Term>
+<Term name="Main Sequence">The line A + I = 1 on the abstractness–instability graph, where abstractness matches instability.</Term>
+<Term name="Zone of Pain">The area of stable and concrete modules: hard to change and hard to extend.</Term>
+<Term name="Zone of Uselessness">The area of unstable and abstract modules: abstractions that nobody uses.</Term>
+<Term name="connascence">A relation between two elements where changing one requires changing the other for the system to stay correct.</Term>
+<Term name="strength">How hard a form of connascence is to detect and refactor.</Term>
+<Term name="locality">How close the connected elements are to each other.</Term>
+<Term name="degree">How many elements take part in the same dependency.</Term>
+<Term name="Dependency Injection">Passing a module its dependencies from outside instead of creating them inside.</Term>
+<Term name="Service Locator">A central registry from which a module requests its dependencies by name.</Term>
+</Glossary>

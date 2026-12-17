@@ -1,0 +1,1205 @@
+---
+title: Front-end Architecture
+icon: 🖥️
+order: 10
+status: draft
+description: "Четыре подхода к структуре React-приложения (traditional, modular, Atomic Design, Feature-Sliced Design) с правилами импорта и характеристиками, и архитектура Angular-приложения."
+legend:
+  - role: a
+    label: "Инициализация и конфигурация"
+  - role: b
+    label: "Состояние и логика"
+  - role: c
+    label: "UI-компонент"
+  - role: d
+    label: "Данные и сеть"
+  - role: e
+    label: "Правила и проверки"
+  - role: f
+    label: "Общее"
+---
+
+Структура фронтенд-приложения решает три вещи: где искать код, как далеко расходятся последствия изменения и сколько человек могут работать параллельно, не мешая друг другу. Страница разбирает четыре подхода для React и устройство Angular-приложения, а потом сравнивает подходы по архитектурным характеристикам.
+
+## Папки и архитектура
+
+Структура папок сама по себе не является архитектурой. Папка `components` это слабый, но всё же архитектурный слой: в неё можно сложить все компоненты или сгруппировать их по типам. Такая группировка улучшает навигацию, но архитектуру не меняет. Архитектура появляется, когда подтипы начинают взаимодействовать по правилам, зависящим от роли.
+
+Папки становятся архитектурой, когда на пять вопросов есть ответ:
+
+- Кому разрешено зависеть от кого и кто кем управляет.
+- Где живёт бизнес-логика.
+- Откуда текут данные.
+- Где проходят границы модулей.
+- Какие зависимости запрещены.
+
+Глобальные сущности, которым не нашлось места ни в одном слое или модуле (свалка `utils`, `common`, `helpers`), создают неявные зависимости между модулями. Неявная зависимость всегда плохо: её не видно в структуре, поэтому о ней узнают, когда изменение ломает чужой код.
+
+### Три координаты
+
+У любой архитектуры три независимые координаты. Подходы ниже отличаются в основном первой.
+
+| Координата | Вопрос | Варианты |
+| --- | --- | --- |
+| Structure | Как режем систему? | Feature slices, Atomic Design, Clean, Hexagonal, Onion |
+| Dependency flow | Кто от кого зависит на уровне импортов? | Layered (от Page к UI Kit, от Controller к DB), event-driven (прямых зависимостей нет, они неявные) |
+| Data flow | Как данные и события реально бегут во время выполнения? | Centralized, event-driven, waterfall (в layered dependency flow) |
+
+Про слои и уровни подробнее на странице <PageLink to="computer-science/software-architecture/structure/layers-and-levels" />.
+
+### Виды сущностей
+
+Во всех подходах встречаются одни и те же сущности. Подходы различаются тем, где им находится место.
+
+| Сущность | Что это |
+| --- | --- |
+| Page | Экран, привязанный к маршруту |
+| Layout | Каркас страницы: шапка, боковая навигация, место под содержимое |
+| Business entity | Предмет предметной области (`User`, `Post`, `Order`) с типами и операциями над ним |
+| Feature | Одна независимая возможность, действие пользователя (лайкнуть пост, добавить комментарий) |
+| Component | Составной UI, собранный из примитивов, возможно с знанием о предметной области |
+| UI kit | Примитивы без знаний о предметной области (`Button`, `Input`, `Modal`) |
+
+## Подходы
+
+<Tabs>
+<Tab label="Traditional">
+
+Папки по типу файла: все компоненты в одной папке, все хуки в другой, все запросы в третьей. Классический вид «без архитектуры»: правил о зависимостях нет, а структуру задаёт только тип файла.
+
+```txt title="Структура" role="f"
+src/
+├─ app/            # Точка входа и склейка: providers, routes, глобальные стили, config
+├─ pages/          # home/, catalog/, cart/, profile/
+├─ components/     # layout/, common/ (Button, Input), forms/, tables/, modals/
+├─ api/            # http/ (Transport), endpoints/, mappers/, types/
+├─ store/          # slices/, selectors/, middleware/
+├─ hooks/          # ui/, data/, forms/
+├─ services/       # auth/, storage/, analytics/, notifications/
+├─ utils/          # date/, number/, formatters/, validators/
+├─ constants/
+├─ types/
+└─ assets/
+```
+
+**Правила импорта.** Их нет: любой файл импортирует любой. Поэтому цепочки замыкаются в цикл, и никто не замечает этого, пока сборка не упрётся в `undefined`.
+
+```ts title="Цикл из четырёх папок" role="e"
+// components/cart/CartSummary.tsx
+import { useCart } from '../../hooks/data/useCart'
+
+// hooks/data/useCart.ts
+import { selectCartTotal } from '../../store/selectors/cart'
+
+// store/selectors/cart.ts
+import { formatMoney } from '../../utils/formatters'
+
+// utils/formatters/index.ts
+import { Money } from '../../components/common/Money' // форматтер захотел вернуть JSX: цикл замкнулся
+```
+
+**Что даёт:**
+
+- Быстрый старт: решений принимать не нужно, структура всем понятна по названию папок.
+- Минимум церемоний: подходит, пока одна голова держит всю картину.
+
+**Где ломается:**
+
+- Фича размазана по `pages`, `components`, `api`, `store`, `hooks`, `utils`. Чтобы изменить один сценарий, нужно обойти пять-десять папок.
+- Растёт coupling: все импортируют всё отовсюду.
+- Падает cohesion: в одной папке лежат файлы, связанные только типом файла, а не смыслом (см. <PageLink to="computer-science/software-architecture/modularity/component-cohesion" /> и <PageLink to="computer-science/software-architecture/modularity/component-coupling" />).
+- `common`, `utils` и `shared` превращаются в свалку случайных решений. Разработчики не знают, какой компонент уже есть, и пишут похожий второй.
+- Параллельная работа конфликтует: много людей правят одни и те же общие папки.
+- Решения держатся на договорённостях в голове, а не на правилах, и новичок видит набор папок без правил их взаимодействия.
+
+**Когда брать:** MVP, pet-проект и внутренний инструмент; команда из одного-трёх человек; простые CRUD-экраны без сложных бизнес-правил; короткий срок жизни или ещё не устоявшийся домен.
+
+</Tab>
+<Tab label="Modular">
+
+Код разбит на слои с однонаправленной зависимостью `pages → modules → components → ui`. Главная идея: модуль это самостоятельная фича со своим API, состоянием и компонентами, спрятанными за публичным входом.
+
+<Figure caption="Зависимости идут только вниз">
+<svg viewBox="0 0 426 292" width="426" height="292" role="img" aria-label="Слои modular-архитектуры: pages, modules, components, ui">
+<defs><marker id="ar-mod" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="10" y="10" width="150" height="44" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+<text x="85.0" y="37.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">pages</text>
+<text x="176" y="36.0" fill="var(--text-muted)" font-size="12">Собирает экран</text>
+<path d="M85.0 54 V76" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-mod)"/>
+<rect x="10" y="76" width="150" height="44" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+<text x="85.0" y="103.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">modules</text>
+<text x="176" y="102.0" fill="var(--text-muted)" font-size="12">Фича со своим API и состоянием</text>
+<path d="M85.0 120 V142" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-mod)"/>
+<rect x="10" y="142" width="150" height="44" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+<text x="85.0" y="169.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">components</text>
+<text x="176" y="168.0" fill="var(--text-muted)" font-size="12">Составной переиспользуемый UI</text>
+<path d="M85.0 186 V208" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-mod)"/>
+<rect x="10" y="208" width="150" height="44" rx="8" fill="none" stroke="var(--role-f)" stroke-width="2"/>
+<text x="85.0" y="235.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">ui</text>
+<text x="176" y="234.0" fill="var(--text-muted)" font-size="12">Примитивы без предметной области</text>
+<text x="10" y="282" fill="var(--text-muted)" font-size="12">Импорт только вниз, модуль только через index.ts</text>
+</svg>
+</Figure>
+
+```txt title="Структура" role="f"
+src/
+├─ app/                  # providers, routes, глобальные стили, config
+├─ pages/                # Страница собирает экран из modules, components и ui
+│  └─ PostsPage/         #   api/, components/, store/, ui/PostsPage.tsx
+├─ modules/              # Самостоятельные фичи
+│  ├─ RegistrationForm/
+│  │  ├─ api/            #   Запросы и мутации модуля
+│  │  ├─ components/     #   Внутренние части: секции, поля
+│  │  ├─ store/          #   Состояние, reducer, selectors
+│  │  └─ index.ts        #   Публичный вход: что модуль отдаёт наружу
+│  └─ PostComments/
+├─ components/           # Составные переиспользуемые: UserCard, OrdersTable, RatingCard
+├─ ui/                   # UI kit: Button, Input, Select, Modal, Tooltip
+├─ api/                  # Общий API-слой: http client, общие endpoint-ы
+├─ store/                # Глобальное состояние приложения
+└─ shared/               # lib/, types/, constants/ без привязки к предметной области
+```
+
+**Правила импорта.** Верхний слой видит нижний, нижний верхний не видит. Модуль импортируется только через `index.ts`. Проверяет это линтер, а не договорённость.
+
+```ts title="modules/RegistrationForm/index.ts" role="c"
+// Публичный вход: наружу уходит только форма. Поля, секции и reducer остаются внутри
+export { RegistrationForm } from './components/RegistrationForm'
+export type { RegistrationFormProps } from './components/RegistrationForm'
+```
+
+```js title="eslint.config.js" role="e"
+export default [
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [
+          // Модуль доступен только через modules/X, а не через modules/X/components/...
+          { group: ['**/modules/*/*'], message: 'Импорт модуля только через его index.ts' },
+        ],
+      }],
+    },
+  },
+  {
+    // Нижний слой не знает верхних
+    files: ['src/ui/**'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        patterns: [{ group: ['**/components/**', '**/modules/**', '**/pages/**'], message: 'ui не знает верхних слоёв' }],
+      }],
+    },
+  },
+]
+```
+
+**Что даёт:**
+
+- Внутренности модуля (api, components, store) скрыты за `index.ts`, поэтому их можно переписать, не трогая остальной код.
+- Выше cohesion внутри фичи: код сценария лежит рядом, а не по пяти папкам.
+- Модуль проще удалить или заменить: он изолирован.
+- Понятно, где искать страницу, фичу, переиспользуемый блок и примитив.
+
+**Где ломается:**
+
+- Граница между `module` и `component` не задана, и команда классифицирует одно и то же по-разному. Критерии нужно записать заранее.
+- Модулю понадобился другой модуль: появляются связи `modules → modules`, риск циклов и «супермодулей».
+- Нет места для бизнес-сущностей (`User`, `Post`, `Order`): `modules`, `shared` или `api/types`?
+- Глобальные `helpers`, `consts`, `hooks`, `store` становятся обходным каналом между слоями.
+- `components` и `shared` разрастаются в свалку «непонятного, но переиспользуемого».
+- Слишком большой модуль с несколькими сценариями теряет cohesion.
+
+**Когда брать:** проект перерос классику, но тяжёлая доменная архитектура ещё не нужна; команда из двух-восьми человек; есть повторяющиеся сценарии (формы, списки, виджеты); нужны слои и предсказуемая зависимость без лишней церемонии. Не подходит для большого продукта с богатой предметной областью, нескольких команд на разных доменах и модулей, которые массово используют друг друга.
+
+</Tab>
+<Tab label="Atomic Design">
+
+Atomic Design описывает, как собирается UI, а не приложение целиком. Уровни идут от маленького к большому: atoms, molecules, organisms, templates, pages. Каждый следующий собран из предыдущих.
+
+<Figure caption="Композиция идёт снизу вверх: верхний уровень собран из нижних">
+<svg viewBox="0 0 426 358" width="426" height="358" role="img" aria-label="Уровни Atomic Design от atoms до pages">
+<defs><marker id="ar-at" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="10" y="10" width="150" height="44" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+<text x="85.0" y="37.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">pages</text>
+<text x="176" y="36.0" fill="var(--text-muted)" font-size="12">Шаблон с реальными данными</text>
+<path d="M85.0 54 V76" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-at)"/>
+<rect x="10" y="76" width="150" height="44" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+<text x="85.0" y="103.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">templates</text>
+<text x="176" y="102.0" fill="var(--text-muted)" font-size="12">Каркас страницы без данных</text>
+<path d="M85.0 120 V142" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-at)"/>
+<rect x="10" y="142" width="150" height="44" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+<text x="85.0" y="169.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">organisms</text>
+<text x="176" y="168.0" fill="var(--text-muted)" font-size="12">Header, DataTable, CommentsList</text>
+<path d="M85.0 186 V208" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-at)"/>
+<rect x="10" y="208" width="150" height="44" rx="8" fill="none" stroke="var(--role-e)" stroke-width="2"/>
+<text x="85.0" y="235.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">molecules</text>
+<text x="176" y="234.0" fill="var(--text-muted)" font-size="12">Input + Label + Error</text>
+<path d="M85.0 252 V274" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-at)"/>
+<rect x="10" y="274" width="150" height="44" rx="8" fill="none" stroke="var(--role-f)" stroke-width="2"/>
+<text x="85.0" y="301.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">atoms</text>
+<text x="176" y="300.0" fill="var(--text-muted)" font-size="12">Button, Input, Icon</text>
+<text x="10" y="348" fill="var(--text-muted)" font-size="12">Верхний уровень собирается из нижних</text>
+</svg>
+</Figure>
+
+```txt title="Структура" role="f"
+src/
+├─ app/                  # providers, routes, config, глобальные стили
+├─ atomic/               # UI-слой по Atomic Design
+│  ├─ 01-atoms/          #   Button, Input, Text, Icon, Spinner, Badge
+│  ├─ 02-molecules/      #   Input + Label + Error, SearchBar, ListItem, Pagination
+│  ├─ 03-organisms/      #   Header, Sidebar, DataTable, CommentsList
+│  ├─ 04-templates/      #   MainLayout, ArticleTemplate: каркас без данных
+│  └─ 05-pages/          #   HomePage, ArticlePage: шаблон с реальными данными
+├─ services/             # http, storage, analytics, auth: вне Atomic Design
+├─ entities/             # Необязательно: доменные типы и адаптеры
+└─ shared/               # lib/, hooks/, types/, constants/
+```
+
+Всё, что стоит рядом с `atomic/` (`services`, `entities`, `shared`), Atomic Design не описывает. Структуру этих папок приходится придумывать отдельно.
+
+**Правила импорта.** Каждый уровень импортирует только более низкие. Атомы не знают ни бизнес-логики, ни данных.
+
+```ts title="Что разрешено на каждом уровне" role="e"
+// atoms: только токены и другие атомы, никакого API и стора
+// molecules: только atoms
+import { Input } from '@/atomic/01-atoms/forms'
+import { Text } from '@/atomic/01-atoms/text'
+
+// organisms: molecules и atoms
+// templates: organisms, molecules, atoms; данных нет, только места под содержимое (slots)
+// pages: templates и данные
+
+// Запрещено: атом, который знает о предметной области
+import { useCurrentUser } from '@/services/auth' // ошибка в Button.tsx: логика протекла в атом
+```
+
+**Что даёт:**
+
+- Понятная иерархия UI: где примитив, где композиция, где почти готовый блок страницы.
+- Консистентность интерфейса: один `Button`, один `Input`, единые варианты и размеры.
+- Хорошо сочетается с токенами дизайна, Storybook и visual regression, поэтому подходит для дизайн-системы.
+- Общий язык для дизайнеров и разработчиков («атом», «молекула», «организм»).
+
+**Где ломается:**
+
+- Это не архитектура приложения: подход ничего не говорит о features, services, entities и потоке данных.
+- Граница уровней размыта. Спорят, что это, molecule или organism, template или page. Критерии нужно записать заранее.
+- Появляется переатомизация: компоненты режутся слишком мелко, растут лишние абстракции и вложенность.
+- Бизнес-логика протекает в organisms, а атомы без жёстких правил для props превращаются в «комбайны» на сорок props.
+- Подход группирует по композиции UI, а не по смыслу, поэтому с разрезом по предметной области сочетается плохо: одна функциональность лежит в разных уровнях.
+- Если папки названы по Atomic, но зависимости хаотичны, получается красивая витрина без архитектуры.
+
+**Когда брать:** проект с акцентом на UI и дизайн-систему (SaaS-панели, маркетинговые сайты, контентные платформы); есть или планируется Storybook; бизнес-логика живёт отдельно. Брать как методологию UI-слоя, а не как замену архитектуре всего приложения. Для маленького проекта и MVP это лишняя вложенность.
+
+</Tab>
+<Tab label="Feature-Sliced Design">
+
+Feature-Sliced Design (FSD) делит код на стандартные слои, слои на слайсы по предметной области, слайсы на сегменты по назначению. Слои одинаковы во всех FSD-проектах: можно использовать не все, но имена фиксированы.
+
+<Figure caption="Слайс импортирует только слои ниже; слайсы одного слоя друг друга не импортируют">
+<svg viewBox="0 0 426 424" width="426" height="424" role="img" aria-label="Слои Feature-Sliced Design">
+<defs><marker id="ar-fsd" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+<rect x="10" y="10" width="150" height="44" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+<text x="85.0" y="37.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">app</text>
+<text x="176" y="36.0" fill="var(--text-muted)" font-size="12">Providers, роутер, стили</text>
+<path d="M85.0 54 V76" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-fsd)"/>
+<rect x="10" y="76" width="150" height="44" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+<text x="85.0" y="103.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">pages</text>
+<text x="176" y="102.0" fill="var(--text-muted)" font-size="12">Страница равна маршруту</text>
+<path d="M85.0 120 V142" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-fsd)"/>
+<rect x="10" y="142" width="150" height="44" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+<text x="85.0" y="169.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">widgets</text>
+<text x="176" y="168.0" fill="var(--text-muted)" font-size="12">Крупный блок экрана</text>
+<path d="M85.0 186 V208" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-fsd)"/>
+<rect x="10" y="208" width="150" height="44" rx="8" fill="none" stroke="var(--role-b)" stroke-width="2"/>
+<text x="85.0" y="235.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">features</text>
+<text x="176" y="234.0" fill="var(--text-muted)" font-size="12">Действие пользователя</text>
+<path d="M85.0 252 V274" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-fsd)"/>
+<rect x="10" y="274" width="150" height="44" rx="8" fill="none" stroke="var(--role-e)" stroke-width="2"/>
+<text x="85.0" y="301.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">entities</text>
+<text x="176" y="300.0" fill="var(--text-muted)" font-size="12">Бизнес-сущность</text>
+<path d="M85.0 318 V340" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar-fsd)"/>
+<rect x="10" y="340" width="150" height="44" rx="8" fill="none" stroke="var(--role-f)" stroke-width="2"/>
+<text x="85.0" y="367.0" text-anchor="middle" fill="currentColor" font-size="14" font-weight="600">shared</text>
+<text x="176" y="366.0" fill="var(--text-muted)" font-size="12">UI kit, API-клиент, lib</text>
+<text x="10" y="414" fill="var(--text-muted)" font-size="12">Импорт только со слоёв строго ниже</text>
+</svg>
+</Figure>
+
+**Слои, сверху вниз:**
+
+| Слой | Что в нём |
+| --- | --- |
+| `app` | Всё, что запускает приложение: роутинг, точки входа, глобальные стили, providers |
+| `pages` | Страницы целиком или крупные части страницы при вложенном роутинге |
+| `widgets` | Крупные самодостаточные блоки интерфейса, обычно целый сценарий |
+| `features` | Действия пользователя, которые приносят пользу и переиспользуются (лайкнуть пост, добавить комментарий) |
+| `entities` | Бизнес-сущности проекта (`user`, `post`) |
+| `shared` | Переиспользуемое без привязки к проекту: UI kit, API-клиент, утилиты |
+
+В документации FSD есть седьмой слой `processes` (сценарии между страницами), но он помечен устаревшим. Слои `app` и `shared` не делятся на слайсы, а сразу делятся на сегменты. В остальных слоях сначала создаётся слайс (`post-list`, `like-post`), а внутри него сегменты.
+
+**Сегменты** группируют код слайса по назначению:
+
+| Сегмент | Что в нём |
+| --- | --- |
+| `ui` | Компоненты, форматтеры даты, стили |
+| `api` | Запросы, типы данных API, mapper |
+| `model` | Схемы, интерфейсы, store, бизнес-логика |
+| `lib` | Библиотечный код, нужный другим модулям слайса |
+| `config` | Конфиги и feature flags |
+
+**Правила импорта.** Модуль слайса может импортировать другой слайс только со слоя строго ниже. Слайсы одного слоя друг друга не импортируют. Слайс отдаёт наружу только то, что экспортирует его `index.ts`.
+
+```ts title="features/like-post/ui/LikeButton.tsx" role="e"
+import { postsQueryKey } from '@/entities/post'        // разрешено: слой ниже
+import { Button } from '@/shared/ui'                    // разрешено: слой ниже
+
+import { PostList } from '@/widgets/post-list'          // запрещено: слой выше
+import { ShareButton } from '@/features/share-post'     // запрещено: другой слайс того же слоя
+import { PostCard } from '@/entities/post/ui/PostCard'  // запрещено: мимо public API слайса
+```
+
+Правила проверяет Steiger (линтер от авторов FSD) или `eslint-plugin-boundaries`. Без проверки они держатся на ревью.
+
+Ниже мини-приложение со списком постов и лайком. Из него видно главное следствие запрета на импорт внутри слоя. Карточке поста нужна кнопка лайка, но `entities` не может импортировать `features`. Поэтому карточка принимает кнопку как `actions`, а вставляет её слой выше, виджет.
+
+<Files>
+
+<FileKind name="app" title="Слой app">
+
+**app** запускает приложение: providers, роутер, глобальные стили. Это composition root фронтенда, единственное место, где можно импортировать любые слои (см. <PageLink to="computer-science/software-architecture/structure/entry-point" />).
+
+</FileKind>
+
+<FileKind name="page" title="Слой pages">
+
+**Страница** соответствует маршруту и собирает экран из виджетов и фич. Своей логики в ней почти нет.
+
+</FileKind>
+
+<FileKind name="widget" title="Слой widgets">
+
+**Виджет** крупный блок экрана. Собирает из сущностей и фич законченный кусок интерфейса и решает, какая фича в какую сущность вставляется.
+
+</FileKind>
+
+<FileKind name="feature" title="Слой features">
+
+**Фича** одно действие пользователя вместе со своим UI и запросом. Знает сущности, на которые действует, но других фич не знает.
+
+</FileKind>
+
+<FileKind name="entity" title="Слой entities">
+
+**Сущность** предмет предметной области: типы, запросы за данными, базовое отображение. Не знает ни фич, ни виджетов.
+
+</FileKind>
+
+<FileKind name="shared" title="Слой shared">
+
+**shared** то, что не знает о проекте: UI kit, HTTP-клиент, утилиты.
+
+</FileKind>
+
+<File path="src/app/index.tsx" kind="app">
+
+Composition root: провайдеры и маршруты. Страницы импортируются через их public API.
+
+```tsx role="a"
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createBrowserRouter, RouterProvider } from 'react-router-dom'
+import { PostsPage } from '@/pages/posts-page'
+
+const queryClient = new QueryClient()
+const router = createBrowserRouter([{ path: '/posts', element: <PostsPage /> }])
+
+export function App() {
+  return (
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+}
+```
+
+</File>
+
+<File path="src/pages/posts-page/ui/PostsPage.tsx" kind="page">
+
+Страница только собирает экран: заголовок и список постов.
+
+```tsx role="c"
+import { PostList } from '@/widgets/post-list'
+
+export function PostsPage() {
+  return (
+    <main>
+      <h1>Posts</h1>
+      <PostList />
+    </main>
+  )
+}
+```
+
+</File>
+
+<File path="src/pages/posts-page/index.ts" kind="page">
+
+Public API слайса: наружу уходит только страница.
+
+```ts role="f"
+export { PostsPage } from './ui/PostsPage'
+```
+
+</File>
+
+<File path="src/widgets/post-list/ui/PostList.tsx" kind="widget">
+
+Виджет склеивает сущность и фичу: карточки берёт из `entities/post`, кнопку лайка из `features/like-post`. Он единственный знает обо всех двух сразу.
+
+```tsx role="c"
+import { PostCard, usePosts } from '@/entities/post'
+import { LikeButton } from '@/features/like-post'
+
+export function PostList() {
+  const { data: posts = [], isPending } = usePosts()
+  if (isPending) return <p>Loading…</p>
+
+  return (
+    <ul>
+      {posts.map((post) => (
+        <li key={post.id}>
+          {/* Сущность не знает про фичу: кнопку вставляет виджет через slot */}
+          <PostCard post={post} actions={<LikeButton postId={post.id} />} />
+        </li>
+      ))}
+    </ul>
+  )
+}
+```
+
+</File>
+
+<File path="src/widgets/post-list/index.ts" kind="widget">
+
+```ts role="f"
+export { PostList } from './ui/PostList'
+```
+
+</File>
+
+<File path="src/features/like-post/ui/LikeButton.tsx" kind="feature">
+
+Фича: действие, его запрос и обновление кэша сущности. Ключ кэша берётся из публичного API `entities/post`, а не придумывается заново.
+
+```tsx role="c"
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { postsQueryKey } from '@/entities/post'
+import { Button } from '@/shared/ui'
+import { likePost } from '../api/likePost'
+
+export function LikeButton({ postId }: { postId: string }) {
+  const queryClient = useQueryClient()
+  const { mutate, isPending } = useMutation({
+    mutationFn: () => likePost(postId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: postsQueryKey }),
+  })
+
+  return <Button onClick={() => mutate()} disabled={isPending}>Like</Button>
+}
+```
+
+</File>
+
+<File path="src/features/like-post/api/likePost.ts" kind="feature">
+
+Запрос фичи. Сам HTTP-клиент лежит в `shared`.
+
+```ts role="d"
+import { http } from '@/shared/api/http'
+
+export function likePost(postId: string) {
+  return http<void>(`/posts/${postId}/like`, { method: 'POST' })
+}
+```
+
+</File>
+
+<File path="src/features/like-post/index.ts" kind="feature">
+
+```ts role="f"
+export { LikeButton } from './ui/LikeButton'
+```
+
+</File>
+
+<File path="src/entities/post/model/types.ts" kind="entity">
+
+Тип предметной области.
+
+```ts role="b"
+export type Post = {
+  id: string
+  title: string
+  likes: number
+}
+```
+
+</File>
+
+<File path="src/entities/post/api/usePosts.ts" kind="entity">
+
+Запрос за данными сущности. Ключ кэша экспортируется, чтобы фичи могли инвалидировать его по имени.
+
+```ts role="d"
+import { useQuery } from '@tanstack/react-query'
+import { http } from '@/shared/api/http'
+import type { Post } from '../model/types'
+
+export const postsQueryKey = ['posts'] as const
+
+export function usePosts() {
+  return useQuery({ queryKey: postsQueryKey, queryFn: () => http<Post[]>('/posts') })
+}
+```
+
+</File>
+
+<File path="src/entities/post/ui/PostCard.tsx" kind="entity">
+
+Карточка поста. Фича лайка в неё не импортируется: место под действие задаёт `actions`.
+
+```tsx role="c"
+import type { ReactNode } from 'react'
+import type { Post } from '../model/types'
+
+export function PostCard({ post, actions }: { post: Post; actions?: ReactNode }) {
+  return (
+    <article>
+      <h2>{post.title}</h2>
+      <p>{post.likes} likes</p>
+      {actions}
+    </article>
+  )
+}
+```
+
+</File>
+
+<File path="src/entities/post/index.ts" kind="entity">
+
+Public API сущности: снаружи видны тип, хук, ключ и карточка, больше ничего.
+
+```ts role="f"
+export type { Post } from './model/types'
+export { usePosts, postsQueryKey } from './api/usePosts'
+export { PostCard } from './ui/PostCard'
+```
+
+</File>
+
+<File path="src/shared/api/http.ts" kind="shared">
+
+Общий HTTP-клиент. Base URL приходит из окружения. Как устроен клиент API по слоям, описано на странице <PageLink to="computer-science/software-architecture/applied/api" />.
+
+```ts role="d"
+const baseUrl = import.meta.env.VITE_API_URL
+
+export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(baseUrl + path, { headers: { 'Content-Type': 'application/json' }, ...init })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return res.status === 204 ? (undefined as T) : ((await res.json()) as T)
+}
+```
+
+</File>
+
+<File path="src/shared/ui/index.ts" kind="shared">
+
+UI kit без знаний о предметной области.
+
+```tsx role="c"
+import type { ButtonHTMLAttributes } from 'react'
+
+export function Button(props: ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button type="button" {...props} />
+}
+```
+
+</File>
+
+</Files>
+
+**Что даёт:**
+
+- Слои и правила одинаковы во всех проектах FSD, поэтому новичок, знающий FSD, ориентируется сразу.
+- Модуль знает только слои ниже себя, поэтому изменение в слайсе редко выходит за пределы слайса и слоёв выше него.
+- Слайсы режут по предметной области, а не по типу файла: cohesion высокая, фича удаляется папкой целиком.
+- Public API слайса скрывает внутренности: их можно переписать, не трогая потребителей.
+
+**Где ломается:**
+
+- Порог входа выше, чем у остальных подходов: нужно выучить слои, слайсы, сегменты и правила.
+- Граница между слоями размыта в спорных случаях: сущность это или фича, фича или виджет.
+- Запрет на импорт внутри слоя требует обходных приёмов (slots и `actions`, как в карточке выше) и иногда выглядит неудобным.
+- Без линтера правила нарушаются первыми же «удобными» импортами.
+- Для маленького проекта и MVP слоёв и церемонии больше, чем пользы.
+
+**Когда брать:** большой продукт с богатой предметной областью; несколько команд и параллельная работа по разным доменам; долгий срок жизни и важна сопровождаемость.
+
+</Tab>
+</Tabs>
+
+## Где живёт сущность
+
+| Сущность | Traditional | Modular | Atomic Design | FSD |
+| --- | --- | --- | --- | --- |
+| Page | `pages/` | `pages/` | `05-pages` | `pages/` |
+| Layout | `components/layout/` | `components/` | `04-templates` | `widgets/` или `app/` |
+| Business entity | Разнесена по `types/`, `store/`, `api/` | Нет места: `modules`, `shared` или `api/types` | Вне Atomic Design | `entities/` |
+| Feature | Размазана по всем папкам | `modules/` | Вне Atomic Design | `features/` |
+| Составной блок UI | `components/` | `components/` | `02-molecules`, `03-organisms` | `widgets/` |
+| UI kit | `components/common/` | `ui/` | `01-atoms` | `shared/ui/` |
+
+## Сравнение подходов
+
+Оценки относительные: «высокая» значит, что подход помогает этой характеристике сильнее остальных трёх. Что такое сами характеристики и как они мешают друг другу, описано на страницах <PageLink to="computer-science/software-architecture/characteristics" /> и <PageLink to="computer-science/software-architecture/characteristics/tradeoffs" />.
+
+| Характеристика | Traditional | Modular | Atomic Design | FSD |
+| --- | --- | --- | --- | --- |
+| Modularity | Низкая: режет по типу файла, фича размазана | Средняя: модуль со своим public API | Низкая для приложения, высокая для UI | Высокая: слои, слайсы и public API |
+| Maintainability | Низкая и падает с ростом | Выше классики | Средняя: UI предсказуем, остальное нет | Высокая |
+| Testability | Средняя: единицы тестируются, но зависимости сцеплены | Средняя: модуль тестируется отдельно | Высокая для UI (Storybook), логика вне подхода | Высокая: слайс изолирован |
+| Onboarding и простота | Высокая: нечего учить | Средняя: слои и критерии классификации | Средняя: споры об уровнях | Низкая: самый высокий порог входа |
+| Scalability команды | Низкая: все правят общие папки | Средняя | Средняя | Высокая: слайсы разных команд почти не пересекаются |
+| Что решает | Скорость старта | Баланс простоты и порядка | Консистентный UI и дизайн-система | Зависимости и границы больших приложений |
+
+Подходы не исключают друг друга. Atomic Design часто используют внутри `shared/ui` и `widgets` в FSD. Для нескольких независимых команд над одним продуктом выше по масштабу стоит micro-frontend в monorepo, где каждый micro-frontend внутри устроен по одному из подходов выше. Это отдельная граница развёртывания, см. <PageLink to="computer-science/software-architecture/characteristics/scope" />.
+
+Правила импорта нужны не меньше структуры. Проверка зависимостей линтером это fitness function (<PageLink to="computer-science/software-architecture/characteristics/measuring" />): без неё любой из подходов выше за полгода сползает к традиционному.
+
+## Angular
+
+Angular диктует часть структуры сам: standalone-компоненты, роутер с ленивой загрузкой, dependency injection. Поэтому проект раскладывается по трём каталогам с понятной ответственностью.
+
+```txt title="Структура" role="f"
+src/
+├── main.ts                    # Только bootstrap
+├── environments/              # Конфигурация окружений: environment.ts, environment.production.ts
+└── app/
+    ├── app.component.ts       # Корневой компонент
+    ├── app.config.ts          # Providers уровня приложения: router, http, interceptors, токены
+    ├── app.routes.ts          # Корневые маршруты, подключение lazy-loaded features
+    ├── core/                  # Инфраструктура приложения: singleton на всё приложение
+    │   ├── auth/              #   auth.service.ts, auth.guard.ts
+    │   ├── http/              #   interceptors, api-url.token.ts
+    │   └── layout/            #   app-shell, header, sidebar
+    ├── shared/                # Переиспользуемое без знаний о предметной области
+    │   ├── ui/ pipes/ directives/ lib/ types/
+    └── features/              # Бизнес-фичи, каждая владеет своими pages, components, data-access, models
+        └── users/
+            ├── users.routes.ts
+            ├── pages/         #   Страницы: знают store, собирают фичу
+            ├── components/    #   Dumb-компоненты: получают данные через input, отдают события через output
+            ├── data-access/   #   API-сервис и store
+            ├── models/        #   Domain-тип User и DTO
+            └── lib/           #   mapper
+```
+
+**Правила зависимостей:**
+
+- `features` зависят от `core` и `shared`. Одна фича не импортирует другую.
+- `shared` не знает ни про `core`, ни про `features`: ни про пользователей, ни про заказы.
+- `core` создаётся один раз: его providers перечислены в `app.config.ts`. Фичи берут из него только токены и сервисы, ради которых он существует (`API_URL`, `AuthService`).
+- Каждая фича подгружается лениво через `loadChildren`, поэтому границы фичи совпадают с границами бандла.
+
+Соответствие React-подходам:
+
+| В Angular | Аналог в React-подходах |
+| --- | --- |
+| `app.config.ts` с `providers` | `app/providers` и composition root |
+| `core/` | `app/` и `shared/api` в FSD |
+| `features/users/` | Слайс `features` и `entities` в FSD, модуль в Modular |
+| `shared/ui/` | `ui/` в Modular, `shared/ui` в FSD |
+| `loadChildren` и `canActivate` | Роутер с ленивой загрузкой страниц |
+| `InjectionToken` (например, `API_URL`) | Конфигурация, переданная в Driver из composition root, см. <PageLink to="computer-science/software-architecture/axes/config" /> |
+
+Dependency injection встроен во фреймворк, поэтому composition root в Angular получается сам: `app.config.ts` перечисляет providers, а компоненты просят зависимости через `inject`. Базовый URL лежит в `InjectionToken`, значение которого берётся из `environments/` в одном месте.
+
+<Files>
+
+<FileKind name="root" title="Точка входа и конфигурация">
+
+**Точка входа** (`main.ts`) только запускает приложение. **`app.config.ts`** перечисляет providers, **`app.routes.ts`** корневые маршруты. Вся склейка приложения происходит здесь.
+
+</FileKind>
+
+<FileKind name="core" title="Каталог core">
+
+**core** это инфраструктура, которая существует в одном экземпляре на приложение: авторизация, HTTP-перехватчики, каркас страницы.
+
+</FileKind>
+
+<FileKind name="feature" title="Каталог features">
+
+**Фича** владеет всем, что нужно одной возможности: маршрутами, страницами, компонентами, доступом к данным и моделями.
+
+</FileKind>
+
+<FileKind name="shared" title="Каталог shared">
+
+**shared** содержит переиспользуемые UI-компоненты, pipes и директивы, которые ничего не знают о предметной области.
+
+</FileKind>
+
+<File path="src/app/app.config.ts" kind="root">
+
+Composition root Angular-приложения. Здесь подключаются роутер, HTTP-клиент с перехватчиками и значение базового URL.
+
+```ts role="a"
+import { ApplicationConfig } from '@angular/core'
+import { provideRouter } from '@angular/router'
+import { provideHttpClient, withInterceptors } from '@angular/common/http'
+import { routes } from './app.routes'
+import { authInterceptor } from './core/http/auth.interceptor'
+import { errorInterceptor } from './core/http/error.interceptor'
+import { API_URL } from './core/http/api-url.token'
+import { environment } from '../environments/environment'
+
+export const appConfig: ApplicationConfig = {
+  providers: [
+    provideRouter(routes),
+    provideHttpClient(withInterceptors([authInterceptor, errorInterceptor])),
+    { provide: API_URL, useValue: environment.apiUrl }, // конфигурация приходит снаружи
+  ],
+}
+```
+
+</File>
+
+<File path="src/app/app.routes.ts" kind="root">
+
+Корневые маршруты. Каждая фича подгружается лениво, а доступ к ним закрывает guard.
+
+```ts role="a"
+import { Routes } from '@angular/router'
+import { authGuard } from './core/auth/auth.guard'
+import { AppShellComponent } from './core/layout/app-shell.component'
+
+export const routes: Routes = [
+  {
+    path: '',
+    component: AppShellComponent,
+    children: [
+      {
+        path: 'users',
+        canActivate: [authGuard],
+        loadChildren: () => import('./features/users/users.routes').then((m) => m.USERS_ROUTES),
+      },
+      { path: '', pathMatch: 'full', redirectTo: 'users' },
+    ],
+  },
+]
+```
+
+</File>
+
+<File path="src/app/core/http/api-url.token.ts" kind="core">
+
+Токен базового URL: сервисы получают адрес через `inject(API_URL)`, а не читают `environment` сами.
+
+```ts role="a"
+import { InjectionToken } from '@angular/core'
+
+export const API_URL = new InjectionToken<string>('API_URL')
+```
+
+</File>
+
+<File path="src/app/core/http/auth.interceptor.ts" kind="core">
+
+Перехватчик уровня приложения: ставит заголовок авторизации на каждый запрос. Фичи про токен не знают.
+
+```ts role="d"
+import { HttpInterceptorFn } from '@angular/common/http'
+import { inject } from '@angular/core'
+import { AuthService } from '../auth/auth.service'
+
+export const authInterceptor: HttpInterceptorFn = (req, next) => {
+  const token = inject(AuthService).token()
+  if (!token) return next(req)
+  return next(req.clone({ setHeaders: { Authorization: `Bearer ${token}` } }))
+}
+```
+
+</File>
+
+<File path="src/app/core/http/error.interceptor.ts" kind="core">
+
+Граница ошибок транспорта. `HttpErrorResponse` превращается в единый вид ошибки, поэтому остальной код не разбирает статусы. Подробнее о нормализации на границе: <PageLink to="computer-science/software-architecture/axes/errors" />.
+
+```ts role="e"
+import { HttpErrorResponse, HttpInterceptorFn } from '@angular/common/http'
+import { catchError, throwError } from 'rxjs'
+
+export type ApiErrorKind = 'network' | 'unauthorized' | 'not-found' | 'server' | 'client'
+
+export class ApiError extends Error {
+  constructor(readonly kind: ApiErrorKind, readonly status: number) {
+    super(`HTTP ${status}`)
+  }
+}
+
+function toApiError(e: HttpErrorResponse): ApiError {
+  if (e.status === 0) return new ApiError('network', 0) // запрос не дошёл до сервера
+  if (e.status === 401) return new ApiError('unauthorized', 401)
+  if (e.status === 404) return new ApiError('not-found', 404)
+  return new ApiError(e.status >= 500 ? 'server' : 'client', e.status)
+}
+
+export const errorInterceptor: HttpInterceptorFn = (req, next) =>
+  next(req).pipe(catchError((e: HttpErrorResponse) => throwError(() => toApiError(e))))
+```
+
+</File>
+
+<File path="src/app/core/auth/auth.service.ts" kind="core">
+
+Состояние авторизации как signal, доступ к токену.
+
+```ts role="b"
+import { Injectable, signal } from '@angular/core'
+
+@Injectable({ providedIn: 'root' })
+export class AuthService {
+  readonly token = signal<string | null>(localStorage.getItem('token'))
+
+  isAuthenticated(): boolean {
+    return !!this.token()
+  }
+
+  login(token: string): void {
+    localStorage.setItem('token', token)
+    this.token.set(token)
+  }
+
+  logout(): void {
+    localStorage.removeItem('token')
+    this.token.set(null)
+  }
+}
+```
+
+</File>
+
+<File path="src/app/core/auth/auth.guard.ts" kind="core">
+
+Guard перенаправляет неавторизованного пользователя на страницу входа.
+
+```ts role="b"
+import { CanActivateFn, Router } from '@angular/router'
+import { inject } from '@angular/core'
+import { AuthService } from './auth.service'
+
+export const authGuard: CanActivateFn = () => {
+  const auth = inject(AuthService)
+  return auth.isAuthenticated() || inject(Router).createUrlTree(['/login'])
+}
+```
+
+</File>
+
+<File path="src/app/features/users/users.routes.ts" kind="feature">
+
+Маршруты фичи. Store подключён на уровне маршрута, поэтому создаётся вместе с фичей и уничтожается, когда пользователь её покидает.
+
+```ts role="a"
+import { Routes } from '@angular/router'
+import { UsersStore } from './data-access/users.store'
+import { UsersPageComponent } from './pages/users-page.component'
+
+export const USERS_ROUTES: Routes = [
+  {
+    path: '',
+    providers: [UsersStore], // состояние фичи живёт столько же, сколько её маршрут
+    children: [{ path: '', component: UsersPageComponent }],
+  },
+]
+```
+
+</File>
+
+<File path="src/app/features/users/models/user.model.ts" kind="feature">
+
+Domain-тип и DTO лежат рядом, но различаются: DTO в форме бэкенда, `User` в форме приложения.
+
+```ts role="b"
+export type UserDto = { id: string; full_name: string; email: string; role: 'admin' | 'manager' | 'user' }
+
+export type User = { id: string; name: string; email: string; role: 'admin' | 'manager' | 'user' }
+```
+
+</File>
+
+<File path="src/app/features/users/lib/map-user-dto.ts" kind="feature">
+
+Mapper: единственное место, где `full_name` становится `name`.
+
+```ts role="b"
+import { User, UserDto } from '../models/user.model'
+
+export function mapUserDto(dto: UserDto): User {
+  return { id: dto.id, name: dto.full_name, email: dto.email, role: dto.role }
+}
+```
+
+</File>
+
+<File path="src/app/features/users/data-access/users-api.service.ts" kind="feature">
+
+API-слой фичи. Базовый URL приходит из токена, а не из `environment`.
+
+```ts role="d"
+import { HttpClient } from '@angular/common/http'
+import { inject, Injectable } from '@angular/core'
+import { API_URL } from '../../../core/http/api-url.token'
+import { UserDto } from '../models/user.model'
+
+@Injectable({ providedIn: 'root' })
+export class UsersApiService {
+  private readonly http = inject(HttpClient)
+  private readonly apiUrl = inject(API_URL)
+
+  getUsers() {
+    return this.http.get<UserDto[]>(`${this.apiUrl}/users`)
+  }
+}
+```
+
+</File>
+
+<File path="src/app/features/users/data-access/users.store.ts" kind="feature">
+
+Состояние фичи на signals. `computed` отдаёт отфильтрованный список, пересчитываясь только при изменении списка или поискового запроса.
+
+```ts role="b"
+import { computed, inject, Injectable, signal } from '@angular/core'
+import { UsersApiService } from './users-api.service'
+import { mapUserDto } from '../lib/map-user-dto'
+import { User } from '../models/user.model'
+
+// Без providedIn: store подключается в маршруте фичи (users.routes.ts)
+@Injectable()
+export class UsersStore {
+  private readonly api = inject(UsersApiService)
+
+  readonly users = signal<User[]>([])
+  readonly loading = signal(false)
+  readonly search = signal('')
+
+  readonly filteredUsers = computed(() => {
+    const query = this.search().toLowerCase()
+    return this.users().filter((u) => u.name.toLowerCase().includes(query) || u.email.toLowerCase().includes(query))
+  })
+
+  loadUsers(): void {
+    this.loading.set(true)
+    this.api.getUsers().subscribe({
+      next: (dtos) => {
+        this.users.set(dtos.map(mapUserDto))
+        this.loading.set(false)
+      },
+      error: () => this.loading.set(false),
+    })
+  }
+
+  setSearch(value: string): void {
+    this.search.set(value)
+  }
+}
+```
+
+</File>
+
+<File path="src/app/features/users/pages/users-page.component.ts" kind="feature">
+
+Страница знает store и собирает фичу. Данные и события передаёт dumb-компонентам.
+
+```ts role="c"
+import { Component, inject, OnInit } from '@angular/core'
+import { UsersStore } from '../data-access/users.store'
+import { UserCardComponent } from '../components/user-card.component'
+import { UsersFilterComponent } from '../components/users-filter.component'
+import { PageTitleComponent } from '../../../shared/ui/page-title/page-title.component'
+
+@Component({
+  selector: 'app-users-page',
+  standalone: true,
+  imports: [PageTitleComponent, UsersFilterComponent, UserCardComponent],
+  template: `
+    <app-page-title title="Users" />
+    <app-users-filter [value]="store.search()" (valueChange)="store.setSearch($event)" />
+
+    @if (store.loading()) {
+      <p>Loading...</p>
+    } @else {
+      @for (user of store.filteredUsers(); track user.id) {
+        <app-user-card [user]="user" />
+      }
+    }
+  `,
+})
+export class UsersPageComponent implements OnInit {
+  readonly store = inject(UsersStore)
+
+  ngOnInit(): void {
+    this.store.loadUsers()
+  }
+}
+```
+
+</File>
+
+<File path="src/app/features/users/components/user-card.component.ts" kind="feature">
+
+Dumb-компонент: получает пользователя через input, про API и store ничего не знает.
+
+```ts role="c"
+import { Component, Input } from '@angular/core'
+import { User } from '../models/user.model'
+
+@Component({
+  selector: 'app-user-card',
+  standalone: true,
+  template: `
+    <article class="card">
+      <h3>{{ user.name }}</h3>
+      <p>{{ user.email }}</p>
+      <span>{{ user.role }}</span>
+    </article>
+  `,
+})
+export class UserCardComponent {
+  @Input({ required: true }) user!: User
+}
+```
+
+</File>
+
+<File path="src/app/features/users/components/users-filter.component.ts" kind="feature">
+
+Dumb-компонент: значение входит через input, изменение выходит событием.
+
+```ts role="c"
+import { Component, EventEmitter, Input, Output } from '@angular/core'
+
+@Component({
+  selector: 'app-users-filter',
+  standalone: true,
+  template: `<input type="search" [value]="value" placeholder="Search users" (input)="valueChange.emit($any($event.target).value)" />`,
+})
+export class UsersFilterComponent {
+  @Input() value = ''
+  @Output() valueChange = new EventEmitter<string>()
+}
+```
+
+</File>
+
+<File path="src/app/shared/ui/page-title/page-title.component.ts" kind="shared">
+
+Shared UI не знает ничего про `users` или `orders`.
+
+```ts role="c"
+import { Component, Input } from '@angular/core'
+
+@Component({
+  selector: 'app-page-title',
+  standalone: true,
+  template: `
+    <header class="page-title">
+      <h1>{{ title }}</h1>
+      @if (subtitle) {
+        <p>{{ subtitle }}</p>
+      }
+    </header>
+  `,
+})
+export class PageTitleComponent {
+  @Input({ required: true }) title!: string
+  @Input() subtitle = ''
+}
+```
+
+</File>
+
+</Files>
+
+<Note kind="warn" title="Где store живёт в Angular">Сервис с `providedIn: 'root'` существует в одном экземпляре на всё приложение и не уничтожается при уходе с маршрута. Так ведёт себя глобальное состояние, а не состояние фичи. Чтобы store фичи создавался вместе с ней, его перечисляют в `providers` маршрута, как в `users.routes.ts`.</Note>
+
+**Что даёт:**
+
+- DI встроен, поэтому composition root, подмена реализаций в тестах и перехватчики не требуют сторонних библиотек.
+- Ленивая загрузка по маршрутам совпадает с границами фич.
+- Фреймворк задаёт структуру, поэтому порог входа ниже, чем у FSD.
+
+**Где ломается:**
+
+- `shared` превращается в свалку: сюда попадает всё, что «нужно в двух фичах».
+- Фичи начинают импортировать друг друга, и ленивые границы перестают совпадать с зависимостями.
+- Store с `providedIn: 'root'` незаметно превращается в глобальное состояние.
+- Границы `core`, `shared` и `features` держатся на договорённости. Проверяются они линтером или инструментом вроде Nx (`enforce-module-boundaries`).
+
+## Итог
+
+<Summary title="Структура фронтенд-приложения">
+<span data-role="f">Папки становятся архитектурой, когда заданы правила зависимостей.</span> <span data-role="c">Traditional режет по типу файла и правил не имеет.</span> <span data-role="b">Modular добавляет слои и public API модуля.</span> <span data-role="c">Atomic Design описывает только UI.</span> <span data-role="a">FSD задаёт слои, слайсы и запрет на импорт внутри слоя.</span> <span data-role="e">Angular получает composition root из DI, а границы фич из ленивых маршрутов.</span> <span data-role="e">Правила импорта проверяет линтер.</span>
+</Summary>
+
+## Заблуждения
+
+<Toggles kind="myth">
+<Toggle title="Если папки названы как в Atomic Design или FSD, это уже архитектура.">
+
+Название папки без правил зависимостей архитектуры не создаёт. Структура «`atoms`, `molecules`, `organisms`» с хаотичными импортами остаётся красивой витриной.
+
+</Toggle>
+<Toggle title="Atomic Design это архитектура приложения.">
+
+Подход описывает только то, как собирается UI. Фичи, сервисы, сущности и поток данных остаются за его пределами, их структуру приходится придумывать отдельно.
+
+</Toggle>
+<Toggle title="FSD лучше остальных подходов.">
+
+FSD даёт самые строгие границы и самый высокий порог входа. Для маленького проекта или MVP слоёв и церемонии больше, чем пользы.
+
+</Toggle>
+<Toggle title="Public API через index.ts нужен ради красоты.">
+
+Он превращает внутренности модуля в то, что можно переписать, не трогая потребителей. Без него внешний код импортирует глубокие файлы, и любая перестановка внутри модуля ломает чужое.
+
+</Toggle>
+<Toggle title="Правила достаточно записать в README.">
+
+Правило, которое никто не проверяет, держится до первого «удобного» импорта. Проверка зависимостей линтером делает правило частью сборки.
+
+</Toggle>
+</Toggles>
+
+## Глоссарий
+
+<Glossary>
+<Term name="Slice">A part of a layer in Feature-Sliced Design that groups code by business meaning, such as <code>post-list</code> or <code>like-post</code>.</Term>
+<Term name="Segment">A part of a slice that groups code by purpose: <code>ui</code>, <code>api</code>, <code>model</code>, <code>lib</code>, <code>config</code>.</Term>
+<Term name="Public API">The only entry point of a module, usually its <code>index.ts</code>. Everything not exported from it is internal.</Term>
+<Term name="Deep import">An import that reaches inside a module (<code>modules/X/components/Y</code>) and bypasses its public API.</Term>
+<Term name="Folder-by-type">Structure that groups files by their kind (components, hooks, store) rather than by feature.</Term>
+<Term name="Atomic Design">A method of decomposing UI into atoms, molecules, organisms, templates and pages.</Term>
+<Term name="Feature-Sliced Design">An architecture methodology for frontend with standardized layers, slices and segments and a strict downward import rule.</Term>
+<Term name="Composition root">The single place where all parts of the application are created and wired together.</Term>
+<Term name="Dumb component">A component that receives data through inputs and emits events, and knows nothing about stores or APIs.</Term>
+<Term name="InjectionToken">An Angular key for a dependency that has no class, such as a base URL string.</Term>
+<Term name="Lazy loading">Loading the code of a route or feature only when the user navigates to it.</Term>
+</Glossary>
