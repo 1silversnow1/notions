@@ -3,223 +3,128 @@ title: RSC payload
 icon: 🌊
 order: 30
 status: draft
-description: Как Next.js App Router превращает React elements в Flight и HTML, что хранится после build, что выполняется при initial load и soft navigation. Все выводы сняты с Next.js 16.5.1.
+description: Какие проходы (RSC pass, SSR pass, hydration) выполняет Next.js 16 для страницы с Suspense, что готово на build, что считается на request и почему. Проверено на Next.js 16.5.1.
 legend:
   - role: a
     label: "Server Component и RSC pass"
   - role: b
-    label: "Кеш Next.js и shell"
+    label: "Build, кеш и shell"
   - role: c
     label: "Client Component и браузер"
   - role: d
-    label: "Сеть и вывод: ответы сервера, Flight, HTML, логи"
-  - role: e
-    label: "Файлы на диске после build"
+    label: "Сеть"
   - role: f
-    label: "Общее: типы и границы"
+    label: "Общее"
 ---
 
-## Основа: React element
+## Основа
 
-Component это функция. Она принимает props и возвращает React elements. JSX это синтаксис для создания React elements: `<h1>Products</h1>` компилируется в вызов JSX runtime, который возвращает объект. Этот объект и есть React element:
+JSX создаёт React elements: объекты `{ type, props }`. Их два вида.
 
-```ts role="f"
-// упрощено по @types/react
-interface ReactElement<P = any, T = string | JSXElementConstructor<any>> {
-  type: T;            // 'h1', 'button' — HTML tag; или функция component
-  props: P;           // включая children
-  key: string | null;
-}
-
-type ReactNode =
-  | ReactElement | string | number | bigint | boolean | null | undefined
-  | Iterable<ReactNode> | ReactPortal | Promise<ReactNode>;
-```
-
-По полю `type` React elements делятся на два вида. Дальше по тексту они называются только так:
-
-- **Host element**: `type` строка, например `{ type: 'li', props: {…} }`. Описывает DOM node, вызывать здесь нечего.
-- **Component element**: `type` функция, например `{ type: Filter, props: { initialCategory: 'keyboards' } }`. Описывает вызов component, который ещё не произошёл. Функцию `Filter` вызовет renderer, когда дойдёт до этого React element.
-
-### Renderer
-
-Renderer это пакет, который получает React elements и обходит их сверху вниз. Один такой обход называется pass. За один pass renderer делает две работы, по одной на каждый вид React element:
-
-- **Component element → вызов.** Renderer вызывает функцию из `type`, получает её результат, то есть новые React elements, и продолжает обход по ним. Рано или поздно любая цепочка вызовов заканчивается host elements.
-- **Host element → результат renderer.** Renderer превращает host element в то, что он производит: строку Flight, кусок HTML или Fiber с DOM node.
-
-Host element это ещё не HTML и не DOM. Это описание вида «здесь `<li>` с такими props». Во что оно превратится, решает renderer.
-
-В Next.js App Router работают три renderer. Каждый делает обе работы сам, но у каждого свои правила для component elements:
-
-| Renderer и pass | Server Component | Client Component | Host element |
-| --- | --- | --- | --- |
-| `react-server-dom/server`<br />RSC pass, на сервере | Вызывает | Не вызывает. Записывает во Flight client reference и props | Записывает во Flight: `["$","li",…]` |
-| `react-dom/server`<br />SSR pass, на сервере | Не умеет вызывать. Такого component element в его входе нет | Вызывает | Превращает в HTML: `<li>…</li>` |
-| `react-dom/client`<br />в браузере | Не умеет вызывать. Такого component element в его входе нет | Вызывает | Создаёт Fiber и DOM node. При hydration связывает Fiber с существующим DOM node |
-
-Отдельного пакета, который только вызывает components, и отдельного пакета, который потом делает из host elements HTML, нет. Например, `react-dom/server` за один обход вызывает Client Components и пишет HTML.
-
-### Кто вызывает Server Components
-
-Server Component это функция из server module graph. Она может быть `async`, читать базу и вызывать `cookies()`. Вызвать такую функцию умеет только renderer из пакета `react-server-dom/server`. Это первый pass, RSC pass.
-
-Два других renderer, `react-dom/server` и `react-dom/client`, получают на вход не код Server Components, а Flight. Во Flight на месте каждого Server Component уже лежит результат его вызова, то есть host elements. Component elements во Flight остались только у Client Components, и записаны они как client reference. Вот часть настоящего Flight из запуска ниже:
-
-```text role="d" mark="1,3-4"
-["$","main",null,{"children":[                      ← результат ProductsPage: host element
-  ["$","h1",null,{"children":"Products"}],
-  ["$","$L1c",null,{"initialCategory":"keyboards"}],  ← Filter: component element, client reference
-  ["$","ul",null,{"children":[["$","li","a",{"children":["Keyboard A"," ",["$","$L1d",null,{"initialLikes":10}]]}],…
-```
-
-Из этого следует порядок, который одинаков в любом режиме rendering:
-
-```text role="f"
-RSC pass     react-server-dom/server   вызывает Server Components            выдаёт Flight
-SSR pass     react-dom/server          читает Flight, вызывает Client Components   выдаёт HTML
-Браузер      react-dom/client          читает Flight, вызывает Client Components   выдаёт Fiber и DOM (hydration)
-```
-
-SSR pass не пропускает Server Components и не «знает» про них. Для него их нет: вызывать нечего. Когда Next.js собирает HTML, он сначала запускает RSC pass, а SSR pass запускает на готовом Flight.
-
-## Пять представлений одного дерева
-
-За время жизни страницы одно и то же дерево существует в пяти формах. Почти вся путаница вокруг RSC и hydration возникает из-за того, что эти формы смешивают.
-
-| Форма | Тип данных | Кто создаёт | Кто использует | Что содержит |
-| --- | --- | --- | --- | --- |
-| React elements | JS-объекты `{type, props, key}` | JSX runtime при вызове component: на сервере и в браузере | Все три renderer | Результат вызова components. |
-| Flight | Текст | Renderer RSC pass | `react-server-dom/client`: на сервере в SSR pass и в браузере | Результат Server Components. Каждый Client Component это client reference с props. В документации Next.js данные в этом формате называют RSC Payload; здесь везде Flight. |
-| HTML | Текст | Renderer SSR pass, только при initial load | Браузер: парсит HTML и строит DOM | Всё дерево, включая результат Client Components, но без state и event handlers. |
-| Fiber | JS-объекты, внутренние для `react-dom/client` | `react-dom/client`, только в браузере | `react-dom/client`: reconciliation, обновление DOM | State, hooks, effects, event handlers и связь каждого host element с его DOM node. |
-| DOM | Объекты браузера, доступные через DOM API | Браузер при парсинге HTML или `react-dom/client` через DOM API | Браузер: показывает на экране и генерирует events | DOM nodes документа, которые видит пользователь. |
-
-<Note kind="warn" title="Fiber не передаётся по сети">Fiber никогда не сериализуется и не передаётся по сети. На сервере Fiber не существует: renderer RSC pass и renderer SSR pass обходят React elements, не создавая Fiber. Создаёт Fiber только `react-dom/client`, и только в браузере.</Note>
-
-### Какой пакет что делает
-
-Next.js поставляет эти пакеты внутри себя, поэтому в `package.json` приложения они напрямую не видны.
-
-- `react`: API, через которое описываются components: hooks (`useState`, `useEffect`), `Suspense` и JSX runtime, который создаёт React elements. Сам `react` components не вызывает. Их вызывает renderer.
-- `react-server-dom-webpack/server`: renderer RSC pass. Вызывает Server Components и сериализует React elements во Flight. Работает только на сервере. С Turbopack вместо него `react-server-dom-turbopack`; дальше оба называются `react-server-dom/*`.
-- `react-server-dom-webpack/client`: десериализует Flight в React elements. Это не renderer: components он не вызывает. Работает в браузере и, что неочевидно, на сервере в SSR pass.
-- `react-dom/server`: renderer SSR pass. Превращает React elements в HTML и работает только на сервере. Он вызывает любой component element, который встретит. В App Router он получает React elements, десериализованные из Flight. Component elements там остались только у Client Components, поэтому в SSR pass он вызывает только Client Components.
-- `react-dom/client`: renderer в браузере. Вызывает Client Components, строит Fiber, создаёт DOM nodes через DOM API или при hydration связывает Fiber с существующими DOM nodes. HTML не генерирует.
-
-### Что делает React, а что Next.js
-
-Здесь описаны три слоя. React даёт механизм: что такое Server Component, как работают renderer и что такое Flight. Bundler делит код на modules и chunks. Next.js решает, когда и для какого route запускать этот механизм, и где хранить результат.
-
-| Слой | За что отвечает |
-| --- | --- |
-| React | React elements, Server Components и Client Components, три renderer, формат Flight, Suspense boundary и streaming, hydration, Fiber, reconciliation, возобновление render с сохранённого места (resume). |
-| Bundler (webpack, Turbopack) | Server module graph и client module graph, граница `'use client'`, chunks, client manifest. |
-| Next.js | Routing и segments. Когда выполняются RSC pass и SSR pass: при build или на request, целиком или частями. Хранение результатов build в `.next/server/app`. Вставка Flight в HTML через `__next_f`. App Router, Router Cache, prefetch, header `RSC: 1`, revalidation. |
-
-<Figure caption="Один и тот же Flight используется дважды: на сервере, чтобы получить HTML, и в браузере, чтобы получить React elements для hydration. Стрелка Fiber → DOM при hydration означает «связать с существующими DOM nodes», а не «создать».">
-<svg viewBox="0 0 680 350" width="680" height="350" role="img" aria-label="Формы дерева и пакеты, которые их создают: на сервере components превращаются в React elements и сериализуются во Flight, в SSR pass Flight десериализуется и превращается в HTML через react-dom/server, в браузере Flight десериализуется в React elements, react-dom/client строит Fiber и связывает его с DOM, построенным из HTML">
-  <defs>
-    <marker id="pipe-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
-  </defs>
-  <rect x="10" y="12" width="640" height="194" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.35" stroke-dasharray="4 4" />
-  <text x="26" y="32" font-size="12" fill="currentColor" fill-opacity="0.7">Сервер: RSC pass</text>
-  <g text-anchor="middle">
-    <rect x="30" y="46" width="170" height="56" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
-    <text x="115" y="69" font-size="14" font-weight="500" fill="currentColor">Components</text>
-    <text x="115" y="88" font-size="12" fill="currentColor" fill-opacity="0.7">Server и Client</text>
-    <rect x="250" y="46" width="170" height="56" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
-    <text x="335" y="69" font-size="14" font-weight="500" fill="currentColor">React elements</text>
-    <text x="335" y="88" font-size="12" fill="currentColor" fill-opacity="0.7">с client references</text>
-    <rect x="470" y="46" width="170" height="56" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" />
-    <text x="555" y="69" font-size="14" font-weight="500" fill="currentColor">Flight</text>
-    <text x="555" y="88" font-size="12" fill="currentColor" fill-opacity="0.7">react-server-dom/server</text>
-    <rect x="470" y="130" width="170" height="56" rx="8" fill="var(--role-a-bg)" stroke="var(--role-a)" stroke-width="1.5" />
-    <text x="555" y="153" font-size="14" font-weight="500" fill="currentColor">Десериализация</text>
-    <text x="555" y="172" font-size="12" fill="currentColor" fill-opacity="0.7">react-server-dom/client</text>
-    <rect x="250" y="130" width="170" height="56" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" />
-    <text x="335" y="153" font-size="14" font-weight="500" fill="currentColor">HTML</text>
-    <text x="335" y="172" font-size="12" fill="currentColor" fill-opacity="0.7">react-dom/server</text>
-  </g>
-  <text x="30" y="152" font-size="12" fill="currentColor" fill-opacity="0.7">SSR pass:</text>
-  <text x="30" y="170" font-size="12" fill="currentColor" fill-opacity="0.7">только initial load</text>
-  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
-    <line x1="200" y1="74" x2="248" y2="74" marker-end="url(#pipe-arrow)" />
-    <line x1="420" y1="74" x2="468" y2="74" marker-end="url(#pipe-arrow)" />
-    <line x1="555" y1="102" x2="555" y2="128" marker-end="url(#pipe-arrow)" />
-    <line x1="470" y1="158" x2="422" y2="158" marker-end="url(#pipe-arrow)" />
-  </g>
-  <g stroke="var(--role-d)" stroke-width="1.5" fill="none">
-    <path d="M335 186 L335 222 L115 222 L115 260" marker-end="url(#pipe-arrow)" />
-    <path d="M640 74 L664 74 L664 290 L642 290" marker-end="url(#pipe-arrow)" />
-  </g>
-  <rect x="10" y="236" width="640" height="100" rx="12" fill="none" stroke="currentColor" stroke-opacity="0.35" stroke-dasharray="4 4" />
-  <text x="26" y="254" font-size="12" fill="currentColor" fill-opacity="0.7">Браузер</text>
-  <g text-anchor="middle">
-    <rect x="470" y="262" width="170" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
-    <text x="555" y="285" font-size="14" font-weight="500" fill="currentColor">Десериализация</text>
-    <text x="555" y="304" font-size="12" fill="currentColor" fill-opacity="0.7">react-server-dom/client</text>
-    <rect x="250" y="262" width="170" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
-    <text x="335" y="285" font-size="14" font-weight="500" fill="currentColor">Fiber</text>
-    <text x="335" y="304" font-size="12" fill="currentColor" fill-opacity="0.7">react-dom/client</text>
-    <rect x="30" y="262" width="170" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
-    <text x="115" y="285" font-size="14" font-weight="500" fill="currentColor">DOM</text>
-    <text x="115" y="304" font-size="12" fill="currentColor" fill-opacity="0.7">DOM nodes из HTML</text>
-  </g>
-  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.5" fill="none">
-    <line x1="470" y1="290" x2="422" y2="290" marker-end="url(#pipe-arrow)" />
-    <line x1="250" y1="290" x2="202" y2="290" marker-end="url(#pipe-arrow)" />
-  </g>
+<Figure caption="Два вида React element">
+<svg viewBox="0 0 720 210" width="720" height="210" role="img" aria-label="Host element и component element">
+  <rect x="10" y="10" width="340" height="190" rx="10" fill="none" stroke="var(--role-f)" stroke-width="2"/>
+  <text x="30" y="40" fill="currentColor" font-size="16" font-weight="700">Host element</text>
+  <text x="30" y="68" fill="currentColor" font-size="13" font-family="monospace">&#123; type: 'li', props: &#123; … &#125; &#125;</text>
+  <text x="30" y="104" fill="currentColor" font-size="14">type это строка.</text>
+  <text x="30" y="130" fill="currentColor" font-size="14">Описывает DOM node с такими props.</text>
+  <text x="30" y="156" fill="currentColor" font-size="14">Вызывать здесь нечего.</text>
+  <text x="30" y="182" fill="var(--role-f)" font-size="13">Во что он превратится, решает renderer.</text>
+  <rect x="370" y="10" width="340" height="190" rx="10" fill="none" stroke="var(--role-a)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="390" y="40" fill="currentColor" font-size="16" font-weight="700">Component element</text>
+  <text x="390" y="68" fill="currentColor" font-size="13" font-family="monospace">&#123; type: Filter, props: &#123; … &#125; &#125;</text>
+  <text x="390" y="104" fill="currentColor" font-size="14">type это функция.</text>
+  <text x="390" y="130" fill="currentColor" font-size="14">Описывает вызов, которого ещё не было.</text>
+  <text x="390" y="156" fill="currentColor" font-size="14">Renderer вызывает функцию, результат это</text>
+  <text x="390" y="176" fill="currentColor" font-size="14">новые React elements.</text>
 </svg>
 </Figure>
 
-## Один код, два варианта
+**Renderer** это пакет, который получает React elements и обходит их сверху вниз. Работа идёт в два шага:
 
-Одна страница `/products` в двух вариантах. Вариант A лежит в маршруте `/a/products`, вариант B в `/b/products`. Файлы совпадают, кроме component `Reviews`: в нём два небольших отличия, они подсвечены ниже.
+1. **Вызвать component elements.** Дерево начинается с component element, например `<ProductsPage />`. Renderer вызывает функцию, и её результат это новые React elements. Среди них снова есть component elements (`<ProductList />`), их тоже вызывают. Так продолжается, пока не останутся одни host elements.
+2. **Превратить host elements в результат.** Что получится, зависит от renderer.
 
-Приложение работает на Next.js 16 с Cache Components. Эта настройка меняет правила для данных:
+<Figure caption="Два шага renderer">
+<svg viewBox="0 0 720 200" width="720" height="200" role="img" aria-label="Два шага renderer">
+  <rect x="10" y="40" width="170" height="80" rx="10" fill="none" stroke="var(--role-a)" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="95" y="72" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Component elements</text>
+  <text x="95" y="96" text-anchor="middle" fill="currentColor" font-size="13" font-family="monospace">&lt;ProductsPage /&gt;</text>
+  <path d="M180 80h70" stroke="currentColor" stroke-width="1.5"/>
+  <path d="M244 74l8 6-8 6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <text x="215" y="30" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Шаг 1</text>
+  <text x="215" y="148" text-anchor="middle" fill="currentColor" font-size="12">вызвать функции,</text>
+  <text x="215" y="164" text-anchor="middle" fill="currentColor" font-size="12">пока не останутся</text>
+  <text x="215" y="180" text-anchor="middle" fill="currentColor" font-size="12">одни host elements</text>
+  <rect x="260" y="40" width="170" height="80" rx="10" fill="none" stroke="var(--role-f)" stroke-width="2"/>
+  <text x="345" y="72" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Host elements</text>
+  <text x="345" y="96" text-anchor="middle" fill="currentColor" font-size="13" font-family="monospace">main, h1, ul, li</text>
+  <path d="M430 80h70" stroke="currentColor" stroke-width="1.5"/>
+  <path d="M494 74l8 6-8 6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+  <text x="465" y="30" text-anchor="middle" fill="currentColor" font-size="13" font-weight="700">Шаг 2</text>
+  <text x="465" y="148" text-anchor="middle" fill="currentColor" font-size="12">превратить</text>
+  <text x="465" y="164" text-anchor="middle" fill="currentColor" font-size="12">в результат</text>
+  <text x="465" y="180" text-anchor="middle" fill="currentColor" font-size="12">renderer</text>
+  <rect x="510" y="10" width="200" height="160" rx="10" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="610" y="38" text-anchor="middle" fill="currentColor" font-size="14" font-weight="700">Результат</text>
+  <text x="525" y="68" fill="currentColor" font-size="13">RSC pass: Flight</text>
+  <text x="525" y="96" fill="currentColor" font-size="13">SSR pass: HTML</text>
+  <text x="525" y="124" fill="currentColor" font-size="13">react-dom/client:</text>
+  <text x="525" y="144" fill="currentColor" font-size="13">Fiber и DOM nodes</text>
+</svg>
+</Figure>
 
-```ts title="next.config.ts" role="b"
-import type { NextConfig } from 'next'
+В App Router работают три renderer. Шаги у них одинаковые, различаются правила для component elements и результат для host elements:
 
-const config: NextConfig = { cacheComponents: true }
-export default config
-```
+| Renderer | Где | Server Component | Client Component | Host element превращает в |
+| --- | --- | --- | --- | --- |
+| RSC pass (`react-server-dom/server`) | Сервер | Вызывает, подставляет результат | Не вызывает: записывает ссылку (client reference) и props | Строку Flight |
+| SSR pass (`react-dom/server`) | Сервер | Не встречает: во Flight уже его результат | Вызывает | HTML |
+| Hydration (`react-dom/client`) | Браузер | Не встречает: во Flight уже его результат | Вызывает | Fiber и DOM nodes: связывает с теми, что уже построены из HTML |
 
-- **Request-time data**: всё, что известно только в момент request. Это `cookies()`, `headers()`, `params`, `searchParams`, а также любой асинхронный запрос (база, `fetch`), не обёрнутый в `'use cache'`.
-- **`'use cache'`**: директива в начале функции. Результат функции кешируется. Такая функция выполняется при build, а её результат попадает в страницу, которую Next.js готовит заранее.
-- **Suspense boundary**: место в дереве, где React показывает `fallback`, пока содержимое не готово.
+Flight это текстовый формат, в который RSC pass записывает результат: host elements как данные, Client Components как ссылки с props. Server Component вызывает только RSC pass. SSR pass и браузер получают Flight готовым и Server Components не видят.
 
-Общий код обоих вариантов. База имитируется через `setTimeout`: список отвечает 200 мс, отзывы 800 мс.
+Проходы идут не только на request. Когда и какие работают, зависит от того, что страница читает:
 
-```ts title="lib/db.ts" role="a"
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+- **Build:** RSC pass и SSR pass. Из них получается HTML, который лежит файлом.
+- **Request:** RSC pass и SSR pass только для той части страницы, которую на build получить не удалось. Если такой части нет, на request ни один проход не идёт, сервер отдаёт файл.
+- **Браузер:** hydration.
 
-export const db = {
-  products: {
-    async list() {
-      await sleep(200)    // список товаров: быстрый запрос
-      return [
-        { id: 'a', name: 'Keyboard A', likes: 10 },
-        { id: 'b', name: 'Keyboard B', likes: 25 },
-      ]
-    },
-  },
-  reviews: {
-    async latest(lang: string) {
-      await sleep(800)    // отзывы: долгий запрос
-      return [{ id: 'r1', text: lang === 'uk' ? 'Чудова клавіатура' : 'Great keyboard' }]
-    },
-  },
-}
-```
+Что это за часть и почему её не удалось получить, объясняют следующие два раздела.
 
-```tsx title="app/<вариант>/products/page.tsx, общая часть" role="a"
+## Что делает данные request-time
+
+Request-time данные это данные, которых на build нет. Их причины две:
+
+- **Request ещё не существует.** Cookie, headers и параметры URL приходят только с request.
+- **Результат может отличаться от request к request.** Не закешированный запрос нельзя посчитать один раз заранее.
+
+Многие думают, что request-time это только cookie, headers и параметры URL. Это неверно: сюда же относится любой не закешированный `fetch` и любой запрос к базе. Все случаи:
+
+| Что читает component | Результат на build |
+| --- | --- |
+| `cookies()`, `headers()`, `connection()` | Request-time. Hole |
+| `params` динамического сегмента `[id]` и `searchParams` | Request-time. Hole. Значения из `generateStaticParams` готовятся на build как отдельные страницы |
+| `fetch` без кеша | Request-time. Hole |
+| Запрос к базе без `'use cache'` | Request-time. Hole |
+| `Date.now()`, `Math.random()` | Не hole: build падает с ошибкой «unstable value». После `await connection()` это request-time |
+| Тот же запрос внутри `'use cache'` | Не request-time: выполняется на build |
+| `cookies()` внутри `'use cache'` | Build падает: cookie нужно прочитать снаружи и передать аргументом |
+
+Request-time данные нельзя просто оставить в компоненте. У разработчика два выхода:
+
+- **Закешировать** результат через `'use cache'`. Тогда данные перестают быть request-time и считаются на build (так сделан вариант B).
+- **Оставить как есть и обернуть в `Suspense`.** Тогда на месте компонента будет fallback, а сам компонент досчитается на request (варианты A и C).
+
+Третьего выхода нет: без `Suspense` и без кеша build падает.
+
+## Три варианта одной страницы
+
+Next.js 16, `cacheComponents: true`. База имитируется через `setTimeout` (800 мс на запрос в `Reviews`). Страница одна, различается только `Reviews`.
+
+```tsx title="app/products/page.tsx" role="a"
 import { Suspense } from 'react'
-import { db } from '@/lib/db'
-import { Filter } from './Filter'
-import { LikeButton } from './LikeButton'
-// Reviews в вариантах A и B разный, он показан ниже
+import { Filter, LikeButton } from './client'   // 'use client': Filter и LikeButton с useState
 
 export default async function ProductsPage() {
   const products = await getProducts()
@@ -228,200 +133,142 @@ export default async function ProductsPage() {
       <h1>Products</h1>
       <Filter initialCategory="keyboards" />
       <ProductList products={products} />
-      <Suspense fallback={<p>Загрузка отзывов…</p>}>
-        <Reviews />
+      <Suspense fallback={<p>Loading reviews…</p>}>
+        <Reviews />   {/* ниже три варианта */}
       </Suspense>
     </main>
   )
 }
 
 async function getProducts() {
-  'use cache'                 // список кешируется в обоих вариантах
+  'use cache'                       // во всех вариантах: список готов на build
   return db.products.list()
 }
 
-function ProductList({ products }: { products: { id: string; name: string; likes: number }[] }) {
-  return (
-    <ul>
-      {products.map((p) => (
-        <li key={p.id}>
-          {p.name} <LikeButton initialLikes={p.likes} />
-        </li>
-      ))}
-    </ul>
-  )
+function ProductList({ products }) {
+  return <ul>{products.map((p) => <li key={p.id}>{p.name} <LikeButton initialLikes={p.likes} /></li>)}</ul>
 }
 ```
-
-```tsx title="app/<вариант>/products/LikeButton.tsx" role="c"
-'use client'
-import { useState } from 'react'
-
-export function LikeButton({ initialLikes }: { initialLikes: number }) {
-  const [likes, setLikes] = useState(initialLikes)
-  return <button onClick={() => setLikes(likes + 1)}>♥ {likes}</button>
-}
-```
-
-```tsx title="app/<вариант>/products/Filter.tsx" role="c"
-'use client'
-import { useState } from 'react'
-
-export function Filter({ initialCategory }: { initialCategory: string }) {
-  const [category, setCategory] = useState(initialCategory)
-  return (
-    <select value={category} onChange={(e) => setCategory(e.target.value)}>
-      <option>keyboards</option>
-      <option>mice</option>
-    </select>
-  )
-}
-```
-
-Различие двух вариантов только в `Reviews`. Подсвечены строки, которые отличаются.
 
 <Cols>
 
-```tsx cap="Вариант A: Reviews читает cookie" role="a" mark="1,4"
-import { cookies } from 'next/headers'
-
+```tsx cap="A: читает cookie" role="a" mark="2"
 async function Reviews() {
-  const lang = (await cookies()).get('lang')?.value ?? 'uk'   // request-time data
-  const reviews = await db.reviews.latest(lang)               // 800 мс
-  return <section>{reviews.map((r) => <p key={r.id}>{r.text}</p>)}</section>
+  const lang = (await cookies()).get('lang')?.value ?? 'uk'
+  const rows = await db.reviews.latest(lang)
+  return <section>{rows.map((r) => <p key={r.id}>{r.text}</p>)}</section>
 }
 ```
 
-```tsx cap="Вариант B: Reviews без cookie, с 'use cache'" role="b" mark="1,4-6"
-import { cacheLife } from 'next/cache'
-
+```tsx cap="B: без cookie, запрос в 'use cache'" role="b" mark="2-3"
 async function Reviews() {
-  'use cache'                                                 // результат кешируется
-  cacheLife('hours')                                          // срок жизни кеша
-  const reviews = await db.reviews.latest('uk')               // 800 мс
-  return <section>{reviews.map((r) => <p key={r.id}>{r.text}</p>)}</section>
+  'use cache'
+  const rows = await db.reviews.latest('uk')
+  return <section>{rows.map((r) => <p key={r.id}>{r.text}</p>)}</section>
+}
+```
+
+```tsx cap="C: без cookie, запрос без кеша" role="c" mark="2"
+async function Reviews() {
+  const rows = await db.reviews.latest('uk')
+  return <section>{rows.map((r) => <p key={r.id}>{r.text}</p>)}</section>
 }
 ```
 
 </Cols>
 
-## Initial load
+## Build
 
-Initial load это загрузка HTML документа: ввод адреса, F5, переход с другого сайта. Последний шаг initial load в браузере называется hydration.
+Во всех трёх вариантах build идёт одинаково, по шагам. Первыми идут два шага RSC pass, потом SSR pass.
 
-### Shell
+1. **RSC pass вызывает все Server Components страницы**, независимо от `Suspense`, и пытается довести каждый до конца. Client Components он не вызывает: на их месте во Flight ссылка.
+2. Некоторые Server Components довести до конца нельзя. Причины это request-time данные:
+   - cookie, headers, `connection()` → request ещё нет, значения взять неоткуда
+   - `fetch` или запрос к базе без кеша → результат может отличаться от request к request, готовым его считать нельзя
+3. Такой Server Component на build не завершается. На его месте в дереве остаётся **hole**: место, где Server Component нельзя завершить на build. В HTML на нём стоит `fallback` ближайшего `Suspense`.
+4. Hole без `Suspense` вокруг → build падает с ошибкой «blocking route». Next.js не знает, что показать на этом месте.
+5. **SSR pass идёт на build тоже.** Он берёт Flight и превращает его в HTML. Именно здесь впервые вызываются `Filter` и `LikeButton`.
 
-Shell это готовый HTML. Его собирает `react-dom/server` при `next build` для всей части страницы, которая не зависит от request. Место, которое зависит от request, называется hole. В HTML shell на месте hole стоит `fallback` ближайшей Suspense boundary.
+Результат SSR pass называется **shell**: готовый HTML для части страницы, которая не зависит от request. Он лежит файлом, рядом хранится postponed state: откуда продолжить HTML и закешированные результаты `'use cache'`.
 
-Shell хранится как HTML-файл, а не как Flight. При request сервер отдаёт этот файл, не обходя React elements заново.
+Причины hole в вариантах разные. Это независимые факты, и их нельзя путать:
 
-У варианта A есть hole: `Reviews` читает cookie. Поэтому после build у A лежит shell. У варианта B hole нет: `Reviews` закеширован и выполнен при build. Поэтому у B после build лежит не shell, а готовая страница целиком.
+- **A:** `cookies()` не вернул значение, потому что cookie ждёт request. Поэтому запрос к базе в `Reviews` на build не вызывается: до него выполнение не дошло.
+- **C:** cookie нет. Hole появился потому, что запрос не закеширован: результат нельзя считать готовым заранее.
+- **B:** hole нет. Запрос закеширован и выполнен на build.
 
-### Что лежит после build
+В файлах A и C после build лежит один и тот же shell. По нему нельзя сказать, чья причина cookie, а чья не закешированный запрос. Вот его `main`:
 
-`next build` показывает таблицу маршрутов. Значки значат разное: `○` страница целиком подготовлена при build, `◐` подготовлен только shell:
-
-```text title="Вывод next build" role="d"
-Route (app)      Revalidate  Expire
-┌ ○ /
-├ ○ /_not-found
-├ ◐ /a/products         15m      1y
-├ ○ /b/products         15m      1d
-└ ◐ /c/products         15m      1y
-
-○  (Static)             prerendered as static content
-◐  (Partial Prerender)  prerendered as static HTML with dynamic server-streamed content
+```html title="HTML shell, варианты A и C" role="b" mark="5"
+<main>
+  <h1>Products</h1>
+  <select><option selected="">keyboards</option><option>mice</option></select>   <!-- Filter: HTML без onChange -->
+  <ul><li>Keyboard A <button>♥ 10</button></li> … </ul>                          <!-- LikeButton: HTML без onClick -->
+  <!--$?--><template id="B:0"></template><p>Loading reviews…</p><!--/$-->       <!-- hole: fallback -->
+</main>
 ```
 
-Маршрут `/c/products` это вариант без `cookies()` и без `'use cache'` в `Reviews`.
+У B на месте hole лежит `<!--$--><section><p>Чудова клавіатура</p></section><!--/$-->`, готовый результат `Reviews` без fallback.
 
-Колонки Revalidate и Expire не значат, что вариант B пересчитывается каждые 15 минут. Revalidate 15m берётся из `getProducts`, у которого нет `cacheLife` и действует профиль default (в `.meta` варианта A это `revalidate: 900`). Expire 1d у варианта B берётся из `cacheLife('hours')`. Файл остаётся актуальным до конца срока, потом Next.js пересоздаёт его.
+`next build` показывает итог: `○` страница готова целиком, `◐` готов только shell.
 
-Файлы, которые build положил в `.next/server/app`:
-
-```text title="Вывод: размеры файлов в .next/server/app" role="e"
-1324  a/products.html
-4236  a/products.meta
-4296  a/products.segments/_full.segment.rsc
- 216  a/products.segments/_tree.segment.rsc
-3567  a/products.segments/a/products/__PAGE__.segment.rsc
-
-7083  b/products.html
- 910  b/products.meta
-4392  b/products.rsc
-4391  b/products.segments/_full.segment.rsc
- 220  b/products.segments/_tree.segment.rsc
-3672  b/products.segments/b/products/__PAGE__.segment.rsc
+```text role="d"
+├ ◐ /a/products
+├ ○ /b/products
+└ ◐ /c/products
 ```
 
-| Файл | Что внутри | A | B |
+<Figure caption="Где идёт каждый проход. Пунктир: в дереве есть hole.">
+<svg viewBox="0 0 720 300" width="720" height="300" role="img" aria-label="Build, request и браузер для вариантов A, B и C">
+  <g fill="currentColor" font-size="11.5">
+  <text font-weight="700" x="175" y="16" text-anchor="middle">Build</text>
+  <text font-weight="700" x="385" y="16" text-anchor="middle">Request</text>
+  <text font-weight="700" x="605" y="16" text-anchor="middle">Браузер</text>
+  <g stroke="currentColor" stroke-width="1.5" fill="none"><path d="M270 70h20M480 70h20M270 155h20M480 155h20M270 240h20M480 240h20"/></g>
+  <text x="2" y="66">A</text><text x="2" y="82">cookies()</text>
+  <rect fill="none" stroke-width="2" stroke-dasharray="6 4" x="80" y="30" width="190" height="80" rx="8" stroke="var(--role-b)"/>
+  <text x="90" y="50">RSC pass: hole на Reviews</text><text x="90" y="68">SSR pass: shell</text><text x="90" y="86">лежит: shell, postponed</text>
+  <rect fill="none" stroke-width="2" x="290" y="30" width="190" height="80" rx="8" stroke="var(--role-a)"/>
+  <text x="300" y="50">Shell из файла сразу</text><text x="300" y="68">RSC pass: все Server Components</text><text x="300" y="86">SSR pass: только hole</text>
+  <rect fill="none" stroke-width="2" stroke-dasharray="6 4" x="500" y="30" width="210" height="80" rx="8" stroke="var(--role-c)"/>
+  <text x="510" y="50">Shell, на hole fallback</text><text x="510" y="68">Позже приходит Reviews</text><text x="510" y="86">Hydration</text>
+  <text x="2" y="151">B</text><text x="2" y="167">'use cache'</text>
+  <rect fill="none" stroke-width="2" x="80" y="120" width="190" height="80" rx="8" stroke="var(--role-b)"/>
+  <text x="90" y="140">RSC pass: всё завершено</text><text x="90" y="158">SSR pass: HTML целиком</text><text x="90" y="176">лежит: HTML и Flight</text>
+  <rect fill="none" stroke-width="2" x="290" y="120" width="190" height="80" rx="8" stroke="var(--role-a)"/>
+  <text x="300" y="140">Файл как есть</text><text x="300" y="158">RSC и SSR pass не идут</text>
+  <rect fill="none" stroke-width="2" x="500" y="120" width="210" height="80" rx="8" stroke="var(--role-c)"/>
+  <text x="510" y="140">Страница целиком</text><text x="510" y="158">Hydration</text>
+  <text x="2" y="236">C</text><text x="2" y="252">без кеша</text>
+  <rect fill="none" stroke-width="2" stroke-dasharray="6 4" x="80" y="210" width="190" height="80" rx="8" stroke="var(--role-b)"/>
+  <text x="90" y="230">RSC pass: hole на Reviews</text><text x="90" y="248">SSR pass: shell</text><text x="90" y="266">лежит: shell, postponed</text>
+  <rect fill="none" stroke-width="2" x="290" y="210" width="190" height="80" rx="8" stroke="var(--role-a)"/>
+  <text x="300" y="230">Shell из файла сразу</text><text x="300" y="248">RSC pass: все Server Components</text><text x="300" y="266">SSR pass: только hole</text>
+  <rect fill="none" stroke-width="2" stroke-dasharray="6 4" x="500" y="210" width="210" height="80" rx="8" stroke="var(--role-c)"/>
+  <text x="510" y="230">Shell, на hole fallback</text><text x="510" y="248">Позже приходит Reviews</text><text x="510" y="266">Hydration</text>
+</g>
+</svg>
+</Figure>
+
+## Request
+
+Страница запрошена по адресу (F5, ссылка снаружи).
+
+| Вариант | Готово на build | Сервер на request | Браузер видит |
 | --- | --- | --- | --- |
-| `products.html` | HTML | Shell с fallback на месте hole, без Flight | Вся страница с отзывами и Flight внутри `__next_f` |
-| `products.rsc` | Flight всей страницы | Нет файла: у страницы с hole нет готового полного Flight | Есть |
-| `products.meta` | Заголовки ответа, список segments, `postponed` | С `postponed` | Без `postponed` |
-| `products.segments/*.segment.rsc` | Flight по segments для prefetch | Flight shell | Flight всей страницы |
+| A | HTML shell без Flight и postponed state | Отдаёт shell. Запускает RSC pass по всем Server Components: закешированное берёт из postponed state, `Reviews` читает cookie и ходит в базу. SSR pass продолжает с postponed state и пишет HTML только для hole | Shell с fallback, затем результат `Reviews` в том же ответе |
+| B | HTML и Flight целиком | Отдаёт файл. Ни один component не вызывается | Страница целиком сразу |
+| C | HTML shell без Flight и postponed state | То же, что в A, но cookie нет: на каждый request `Reviews` ходит в базу заново | То же, что в A |
 
-Shell варианта A, `a/products.html`. Показан `body`, перенос строк добавлен:
+### Request в вариантах A и C
 
-```html title="a/products.html (body, укорочено)" role="e" mark="9"
-<body>
-<main>
-  <h1>Products</h1>
-  <select><option selected="">keyboards</option><option>mice</option></select>
-  <ul>
-    <li>Keyboard A <button>♥ 10</button></li>              <!-- результат Client Component, без onClick -->
-    <li>Keyboard B <button>♥ 25</button></li>
-  </ul>
-  <!--$?--><template id="B:0"></template><p>Загрузка отзывов…</p><!--/$-->   <!-- hole: fallback -->
-</main>
-<script src="/_next/static/chunks/….js" id="_R_" async=""></script>
-```
+1. **Shell уходит сразу.** Это файл с build: HTML без Flight. Ни один component не вызывается. Браузер уже показывает страницу, на месте hole стоит fallback.
+2. **Параллельно запускается RSC pass.** Flight с build для этой страницы неполный: на месте `Reviews` был hole. В shell этого Flight нет, в HTML нет скриптов `self.__next_f`. А браузеру для hydration нужен Flight всей страницы целиком. Поэтому RSC pass идёт сверху вниз по дереву Server Components: `ProductsPage`, `ProductList`, `Reviews`. Client Components, как и на build, он не вызывает: во Flight на их месте ссылки.
+3. **Повторный проход почти ничего не считает заново.** Результат `'use cache'` (список товаров) берётся из кеша, который лежит в postponed state, запрос в базу за ним не идёт. По-настоящему выполняется только то, чего в кеше нет: `Reviews` читает cookie (A) и ходит в базу (A и C).
+4. **SSR pass продолжает с места, где остановился на build.** Он берёт postponed state, получает от RSC pass готовый результат `Reviews` и пишет HTML только для hole. HTML остальной страницы уже у браузера и заново не строится.
+5. **В тот же ответ дописываются HTML `Reviews` и Flight всей страницы.** С ним браузер проведёт hydration.
 
-В этом файле нет ни одного `self.__next_f.push`. Flight для hydration сервер строит на request заново, это видно в запуске ниже.
-
-Страница варианта B, `b/products.html`:
-
-```html title="b/products.html (body, укорочено)" role="e" mark="5,8"
-<main>
-  <h1>Products</h1>
-  <select>…</select>
-  <ul>…</ul>
-  <!--$--><section><p>Чудова клавіатура</p></section><!--/$-->   <!-- отзывы уже в HTML, fallback нет -->
-</main>
-<script>(self.__next_f=self.__next_f||[]).push([0])</script>
-<script>self.__next_f.push([1,"1:\"$Sreact.fragment\"\n…"])</script>      <!-- Flight внутри HTML -->
-```
-
-Flight shell варианта A лежит в `a/products.segments/…/__PAGE__.segment.rsc`. На месте отзывов в нём ссылка на строку, которой ещё нет. Во Flight варианта B такая строка есть:
-
-```text title="a/products.segments/…/__PAGE__.segment.rsc: hole" role="e"
-a:["$","main",null,{"children":[…,["$","$c",null,{"fallback":["$","p",null,{"children":"Загрузка отзывов…"}],"children":"$L1e"}]]}]
-                                                                                                          ↑ ссылка на строку 1e, строки 1e в файле нет
-```
-
-```text title="b/products.rsc: та же ссылка, строка есть" role="e"
-a:["$","main",null,{"children":[…,["$","$c",null,{"fallback":["$","p",null,{"children":"Загрузка отзывов…"}],"children":"$L1e"}]]}]
-1e:["$","section",null,{"children":[["$","p","r1",{"children":"Чудова клавіатура"}]]}]
-```
-
-Что лежит в `postponed` из `a/products.meta`. Это строка из двух частей:
-
-```text title="Вывод: разбор postponed из a/products.meta скриптом на Node" role="e"
-2598:{ …JSON… }<сжатые данные>
-
-часть 1, 2598 символов: состояние react-dom/server: resumableState и replayNodes.
-  В replayNodes одна запись Suspense: это место, откуда продолжить HTML.
-часть 2, 460 символов после zlib и base64: кеш 'use cache':
-  0:"$@1"
-  1:[{"id":"a","name":"Keyboard A","likes":10},{"id":"b","name":"Keyboard B","likes":25}]
-  revalidate 900, stale 300
-```
-
-Postponed state нужен для одного: продолжить render с места, где build остановился. Первая часть говорит `react-dom/server`, откуда продолжать HTML. Вторая часть хранит результат `getProducts`, чтобы на request не ходить за списком в базу второй раз.
-
-### Вариант A: Reviews читает cookie
-
-`ProductsPage`, `ProductList`, `Filter` и `LikeButton` от request не зависят. `Reviews` зависит: он читает cookie.
+«По всей странице» значит по всему дереву Server Components. Это не Client Components и не повторное вычисление статической части. RSC pass с build никуда не делся: из него получился shell, но его Flight неполный и в shell не сохранён. В B hole нет, Flight целиком лежит рядом с HTML, поэтому второго прохода нет.
 
 <Flow
   lanes={[
@@ -432,552 +279,152 @@ Postponed state нужен для одного: продолжить render с �
   ]}
   scenarios={[
     {
-      id: 'a',
-      label: 'Вариант A',
+      id: 'a', label: 'A: cookie',
       steps: [
-        { lane: 'build', t: 'RSC pass', h: 'RSC pass на build: вся страница, кроме Reviews', p: `Next.js запускает RSC pass для <code>/a/products</code>. Вызываются <code>ProductsPage</code>, <code>getProducts</code> (запрос в базу, 200 мс, результат уходит в кеш <code>'use cache'</code>), <code>ProductList</code> и <code>Reviews</code>. В логе build RSC pass проходит дважды: первый прогон наполняет кеш, второй собирает результат, и в нём <code>db.products.list</code> уже не вызывается.` },
-        { lane: 'build', t: 'Reviews стоит', h: 'Reviews останавливается на cookies()', p: `Функция <code>Reviews</code> стартует, но <code>await cookies()</code> во время build не возвращает значение: cookie принадлежит request, которого ещё нет. Запрос <code>db.reviews.latest</code> не вызывается, строки <code>db.reviews.latest start</code> в логе build нет. На месте <code>Reviews</code> остаётся hole. Во Flight на этом месте ссылка на строку, которой нет.` },
-        { lane: 'build', t: 'SSR pass', h: 'SSR pass на build: Flight превращается в HTML', p: `<code>react-dom/server</code> читает этот Flight и превращает его в HTML. <code>Filter</code> и <code>LikeButton</code> вызываются здесь впервые (в логе <code>LikeButton SSR pass</code> дважды, по кнопке). На месте hole он пишет <code>fallback</code> и метку <code>&lt;!--$?--&gt;</code>, то есть Suspense boundary «ещё не готова». Это shell.` },
-        { lane: 'build', t: 'Файлы', h: 'Что сохраняется', p: `<code>a/products.html</code>: shell, 1324 байта, без Flight. <code>a/products.meta</code>: postponed state (откуда продолжить HTML и кеш <code>getProducts</code>). <code>a/products.segments/</code>: Flight shell для prefetch. Файла <code>products.rsc</code> нет.` },
-        { lane: 'br', t: 'Request', h: 'Браузер запрашивает страницу', p: `Пользователь вводит адрес или нажимает F5. Браузер отправляет <code>GET /a/products</code>. Вместе с request на сервер приходят cookie и headers. Это данные, которых не было на build, и теперь с ними можно работать.` },
-        { lane: 'srv', t: 'Shell из файла', h: 'Сервер отдаёт shell из файла', p: `Сервер читает <code>a/products.html</code> и отправляет его первым chunk: 1324 байта, +11 мс от request. Содержимое chunk совпадает с файлом байт в байт. Ни один component для этого не вызывается.` },
-        { lane: 'net', t: 'Shell', h: 'Первый chunk: shell', p: `Ответ идёт по <code>Transfer-Encoding: chunked</code>. Заголовок <code>x-nextjs-postponed: 1</code> есть у ответов A и C и отсутствует у ответа B.` },
-        { lane: 'srv', t: 'RSC pass', h: 'RSC pass на request: вся страница ещё раз', p: `Сервер заново запускает RSC pass для всего дерева, потому что Flight нужен браузеру целиком, а в <code>a/products.html</code> его нет. Вызываются <code>ProductsPage</code>, <code>ProductList</code> и <code>Reviews</code>. <code>getProducts</code> берёт значение из кеша внутри <code>postponed</code>, поэтому <code>db.products.list</code> в логе request нет. <code>Reviews</code> читает cookie и запускает <code>db.reviews.latest</code> (800 мс).` },
-        { lane: 'net', t: 'Flight', h: 'Chunk 2–4: Flight страницы без отзывов', p: `Flight уходит в браузер внутри <code>&lt;script&gt;self.__next_f.push(…)&lt;/script&gt;</code>: 5035 байт, +14 мс. Вместо отзывов в нём ссылка <code>$L19</code> на строку, которой пока нет.` },
-        { lane: 'br', t: 'Shell виден', h: 'Браузер показывает shell', p: `Браузер парсит HTML и строит DOM. Заголовок, список и кнопки уже на экране, под ними текст «Загрузка отзывов…». Кнопки ещё не работают: <code>react-dom/client</code> не запущен.` },
-        { lane: 'srv', t: 'SSR resume', h: 'SSR pass на request: только hole', p: `<code>react-dom/server</code> продолжает с места, записанного в <code>postponed</code>. Он читает новый Flight, но HTML пишет только для hole, а shell заново не собирает. В логе request нет строк <code>LikeButton SSR pass</code>: кнопки уже в shell. Когда <code>Reviews</code> готов, <code>react-dom/server</code> вызывает Client Components внутри hole, если они там есть, и пишет HTML.` },
-        { lane: 'net', t: 'Reviews', h: 'Chunk 5–7: +817 мс', p: `Через 800 мс приходят: строка Flight <code>19:["$","section",…]</code> внутри <code>__next_f</code>, HTML отзывов в <code>&lt;div hidden id="S:0"&gt;</code> и скрипт <code>$RC("B:0","S:0")</code>. Потом <code>&lt;/body&gt;&lt;/html&gt;</code>, ответ закрыт.` },
-        { lane: 'br', t: '$RC', h: 'Скрипт $RC подставляет отзывы', p: `<code>$RC</code> переносит HTML отзывов на место fallback. В запуске: заголовок виден на +44 мс, отзывы на +832 мс.` },
-        { lane: 'br', t: 'Hydration', h: 'Hydration', p: `Браузер загружает JS chunks, читает строки из <code>__next_f</code> и выполняет hydration. Подробнее ниже в подразделе «Hydration».` },
+        { lane: 'build', t: 'RSC pass', h: 'RSC pass доходит до Reviews', p: 'Все Server Components вызваны. <code>await cookies()</code> не вернул значение, запрос к базе не вызван. На месте <code>Reviews</code> hole.' },
+        { lane: 'build', t: 'SSR pass', h: 'SSR pass собирает shell', p: 'HTML с fallback на месте hole сохранён файлом вместе с postponed state.' },
+        { lane: 'br', t: 'Request', h: 'Браузер просит страницу', p: 'Вместе с request приходят cookie.' },
+        { lane: 'net', t: 'Shell', h: 'Shell уходит сразу', p: 'Сервер отдаёт файл с build: HTML без Flight. Ничего не вызывается.' },
+        { lane: 'srv', t: 'RSC pass', h: 'RSC pass по дереву Server Components', p: 'Нужен Flight всей страницы для hydration: на build он вышел неполным и в shell не сохранён. Идёт по <code>ProductsPage</code>, <code>ProductList</code>, <code>Reviews</code>. Client Components не вызываются. Список товаров берётся из кеша в postponed state.' },
+        { lane: 'srv', t: 'Reviews', h: 'Выполняется только то, чего нет в кеше', p: '<code>Reviews</code> читает cookie и ходит в базу, около 0.8 с.' },
+        { lane: 'srv', t: 'SSR pass', h: 'SSR pass продолжает с postponed state', p: 'HTML пишется только для hole. HTML остальной страницы уже у браузера.' },
+        { lane: 'net', t: 'Reviews', h: 'Reviews дописывается в тот же ответ', p: 'Приходят HTML <code>Reviews</code> и Flight всей страницы.' },
+        { lane: 'br', t: 'Hydration', h: 'Страница оживает', p: 'Подробности ниже.' },
       ],
     },
-  ]}
-/>
-
-Лог `console.log`, добавленных в каждый component. Время в миллисекундах от первой строки.
-
-```text title="Вывод: лог next build, маршрут /a/products" role="d"
-+0    RSC: ProductsPage
-+4    db.products.list start
-+205  db.products.list end
-+206  RSC: ProductList
-+206  RSC: Reviews                    ← после этого Reviews стоит на await cookies()
-+213  LikeButton SSR pass  (×2)
-+215  RSC: ProductsPage               ← второй прогон: db.products.list не вызван
-+216  RSC: ProductList
-+216  RSC: Reviews
-+222  LikeButton SSR pass  (×2)
-```
-
-```text title="Вывод: лог next start, один request к /a/products" role="d"
-+0    RSC: ProductsPage
-+0    RSC: ProductList
-+0    RSC: Reviews
-+1    db.reviews.latest start         ← db.products.list нет: список из кеша в postponed
-+802  db.reviews.latest end           ← LikeButton SSR pass нет: SSR pass писал только hole
-```
-
-Ответ сервера, `curl -sN --raw`, вывод через маленький скрипт, который ставит время на каждый кусок. Первое чтение содержит всё, что готово сразу. Второе приходит через 800 мс:
-
-```text title="Вывод: curl -sN --raw http://localhost:3411/a/products | node stamp.mjs" role="d"
---- chunk 1 at +2 ms, 6707 bytes
-<!DOCTYPE html><html lang="uk"><head>…            ← shell, Flight страницы без отзывов
---- chunk 2 at +787 ms, 169 bytes
-<script>self.__next_f.push([1,"19:[\"$\",\"section\",null,{…"])</script>
---- chunk 3 at +787 ms, 1034 bytes
-<div hidden id="S:0"><section><p>Чудова клавіатура</p></section></div><script>$RC("B:0","S:0")…
---- chunk 4 at +788 ms, 24 bytes
-</body></html>
---- end at +789 ms
-```
-
-Тот же ответ, разобранный по событиям сокета, без склейки чтений pipe:
-
-```text title="Вывод: запрос через node:http, A" role="d"
-HTTP 200 at +10 ms
-  x-nextjs-postponed: 1
-  cache-control: private, no-cache, no-store, max-age=0, must-revalidate
-chunk 1 at +11 ms, 1324 bytes: HTML shell, fallback            ← файл a/products.html
-chunk 2 at +14 ms,  260 bytes: бутстрап Turbopack
-chunk 3 at +14 ms,   60 bytes: (self.__next_f=…).push([0])
-chunk 4 at +14 ms, 5035 bytes: Flight в <script>, ссылка $L19 вместо отзывов
-chunk 5 at +817 ms, 163 bytes: Flight: строка 19 с отзывами
-chunk 6 at +818 ms,  73 bytes
-chunk 7 at +818 ms, 948 bytes: HTML отзывов + $RC
-chunk 8 at +818 ms,  14 bytes: </body></html>
-```
-
-```text title="Вывод: shell из файла и первый chunk совпадают" role="d"
-$ curl -s http://localhost:3411/a/products | head -c 1324 | cmp - .next/server/app/a/products.html && echo одинаковые
-одинаковые
-```
-
-Cookie используется в `Reviews` на request. С cookie `lang=en` тот же маршрут вернул `<section><p>Great keyboard</p></section>`.
-
-### Вариант B: Reviews без cookie, с 'use cache'
-
-Здесь от request не зависит ничего.
-
-<Flow
-  lanes={[
-    { id: 'build', label: 'Build', where: 'next build', role: 'b' },
-    { id: 'srv', label: 'Сервер', where: 'Сервер при request', role: 'a' },
-    { id: 'net', label: 'Сеть', where: 'По сети', role: 'd' },
-    { id: 'br', label: 'Браузер', where: 'В браузере', role: 'c' },
-  ]}
-  scenarios={[
     {
-      id: 'b',
-      label: 'Вариант B',
+      id: 'b', label: 'B: use cache',
       steps: [
-        { lane: 'build', t: 'RSC pass', h: 'RSC pass на build: вся страница, включая Reviews', p: `Next.js запускает RSC pass для <code>/b/products</code>. Вызываются <code>ProductsPage</code>, <code>getProducts</code> (200 мс), <code>ProductList</code> и <code>Reviews</code>. <code>Reviews</code> закеширован директивой <code>'use cache'</code>, поэтому его запрос в базу (800 мс) выполняется здесь, при build. Build ждёт ответа: в логе между <code>db.reviews.latest start</code> и <code>end</code> 801 мс.` },
-        { lane: 'build', t: 'Flight', h: 'Результат RSC pass: Flight без hole', p: `<code>Suspense</code> остаётся в дереве, и его <code>fallback</code> лежит в props. Но <code>children</code> уже не ссылка в пустоту: строка <code>1e:["$","section",…]</code> с отзывами есть в том же Flight.` },
-        { lane: 'build', t: 'SSR pass', h: 'SSR pass на build: Flight превращается в HTML', p: `<code>react-dom/server</code> превращает Flight в HTML. <code>Filter</code> и <code>LikeButton</code> вызываются здесь (в логе <code>LikeButton SSR pass</code> дважды). В HTML отзывы стоят внутри <code>&lt;!--$--&gt;…&lt;!--/$--&gt;</code>: Suspense boundary уже готова, fallback в HTML нет.` },
-        { lane: 'build', t: 'Файлы', h: 'Что сохраняется', p: `<code>b/products.html</code>: HTML всей страницы с Flight внутри <code>self.__next_f.push</code>, 7083 байта. <code>b/products.rsc</code>: Flight всей страницы для soft navigation. <code>b/products.meta</code>: без postponed state, продолжать нечего. <code>b/products.segments/</code>: Flight по segments для prefetch.` },
-        { lane: 'br', t: 'Request', h: 'Браузер запрашивает страницу', p: `Пользователь вводит адрес или нажимает F5. Браузер отправляет <code>GET /b/products</code>. Cookie и headers пришли на сервер, но этой странице они не нужны: ни один component их не читает.` },
-        { lane: 'srv', t: 'Файл', h: 'Сервер отдаёт файл', p: `Сервер читает <code>b/products.html</code> и отдаёт его целиком. Заголовок <code>x-nextjs-cache: HIT</code>, <code>Cache-Control: s-maxage=900, stale-while-revalidate=85500</code>. Лог сервера пуст: ни один component не вызывался, база не трогалась.` },
-        { lane: 'net', t: 'Response', h: 'Один ответ, 7083 байта, +9 мс', p: `Ответ с <code>Content-Length: 7083</code>, одним chunk. Он совпадает с <code>b/products.html</code> байт в байт. В нём HTML, отзывы, Flight в <code>__next_f</code> и ссылки на JS chunks.` },
-        { lane: 'br', t: 'DOM', h: 'Страница видна целиком', p: `Браузер парсит HTML. Заголовок, список, кнопки и отзывы видны сразу. В запуске заголовок на +38 мс, отзывы на +45 мс, текста «Загрузка отзывов…» на экране не было.` },
-        { lane: 'br', t: 'Hydration', h: 'Hydration', p: `Браузер загружает JS chunks и читает Flight из <code>__next_f</code>. Весь Flight уже в HTML, второго request не будет. Подробнее ниже в подразделе «Hydration».` },
+        { lane: 'build', t: 'RSC pass', h: 'RSC pass доводит всё до конца', p: 'Запрос в <code>Reviews</code> закеширован, он выполнен на build, build его дождался. Hole нет.' },
+        { lane: 'build', t: 'SSR pass', h: 'SSR pass делает HTML целиком', p: 'Файл содержит всю страницу и Flight.' },
+        { lane: 'br', t: 'Request', h: 'Браузер просит страницу', p: 'Cookie приходят, но странице они не нужны.' },
+        { lane: 'net', t: 'Файл', h: 'Сервер отдаёт файл', p: 'Ни RSC pass, ни SSR pass, ни базы.' },
+        { lane: 'br', t: 'Hydration', h: 'Страница оживает', p: 'Весь Flight уже в HTML, второго request нет.' },
+      ],
+    },
+    {
+      id: 'c', label: 'C: без кеша',
+      steps: [
+        { lane: 'build', t: 'RSC pass', h: 'RSC pass вызывает Reviews', p: 'Cookie нет, но запрос не закеширован. Его результат нельзя считать готовым, поэтому на месте <code>Reviews</code> hole.' },
+        { lane: 'build', t: 'SSR pass', h: 'SSR pass собирает shell', p: 'Результат тот же, что у A: HTML с fallback и postponed state.' },
+        { lane: 'br', t: 'Request', h: 'Браузер просит страницу', p: 'Cookie странице не нужны.' },
+        { lane: 'net', t: 'Shell', h: 'Shell уходит сразу', p: 'Сервер отдаёт файл.' },
+        { lane: 'srv', t: 'RSC pass', h: 'RSC pass по дереву Server Components', p: 'Нужен Flight всей страницы для hydration. Список товаров берётся из кеша, Client Components не вызываются.' },
+        { lane: 'srv', t: 'Reviews', h: 'Reviews снова идёт в базу', p: 'Cookie нет, но запрос не закеширован, поэтому на каждый request он выполняется снова.' },
+        { lane: 'srv', t: 'SSR pass', h: 'SSR pass продолжает с postponed state', p: 'HTML пишется только для hole.' },
+        { lane: 'net', t: 'Reviews', h: 'Reviews дописывается в тот же ответ', p: 'Так же, как у A.' },
+        { lane: 'br', t: 'Hydration', h: 'Страница оживает', p: 'Подробности ниже.' },
       ],
     },
   ]}
 />
-
-```text title="Вывод: лог next build, маршрут /b/products" role="d"
-+0     RSC: ProductsPage
-+3     db.products.list start
-+204   db.products.list end
-+205   RSC: ProductList
-+206   RSC: Reviews                   ← 'use cache': это тело функции, лог внутри кеша
-+206   db.reviews.latest start
-+1007  db.reviews.latest end          ← build ждал 801 мс
-+1017  LikeButton SSR pass  (×2)
-+1021  RSC: ProductsPage              ← второй прогон: оба запроса из кеша, Reviews не вызван
-+1023  RSC: ProductList
-+1033  LikeButton SSR pass  (×2)
-```
-
-```text title="Вывод: лог next start, request к /b/products" role="d"
-(пусто)
-```
-
-```text title="Вывод: запрос через node:http, B" role="d"
-HTTP 200 at +8 ms
-  x-nextjs-cache: HIT
-  cache-control: s-maxage=900, stale-while-revalidate=85500
-  content-length: 7083
-chunk 1 at +9 ms, 7083 bytes: HTML, отзывы, Flight в <script>
-end at +9 ms
-```
-
-```text title="Вывод: ответ и файл совпадают" role="d"
-$ curl -s http://localhost:3411/b/products | cmp - .next/server/app/b/products.html && echo одинаковые
-одинаковые
-```
-
-Вариант B целиком готов при build и отдаётся как файл. У варианта A как файл отдаётся только shell. Вторая порция A считается на request.
-
-### Что где выполняется
-
-Вариант A:
-
-| Что | Build | Request | Браузер |
-| --- | --- | --- | --- |
-| `ProductsPage`, `ProductList` (Server Components) | RSC pass, дважды (прогрев кеша и результат) | RSC pass ещё раз, вся страница | Не вызываются |
-| `getProducts`, запрос 200 мс | Один раз, результат в `'use cache'` | Не вызывается: значение из `postponed` | Нет |
-| `Reviews` (Server Component) | Стартует, останавливается на `await cookies()` | RSC pass: cookie, затем запрос 800 мс | Не вызывается |
-| `Filter`, `LikeButton` (Client Components) | SSR pass, попадают в shell | Не вызываются: в shell уже есть HTML | Hydration |
-| HTML | SSR pass: shell с fallback | SSR pass только для hole: HTML отзывов + `$RC` | Парсится |
-| Flight | Для shell, в файлах `.segments` | Строится заново целиком, часть отзывов позже | Читается при hydration |
-
-Вариант B:
-
-| Что | Build | Request | Браузер |
-| --- | --- | --- | --- |
-| `ProductsPage`, `ProductList` (Server Components) | RSC pass, дважды | Не вызываются | Не вызываются |
-| `getProducts`, запрос 200 мс | Один раз | Не вызывается | Нет |
-| `Reviews` (Server Component) | RSC pass, запрос 800 мс | Не вызывается | Не вызывается |
-| `Filter`, `LikeButton` (Client Components) | SSR pass | Не вызываются | Hydration |
-| HTML | SSR pass: вся страница | Файл как есть | Парсится |
-| Flight | Весь, внутри `.html` и в `.rsc` | Внутри файла `.html` | Читается при hydration |
-
-<Note title="Ни cookie, ни 'use cache'">Если `Reviews` не читает cookie и не обёрнут в `'use cache'`, запрос в базу считается request-time data, и маршрут `/c/products` получает значок `◐`. Это тот же shell с hole, что у A: в `c/products.html` стоит fallback, запрос в базу выполняется на каждый request, отзывы приходят через 800 мс. В логе build строка `db.reviews.latest start` есть, но результат запроса в HTML не попадает. Если убрать `'use cache'` у `getProducts`, build падает: `Next.js encountered uncached or runtime data during prerendering`, потому что запрос списка стоит вне Suspense boundary.</Note>
-
-### Когда выполняется каждый pass
-
-Любой component в дереве представлен как component element или как host element. Component element это функция-component, которую ещё нужно вызвать. Host element это `div`, `button`, `li`: вызывать нечего.
-
-Серверные component elements умеет вызывать только renderer из пакета RSC, `react-server-dom/server`. Это RSC pass. Два других renderer, `react-dom/server` и `react-dom/client`, Server Components не вызывают. Они работают с host elements и вызывают Client Components. Результат они превращают в свой формат: HTML или DOM.
-
-Поэтому первым всегда идёт RSC pass, а SSR pass и браузер читают его результат:
-
-```ts role="f"
-const flight = rscPass(<ProductsPage />)   // react-server-dom/server: вызывает Server Components
-const html = ssrPass(flight)               // react-dom/server: вызывает Client Components, пишет HTML
-hydrate(document, flight)                  // react-dom/client: вызывает Client Components, связывает с DOM
-```
-
-Когда выполняется RSC pass, зависит от того, от чего зависит результат Server Component. Если результат не зависит от request, как у `ProductsPage` в A и B, его можно получить на build. Если зависит, как у `Reviews` с `cookies()` в A, его можно получить только на request, и только RSC pass. SSR pass тут не поможет: он Server Components не вызывает.
-
-| Pass | Вариант A, build | Вариант A, request | Вариант B, build | Вариант B, request |
-| --- | --- | --- | --- | --- |
-| RSC pass | Вся страница. `Reviews` стоит на `cookies()` | Вся страница ещё раз. `Reviews` доходит до конца | Вся страница, включая `Reviews` | Нет |
-| SSR pass | Вся страница, кроме hole. Результат: shell | Только hole: HTML отзывов | Вся страница | Нет |
 
 ### Hydration
 
-Hydration это первый render в браузере, при котором `react-dom/client` не создаёт DOM nodes, а связывает Fiber с существующими DOM nodes из HTML. Всё остальное как при обычном mount: вызываются Client Components, строится Fiber, создаётся state, запускаются effects.
+Hydration это первый вызов `react-dom/client` на уже готовом HTML.
 
-#### Что происходит до hydration
+- Браузер парсит HTML и показывает страницу. Кнопки пока ничего не делают.
+- Браузер читает Flight из `self.__next_f` и загружает JS Client Components.
+- `react-dom/client` вызывает `Filter` и `LikeButton`, создаёт state и Fiber и связывает Fiber с существующими DOM nodes. После этого `onClick` работает.
+- Server Components в браузере не вызываются: их результат уже во Flight.
+- Каждый `Suspense` проходит hydration отдельно. В A и C участок hole оживает, когда в ответ дописан результат `Reviews`. В B `Suspense` уже готов в HTML.
 
-Браузер парсит HTML и строит DOM. Пользователь видит страницу, но `<button>♥ 10</button>` пока ничего не делает: у неё нет event handler, потому что `react-dom/client` ещё не запущен.
+## Hard и soft navigation
 
-Параллельно браузер загружает JS chunks. По содержанию в них четыре вещи:
+Страница может открыться двумя способами. От того, что уже есть в браузере, зависит всё остальное.
 
-- `react`: hooks, `Suspense`, JSX runtime. Без него не работает ни один Client Component.
-- `react-dom/client`: renderer, который строит Fiber, выполняет hydration, обновляет DOM, обрабатывает events.
-- Next.js client runtime: App Router, Router Cache, `<Link>`, десериализация Flight через `react-server-dom/client` и загрузчик modules от bundler.
-- Код Client Components: `Filter`, `LikeButton` и их зависимости.
-
-Как это разложено по файлам, решает bundler. Для понимания процесса это не важно. Важно, что к началу hydration весь этот код загружен.
-
-#### Что происходит при hydration
-
-1. Next.js client runtime берёт строки из `self.__next_f` и десериализует их через `react-server-dom/client`. Получаются те же React elements, что вернул RSC pass. Отличие одно: client reference `$L1d` заменён настоящей функцией `LikeButton` из загруженного chunk.
-2. Next.js client runtime вызывает `hydrateRoot(document, <AppRouter initialTree={…} />)` (упрощённо).
-3. `react-dom/client` обходит React elements сверху вниз и строит Fiber. Для host elements (`main`, `h1`, `ul`, `li`) вызывать нечего: renderer создаёт Fiber и связывает его с соответствующим существующим DOM node.
-4. Дойдя до component element `<LikeButton initialLikes={10} />`, renderer вызывает `LikeButton`. Функция создаёт state и возвращает host element `<button onClick={…}>♥ 10</button>`. Renderer создаёт для него Fiber и связывает с существующим `<button>` в DOM.
-5. Event handler `onClick` теперь хранится в props этого Fiber. `react-dom/client` слушает events на root и через Fiber находит нужный event handler. С этого момента кнопка работает.
-6. Запускаются effects (`useEffect`) Client Components.
-
-Server Components при hydration не вызываются: их результат уже есть в React elements из Flight. В этом экономия по сравнению с классическим SSR, где браузер заново вызывал все components страницы.
-
-Лог из браузера, в котором добавлен `console.log` в `LikeButton`:
-
-```text title="Вывод: Playwright, загрузка страницы" role="d"
-A  +43 мс    LikeButton browser   (×2, по кнопке: hydration)
-   +44 мс    h1 виден, текст «Загрузка отзывов» на экране
-   +832 мс   отзывы видны
-   клик по ♥ → LikeButton browser, на кнопке «♥ 11»
-
-B  +37 мс    LikeButton browser   (×2, по кнопке: hydration)
-   +38 мс    h1 виден, текста «Загрузка отзывов» нет
-   +45 мс    отзывы видны
-   клик по ♥ → LikeButton browser, на кнопке «♥ 11»
-```
-
-В обоих вариантах дополнительных request между загрузкой страницы и кликом не было: весь Flight пришёл в том же response.
-
-Если результат render в браузере не совпадает с существующим DOM (например, component выводит `Date.now()`), возникает hydration mismatch. `react-dom/client` выводит предупреждение и создаёт DOM nodes этого участка заново, до ближайшей Suspense boundary.
-
-<Note title="Почему Client Component вызывается заново, если его HTML уже есть">HTML это только разметка. В ней нет state, нет closure `() => setLikes(likes + 1)`, нет Fiber. Всё это появляется только как результат вызова функции в браузере. Поэтому hydration это не «подключение JS к HTML», а полноценный render, который вместо создания DOM nodes переиспользует существующие.</Note>
-
-#### Suspense и selective hydration
-
-Каждая Suspense boundary проходит hydration отдельно. В варианте A на момент hydration в Flight вместо отзывов стоит ссылка `$L19`. Пока строки 19 нет, `react-dom/client` выполняет hydration всего остального, а на месте Suspense boundary остаётся fallback. Когда в stream приходят строка 19 во Flight и `$RC` в HTML, этот участок проходит hydration отдельно. Если пользователь кликнул внутрь участка, который ещё не прошёл hydration, `react-dom/client` обрабатывает его в первую очередь.
-
-В варианте B Suspense boundary готова ещё в HTML: `<!--$-->` вместо `<!--$?-->`. Hydration всей страницы проходит за один раз.
-
-## Soft navigation
-
-Soft navigation это переход по `<Link>` внутри приложения. Новый HTML документ не загружается, `react-dom/client` и DOM продолжают работать. Hydration больше не происходит.
-
-Страница, с которой идёт переход, содержит две ссылки:
-
-```tsx title="app/page.tsx" role="c"
-import Link from 'next/link'
-
-export default function Home() {
-  return (
-    <nav>
-      <Link href="/a/products">A</Link> <Link href="/b/products">B</Link>
-    </nav>
-  )
-}
-```
-
-### Prefetch
-
-Как только `<Link>` попадает в зону видимости, браузер заранее запрашивает его страницу. Каждая ссылка даёт два request с header `RSC: 1` и `Next-Router-Prefetch: 1`. Header `Next-Router-Segment-Prefetch` говорит, какой segment нужен: дерево segments (`/_tree`) и сама страница (`/a/products/__PAGE__`).
-
-```text title="Вывод: request браузера на странице /, Playwright" role="d"
-/a/products?_rsc=…  RSC: 1  Next-Router-Prefetch: 1  Next-Router-Segment-Prefetch: /_tree
-/b/products?_rsc=…  RSC: 1  Next-Router-Prefetch: 1  Next-Router-Segment-Prefetch: /_tree
-/a/products?_rsc=…  RSC: 1  Next-Router-Prefetch: 1  Next-Router-Segment-Prefetch: /a/products/__PAGE__
-/b/products?_rsc=…  RSC: 1  Next-Router-Prefetch: 1  Next-Router-Segment-Prefetch: /b/products/__PAGE__
-ответы: 200, content-type: text/x-component, x-nextjs-cache: HIT
-```
-
-Сервер при prefetch ничего не вычисляет. В логе сервера за эти request ни одной строки. Ответ это файл `.segments` из build: байты ответа на `__PAGE__` совпали с файлами `a/products.segments/a/products/__PAGE__.segment.rsc` (3567 байт) и `b/products.segments/b/products/__PAGE__.segment.rsc` (3672 байта) командой `cmp`.
-
-Что браузер получил для двух страниц:
-
-- **A**: Flight shell. Заголовок, список и кнопки есть. Вместо отзывов `fallback` и ссылка на строку, которой нет.
-- **B**: Flight всей страницы. Отзывы лежат в нём как обычная строка.
-
-### Клик по ссылке на вариант A
-
-Браузер отправляет один request с header `RSC: 1` и `Next-Router-State-Tree` (дерево segments, которые уже есть у браузера). Header `Next-Router-Prefetch` нет: это запрос за свежими данными.
-
-```text title="Вывод: ответ на click, A" role="d"
-HTTP 200  content-type: text/x-component
-chunk 1 at +12 ms, 1139 bytes: 4:"$Sreact.fragment" … 3:[["children",{"s":"__PAGE__","h":49312,"d":{"r":["$","$4","c",{"children":["$L5",…
-chunk 2 at +12 ms,  567 bytes: … 5:["$","main",null,{"children":[["$","h1",null,{"children":"Products"}],["$","$L13",null,…
-chunk 7 at +814 ms, 103 bytes: 15:["$","section",null,{"children":[["$","p","r1",{"children":"Чудова клавіатура"}]]}]
-```
-
-```text title="Вывод: лог сервера за click, A" role="d"
-+0    RSC: ProductsPage
-+0    RSC: ProductList
-+0    RSC: Reviews
-+0    db.reviews.latest start          ← db.products.list нет: список из кеша; LikeButton SSR pass нет
-+802  db.reviews.latest end
-```
-
-На сервере выполняется только RSC pass. SSR pass не нужен: HTML для soft navigation не строится. RSC pass снова проходит всю страницу, но запрос в базу уходит только за отзывами.
-
-Что видит пользователь. Shell виден раньше, чем приходит ответ на click. Проверка: Playwright держит request на 2 секунды. Через 302 мс после клика на экране уже есть `h1`, два `button` и текст «Загрузка отзывов…». Shell браузер берёт из prefetch, а ответ на click добавляет только отзывы. Отзывы появляются примерно через 800 мс после request.
-
-Новые Client Components проходят mount, а не hydration: в консоли `LikeButton browser`, но hydration нет.
-
-### Клик по ссылке на вариант B
-
-Request при клике нет вообще. Сеть после клика пуста. Страница целиком, вместе с отзывами, лежит в клиентском кеше после prefetch. В запуске заголовок и отзывы на экране сразу, текста «Загрузка отзывов…» на экране не было.
-
-### Сравнение A и B
-
-| | A | B |
-| --- | --- | --- |
-| Что в клиентском кеше после prefetch | Flight shell: страница без отзывов | Flight всей страницы с отзывами |
-| Request при click | Один: `RSC: 1` и `Next-Router-State-Tree` | Нет |
-| Что приходит | Flight: страница, потом строка с отзывами через 800 мс | Ничего |
-| RSC pass на сервере | Вся страница, запрос в базу за отзывами | Нет |
-| SSR pass | Нет | Нет |
-| Когда отзывы на экране | Через 800 мс после click | Сразу |
-
-### Re-render и reconciliation
-
-Re-render при soft navigation ничем не отличается от любого обновления state в SPA. `react-dom/client` выполняет reconciliation: сравнивает новые React elements с текущим Fiber. Где `type` и позиция совпали, Fiber, state и DOM nodes сохраняются. Где не совпали, старое удаляется, а новые Client Components проходят mount: вызываются, получают state и создают новые DOM nodes. Это mount, а не hydration.
-
-<Figure caption="Layout возвращает React element того же type на той же позиции, поэтому react-dom/client сохраняет его Fiber, state и DOM nodes. Меняется только page segment, и открытый Filter остаётся открытым.">
-<svg viewBox="0 0 680 270" width="680" height="270" role="img" aria-label="Что сохраняется и что заменяется при soft navigation: при переходе с /products на /products/42 RootLayout и ProductsLayout с Filter сохраняют Fiber и state, page segment заменяется">
-  <defs>
-    <marker id="rec-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></marker>
-  </defs>
-  <g text-anchor="middle">
-    <text x="160" y="26" font-size="13" fill="currentColor" fill-opacity="0.7">было: /products</text>
-    <text x="520" y="26" font-size="13" fill="currentColor" fill-opacity="0.7">стало: /products/42</text>
-    <rect x="50" y="42" width="220" height="44" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
-    <text x="160" y="69" font-size="14" font-weight="500" fill="currentColor">RootLayout</text>
-    <rect x="50" y="112" width="220" height="44" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
-    <text x="160" y="139" font-size="14" font-weight="500" fill="currentColor">ProductsLayout + Filter</text>
-    <rect x="50" y="182" width="220" height="44" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" />
-    <text x="160" y="209" font-size="14" font-weight="500" fill="currentColor">ProductsPage</text>
-    <rect x="410" y="42" width="220" height="44" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
-    <text x="520" y="69" font-size="14" font-weight="500" fill="currentColor">RootLayout</text>
-    <rect x="410" y="112" width="220" height="44" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5" />
-    <text x="520" y="139" font-size="14" font-weight="500" fill="currentColor">ProductsLayout + Filter</text>
-    <rect x="410" y="182" width="220" height="44" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5" />
-    <text x="520" y="209" font-size="14" font-weight="500" fill="currentColor">ProductPage (id 42)</text>
-    <text x="340" y="70" font-size="12" fill="var(--role-c)">тот же Fiber</text>
-    <text x="340" y="140" font-size="12" fill="var(--role-c)">state сохранён</text>
-    <text x="340" y="210" font-size="12" fill="var(--role-d)">заменён</text>
-  </g>
-  <g stroke="currentColor" stroke-opacity="0.7" stroke-width="1.2" fill="none">
-    <line x1="160" y1="86" x2="160" y2="110" marker-end="url(#rec-arrow)" />
-    <line x1="160" y1="156" x2="160" y2="180" marker-end="url(#rec-arrow)" />
-    <line x1="520" y1="86" x2="520" y2="110" marker-end="url(#rec-arrow)" />
-    <line x1="520" y1="156" x2="520" y2="180" marker-end="url(#rec-arrow)" />
-  </g>
-  <g stroke="currentColor" stroke-opacity="0.35" stroke-dasharray="3 3">
-    <line x1="272" y1="64" x2="300" y2="64" /><line x1="380" y1="64" x2="408" y2="64" />
-    <line x1="272" y1="134" x2="296" y2="134" /><line x1="384" y1="134" x2="408" y2="134" />
-    <line x1="272" y1="204" x2="310" y2="204" /><line x1="370" y1="204" x2="408" y2="204" />
+<Figure caption="Что приходит в браузер при hard и soft navigation">
+<svg viewBox="0 0 720 330" width="720" height="330" role="img" aria-label="Hard и soft navigation">
+  <g fill="currentColor" font-size="13">
+  <text x="10" y="22" font-size="15" font-weight="700">Hard navigation: F5, адрес, ссылка снаружи</text>
+  <g stroke="currentColor" stroke-width="1.5" fill="none"><path d="M160 90h30M340 90h30M520 90h30"/></g>
+  <rect x="10" y="40" width="150" height="100" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="20" y="64" font-weight="700">Браузер</text><text x="20" y="86">просит документ</text><text x="20" y="104">страница выгружена,</text><text x="20" y="122">state потерян</text>
+  <rect x="190" y="40" width="150" height="100" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="200" y="64" font-weight="700">Сервер</text><text x="200" y="86">RSC pass и SSR pass</text><text x="200" y="104">или готовый файл</text><text x="200" y="122">с build</text>
+  <rect x="370" y="40" width="150" height="100" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="380" y="64" font-weight="700">Ответ</text><text x="380" y="86">HTML: показать</text><text x="380" y="104">Flight и JS:</text><text x="380" y="122">оживить</text>
+  <rect x="550" y="40" width="160" height="100" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="560" y="64" font-weight="700">Hydration</text><text x="560" y="86">layout и page</text><text x="560" y="104">собираются заново,</text><text x="560" y="122">Fiber с нуля</text>
+  <text x="10" y="192" font-size="15" font-weight="700">Soft navigation: Link, router.push</text>
+  <g stroke="currentColor" stroke-width="1.5" fill="none"><path d="M160 260h30M340 260h30M520 260h30"/></g>
+  <rect x="10" y="210" width="150" height="100" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="20" y="234" font-weight="700">Браузер</text><text x="20" y="256">JS уже работает</text><text x="20" y="274">App Router держит</text><text x="20" y="292">дерево и state</text>
+  <rect x="190" y="210" width="150" height="100" rx="8" fill="none" stroke="var(--role-a)" stroke-width="2"/>
+  <text x="200" y="234" font-weight="700">Сервер</text><text x="200" y="256">только RSC pass</text><text x="200" y="274">SSR pass нет:</text><text x="200" y="292">HTML не нужен</text>
+  <rect x="370" y="210" width="150" height="100" rx="8" fill="none" stroke="var(--role-d)" stroke-width="2"/>
+  <text x="380" y="234" font-weight="700">Ответ</text><text x="380" y="256">только Flight</text><text x="380" y="274">новых segment</text><text x="380" y="292">заголовок RSC: 1</text>
+  <rect x="550" y="210" width="160" height="100" rx="8" fill="none" stroke="var(--role-c)" stroke-width="2"/>
+  <text x="560" y="234" font-weight="700">Re-render</text><text x="560" y="256">меняется page,</text><text x="560" y="274">layout остаётся,</text><text x="560" y="292">state сохранён</text>
   </g>
 </svg>
 </Figure>
 
+Hard navigation выгружает страницу целиком, поэтому нужно всё сразу: HTML, чтобы что-то показать, и Flight с JS, чтобы это оживить. Soft navigation идёт на уже живой странице. App Router держит дерево segment, и layout в нём уже есть в виде Fiber. Поэтому приходит только Flight того, что изменилось.
+
+| | Hard | Soft |
+| --- | --- | --- |
+| Что просит браузер | HTML документ | Flight, заголовок `RSC: 1` |
+| Что делает сервер | RSC pass и SSR pass, либо отдаёт файл с build | Только RSC pass |
+| Layout и state | Строятся заново, state теряется | Сохраняются |
+| Hydration | Нужна | Не нужна: Fiber уже есть, идёт re-render |
+
+## Переход по Link
+
+Soft navigation это переход по `<Link>` без нового HTML документа: нужен только Flight. Prefetch берёт файлы, сохранённые на build, и сервер при этом ничего не вызывает.
+
+| Вариант | В клиентском кеше после prefetch | При клике |
+| --- | --- | --- |
+| A | Flight shell, вместо `Reviews` fallback | Один request. RSC pass на сервере, SSR pass нет. Shell виден сразу, результат `Reviews` приходит примерно через 0.8 с |
+| B | Flight всей страницы | Request нет, страница с `Reviews` появляется сразу |
+| C | Как у A | Как у A |
+
 ## Граница `'use client'`
 
-Bundler строит два module graph: server module graph и client module graph. `'use client'` это точка, где server module graph обрывается. Когда server module импортирует `LikeButton`, он получает не функцию, а client reference. Сам module попадает в client module graph и в chunks, а в client manifest записывается, каким chunks он соответствует. Во Flight выше это строки `1c:I[…,"Filter"]` и `1d:I[…,"LikeButton"]`.
+Файл с `'use client'` попадает в client module graph. Server module получает вместо его функции client reference. Props таких components должны сериализоваться во Flight: функции не проходят. Server Component в Client Component передаётся через `children`: RSC pass сам вызовет его, придёт готовый результат. Подробности: <PageLink to="fullstack/nextjs/rendering-basics" />.
 
-Из этого механизма следуют три правила.
+## Заблуждения
 
-- Props Client Component должны сериализоваться во Flight. Строки, числа, массивы, объекты, `Date`, `Promise` и React elements проходят. Обычные функции не проходят. Server Actions передаются как ссылка на серверный endpoint, а не как код.
-- Client Component не может импортировать Server Component: для этого браузеру пришлось бы вызывать серверный код.
-- Client Component может получить Server Component через `children` или другой prop. Renderer RSC pass сам вызовет Server Component, и в props придут готовые React elements.
+<Toggles kind="myth">
+<Toggle title="Request-time это только cookies, headers, params и searchParams.">
 
-```tsx title="page.tsx" role="f"
-// page.tsx — Server Component
-<Modal>              {/* Client Component */}
-  <ProductList />    {/* Server Component: вызовется в RSC pass, в Modal.children придут готовые React elements */}
-</Modal>
-```
+Не закешированный `fetch` и запрос к базе тоже request-time. Вариант C без cookie получает `◐` именно поэтому.
 
-## Режим rendering
+</Toggle>
+<Toggle title="SSR pass идёт только на request.">
 
-Режим rendering отвечает на вопрос: когда выполняются RSC pass и SSR pass и что из их результата хранится. Это одна ось. Она не зависит от того, как устроен render: шаги везде одинаковые, меняется только момент, когда они выполняются.
+На build он тоже идёт и делает shell или HTML всей страницы. На request он идёт только для hole.
 
-<Note kind="warn" title="Три значения аббревиатуры SSR">SSR pass это второй pass на сервере, который превращает React elements в HTML. Классический SSR (Pages Router с `getServerSideProps`) это архитектура целиком. SSR как режим это выполнение render в момент request. Чтобы не путать, режим здесь называется dynamic rendering (SSR), как в документации Next.js.</Note>
+</Toggle>
+<Toggle title="Hole значит, что в компоненте есть cookie.">
 
-| Режим | Что считается при build | Что считается при request | Что хранится после build |
-| --- | --- | --- | --- |
-| Dynamic rendering (SSR) | Ничего | RSC pass и SSR pass на каждый request | Ничего |
-| SSG (static generation), как вариант B | RSC pass и SSR pass для всей страницы | Ничего: сервер отдаёт файл | `.html` с Flight внутри, `.rsc` |
-| ISR | Как SSG | Как SSG. Когда `revalidate` истёк, страница пересоздаётся в фоне | Как SSG |
-| Partial Prerendering (PPR), как вариант A | RSC pass и SSR pass для shell | RSC pass для всей страницы, SSR pass только для hole | `.html` с shell, `.meta` с postponed state, `.segments` |
+Cookie одна из причин. Вторая причина это любой незакешированный запрос. Shell у A и C одинаковый.
 
-ISR работает по схеме stale-while-revalidate: ответ B приходит с `Cache-Control: s-maxage=900, stale-while-revalidate=85500`. Когда срок истёк, первый request ещё получает старый файл. Этот же request запускает новые RSC pass и SSR pass в фоне, и следующие request получают новый результат.
+</Toggle>
+<Toggle title="Если компонент внутри Suspense, RSC pass его на build не вызывает.">
 
-### Partial Prerendering (PPR): shell и hole в одном route
+Вызывает: RSC pass вызывает все Server Components страницы и пытается довести каждый до конца. `Suspense` нужен для того, что довести не удалось.
 
-Dynamic rendering (SSR), SSG и ISR применяются к route целиком. Partial Prerendering (PPR) делит один route на две части по Suspense boundary: shell, который подготовлен при build, и hole, который вычисляется на request. В Next.js 16 он включается настройкой `cacheComponents`. Раньше для этого был экспериментальный флаг `experimental.ppr`.
-
-Механизм тот же, что в разделе «Initial load»: RSC pass, SSR pass, Suspense boundary и streaming. Новое только в том, что render начинается при build, а заканчивается на request. Вариант A из раздела «Один код, два варианта» это и есть PPR.
-
-При build:
-
-1. Next.js выполняет RSC pass и SSR pass для route, как при SSG.
-2. Когда renderer доходит до component, которому нужны request-time data (`cookies()`, `headers()`, `params`, `searchParams`, запрос без кеша), он его не ждёт. В HTML попадает fallback ближайшей Suspense boundary, и обход продолжается. Если такой component стоит вне Suspense boundary и не закеширован, build падает с ошибкой «blocking route».
-3. Сохраняются HTML shell, Flight shell по segments и postponed state. React 19.2 для этого добавил API `prerender` и `resume`.
-
-При initial load:
-
-1. Сервер отправляет сохранённый HTML shell из файла. Ни RSC pass, ни SSR pass для shell не нужны.
-2. Параллельно Next.js запускает RSC pass для всей страницы. Значения `'use cache'` он берёт из postponed state, поэтому запрос списка в базу не повторяется. Запросы, зависящие от request, выполняются.
-3. Flight уходит в браузер внутри HTML. SSR pass возобновляется с места из postponed state и пишет HTML только для hole.
-4. Результат hole приходит в том же response: HTML, который заменяет fallback через `$RC`, и новые строки Flight.
-5. В браузере выполняется hydration.
-
-При soft navigation Flight shell приходит из prefetch, а на click запрашивается RSC pass страницы. Подробности в разделе «Soft navigation».
-
-### Как Next.js выбирает режим
-
-Действуют две модели. Какая из них включена, зависит от версии Next.js и настройки в `next.config`. Обе решают один вопрос: что попадёт в статическую часть, а что будет считаться на request. Отвечают они по-разному.
-
-**Прежняя модель, без Cache Components.** Решение принимается для route целиком.
-
-- По умолчанию route статический. Всё, что в нём есть, выполняется один раз при build, включая запросы к базе.
-- Одной зависимости от request хватает, чтобы весь route стал dynamic. Это `cookies()`, `headers()` или `searchParams` в Server Component, `fetch` с `cache: 'no-store'` или явное `export const dynamic = 'force-dynamic'`. После этого весь route выполняется на каждый request.
-- Shell с hole внутри одного route здесь не получить (без экспериментального `experimental.ppr`).
-
-**Модель Cache Components, Next.js 16.** Решение принимается для каждого component отдельно.
-
-В этой модели асинхронные данные (запрос к базе, `fetch`, `cookies()`) по умолчанию считаются request-time data: сами они в shell не попадают. Синхронный код (разметка, импорты, вычисления без обращений наружу) попадает в shell автоматически. Каждый асинхронный кусок нужно отнести к одному из двух вариантов:
-
-- Закешировать директивой `'use cache'`. Тогда результат считается при build и попадает в страницу, которую Next.js готовит заранее. Так у `getProducts` в обоих вариантах и у `Reviews` в варианте B.
-- Обернуть в `Suspense`. Тогда в shell попадает fallback, а результат считается на request. Так у `Reviews` в варианте A.
-
-Если не сделать ни того, ни другого, build падает с ошибкой «blocking route». Читать `cookies()` внутри `'use cache'` нельзя: cookie принадлежит конкретному request, а закешированное считается заранее.
-
-Три маршрута из запуска показывают это на одном и том же коде:
-
-| Маршрут | Что делает `Reviews` | Значок | Что лежит после build |
-| --- | --- | --- | --- |
-| `/a/products` | Читает `cookies()` | `◐` | Shell с hole |
-| `/b/products` | `'use cache'`, cookie нет | `○` | Вся страница |
-| `/c/products` | Ни cookie, ни `'use cache'` | `◐` | Shell с hole |
-
-В любом режиме браузер получает одно и то же: HTML, Flight и JS chunks. Hydration и вызов Client Components в браузере происходят всегда. Режим меняет только работу сервера.
-
-<Note title="partialPrefetching">В Next.js 16.5.1 `cacheComponents` без настройки `partialPrefetching` печатает при build предупреждение. Все запуски на этой странице сделаны без неё. С `partialPrefetching: true` файлы после build и значки маршрутов те же. Но в запуске на F5 для варианта A `ProductsPage` и `Reviews` вызваны дважды, запрос `db.reviews.latest` ушёл дважды, а в ответе два блока по 5023 байта с Flight.</Note>
-
-## Шпаргалка: четыре оси
-
-Всё, что описано выше, раскладывается по четырём независимым осям. Каждая ось отвечает на свой вопрос. Значения разных осей комбинируются друг с другом, поэтому их нельзя смешивать: например, SSG это не вид pass, а момент, когда выполняются серверные pass.
-
-| Ось | На какой вопрос отвечает | Значения |
-| --- | --- | --- |
-| 1. Pass | Какой renderer работает, где и что производит | RSC pass, SSR pass, CSR pass |
-| 2. Тип навигации | Какие pass выполняются | Initial load, soft navigation |
-| 3. Режим rendering | Когда выполняются серверные pass | Dynamic rendering (SSR), SSG, ISR, Partial Prerendering (PPR) |
-| 4. Тип component | В каких pass вызывается component | Server Component, Client Component |
-
-### Ось 1. Pass
-
-Pass это один обход React elements одним renderer. Pass определяет три вещи: какой renderer работает, где он работает и что производит. Когда именно pass выполняется, определяет ось 3.
-
-| Pass | Renderer | Где | Результат |
-| --- | --- | --- | --- |
-| RSC pass | `react-server-dom/server` | Сервер | Flight |
-| SSR pass | `react-dom/server` | Сервер | HTML |
-| CSR pass | `react-dom/client` | Браузер | Fiber и DOM nodes |
-
-CSR pass это то, что в остальных разделах названо «renderer в браузере». Это одно и то же.
-
-<Note title="У каждого pass один результат">Flight создаёт только RSC pass, HTML создаёт только SSR pass. Когда при build «получаются HTML и Flight», это значит, что при build выполняются оба pass по очереди и сохраняются результаты обоих.</Note>
-
-### Ось 2. Тип навигации
-
-Тип навигации определяет алгоритм: какие pass выполняются и в каком порядке.
-
-- **Initial load** (hard refresh, ввод адреса, переход с другого сайта): RSC pass → SSR pass → CSR pass. CSR pass здесь выполняет hydration.
-- **Soft navigation** (переход по `<Link>`): RSC pass → CSR pass. SSR pass нет. CSR pass здесь выполняет re-render, а новые components проходят mount.
-
-### Ось 3. Режим rendering
-
-Режим rendering определяет, когда выполняются серверные pass: RSC pass и SSR pass. Какие pass выполняются, режим не меняет.
-
-- **Dynamic rendering (SSR)**: серверные pass выполняются на каждый request.
-- **SSG**: серверные pass выполняются один раз при build.
-- **ISR**: серверные pass выполняются при build и повторно в фоне, когда истекает `revalidate` или вызывается `revalidatePath` / `revalidateTag`.
-- **Partial Prerendering (PPR)**: при build выполняются RSC pass и SSR pass для shell. На request RSC pass проходит всю страницу заново, а SSR pass пишет HTML только для hole. Это единственное значение оси, которое делит один route на части.
-
-CSR pass на эту ось не попадает: он всегда выполняется в браузере при каждом открытии страницы, в любом режиме. CSR как режим («всё только в браузере») это подход SPA. В App Router такого режима для route нет. Ближе всего к нему Client Component, подключённый через `next/dynamic` с `ssr: false`: для него SSR pass пропускается, и его результат появляется только после CSR pass.
-
-### Ось 4. Тип component
-
-Тип component определяет, в каких pass этот component вызывается.
-
-| | RSC pass | SSR pass | CSR pass |
-| --- | --- | --- | --- |
-| Server Component | Вызывается | Не вызывается: во Flight лежит его результат | Не вызывается: во Flight лежит его результат |
-| Client Component | Не вызывается: записывается как client reference с props | Вызывается | Вызывается |
-
-Server Component вызывается ровно в одном pass. В SSR pass и в CSR pass он присутствует только своим результатом, то есть host elements из Flight.
-
-### Как оси сочетаются
-
-Ось 2 выбирает, какие pass выполняются. Ось 3 выбирает, когда выполняются серверные из них. Ось 4 выбирает, какие components вызываются внутри каждого pass.
-
-| | Dynamic rendering (SSR) | SSG (вариант B) | PPR (вариант A) |
-| --- | --- | --- | --- |
-| Initial load | RSC pass и SSR pass на request, затем CSR pass (hydration) | Всё сделано при build. На request сервер отдаёт файл, затем CSR pass (hydration) | Shell из файла. На request RSC pass для всей страницы и SSR pass для hole, затем CSR pass (hydration) |
-| Soft navigation | RSC pass на request, затем CSR pass (re-render) | Flight из prefetch, request при click нет. CSR pass (mount) | Flight shell из prefetch. На click RSC pass, затем CSR pass |
-
-ISR в этой таблице ведёт себя как SSG. Отличие только в том, что готовые HTML и Flight периодически пересоздаются в фоне.
-
-<Note title="Версии">Внутренние детали (`__next_f`, `$RC`, headers, формат строк Flight, содержимое `postponed`) приведены для Next.js 16.5.1 и React 19 и могут отличаться между версиями. Столбцы dynamic rendering и ISR описаны по документации Next.js, в запусках на этой странице проверялись только варианты A, B и C.</Note>
+</Toggle>
+</Toggles>
 
 ## Итог
 
-<Summary title="Путь одной страницы">
-<span data-role="a">Server Components вызывает только RSC pass,</span> <span data-role="d">он выдаёт Flight: host elements и client references.</span> <span data-role="c">SSR pass и браузер читают Flight и вызывают только Client Components.</span> <span data-role="b">Shell это готовый HTML, собранный при build для части страницы вне hole.</span> <span data-role="e">В варианте A после build лежат shell без Flight и postponed state, в варианте B готовая страница с Flight внутри.</span> <span data-role="a">На request вариант A запускает RSC pass для всей страницы и дописывает hole,</span> <span data-role="b">вариант B отдаёт файл без вычислений.</span> <span data-role="c">Soft navigation берёт Flight shell из prefetch и запрашивает только то, чего нет.</span>
+<Summary title="Путь страницы">
+<span data-role="a">RSC pass вызывает все Server Components и оставляет hole там, где довести до конца нельзя.</span> <span data-role="b">SSR pass на build превращает результат в shell или, если hole нет, в HTML целиком.</span> <span data-role="a">На request A и C отдают shell, считают hole и дописывают его,</span> <span data-role="b">B отдаёт файл.</span> <span data-role="c">Hydration оживляет Client Components.</span> Request-time данными считаются cookie, headers, params и любой не закешированный запрос.
 </Summary>
 
 ## Глоссарий
 
 <Glossary>
-<Term name="React element">A plain JS object with <code>type</code>, <code>props</code> and <code>key</code> fields that describes what to render; it is not DOM and not HTML.</Term>
 <Term name="Host element">A React element whose <code>type</code> is a string such as <code>'li'</code>; it describes a DOM node.</Term>
 <Term name="Component element">A React element whose <code>type</code> is a function; it describes a component call that has not happened yet.</Term>
-<Term name="Renderer">A package that walks React elements top-down, calls component elements and turns host elements into its own output (Flight, HTML or Fiber with DOM nodes).</Term>
 <Term name="Flight">The text format in which the RSC pass serializes React elements; Client Components appear in it as client references with props. Next.js docs call it RSC Payload.</Term>
-<Term name="RSC pass">The server-side walk by <code>react-server-dom/server</code> that calls Server Components and produces Flight. It is the only pass that calls Server Components.</Term>
-<Term name="SSR pass">The server-side walk by <code>react-dom/server</code> that reads Flight, calls Client Components and produces HTML.</Term>
-<Term name="CSR pass">The browser-side walk by <code>react-dom/client</code> that builds Fiber and DOM nodes; it is hydration on initial load and re-render on soft navigation.</Term>
-<Term name="Client reference">A pointer to a client module (file, chunks, export name) that stands in for a Client Component inside server code and Flight.</Term>
-<Term name="Fiber">An internal object of <code>react-dom/client</code> that holds state, hooks, effects, event handlers and the link to a DOM node; it is never serialized.</Term>
+<Term name="RSC pass">The server-side walk that calls Server Components and produces Flight. Runs at build, and at request for A and C.</Term>
+<Term name="SSR pass">The server-side walk by <code>react-dom/server</code> that reads Flight, calls Client Components and produces HTML. Runs at build too.</Term>
 <Term name="Hydration">The first render in the browser, where <code>react-dom/client</code> attaches Fiber to existing DOM nodes from HTML instead of creating new ones.</Term>
-<Term name="Soft navigation">A client-side route change through <code>&lt;Link&gt;</code> that fetches only Flight, with no new HTML document and no hydration.</Term>
-<Term name="Suspense boundary">A place in the tree where a fallback is shown until the content inside is ready; each boundary can stream and hydrate on its own.</Term>
-<Term name="Request-time data">Data known only at request time: <code>cookies()</code>, <code>headers()</code>, <code>params</code>, <code>searchParams</code> and any async access not wrapped in <code>'use cache'</code>.</Term>
-<Term name="Shell">The HTML file that <code>react-dom/server</code> produces at build time for the part of a route that does not depend on the request; in place of each hole it holds the fallback of the nearest Suspense boundary. It is stored as <code>.html</code>, without Flight.</Term>
-<Term name="Hole">A place in the tree that depends on request-time data; it is empty in the shell and is filled during the request and streamed into the same response.</Term>
-<Term name="Postponed state">The data stored in <code>.meta</code> next to a shell: the point where <code>react-dom/server</code> resumes HTML, and the <code>'use cache'</code> results needed to run the render again.</Term>
-<Term name="Segment prefetch">A request with <code>RSC: 1</code> and <code>Next-Router-Segment-Prefetch</code> that returns a stored <code>.segment.rsc</code> file with the Flight of one route segment.</Term>
-<Term name="Partial Prerendering (PPR)">A rendering mode that splits one route into a shell computed at build and holes computed per request.</Term>
-<Term name="ISR">Incremental static regeneration: static HTML and Flight that are rebuilt in the background after <code>revalidate</code> expires or on <code>revalidatePath</code> / <code>revalidateTag</code>.</Term>
-<Term name="Client manifest">A bundler-generated map from client modules to the chunks that contain them.</Term>
+<Term name="Client reference">A pointer to a client module that stands in for a Client Component inside Flight.</Term>
+<Term name="Request-time data">Data that is unavailable at build or can differ between requests: cookies, headers, dynamic params, searchParams, and any uncached fetch or database query.</Term>
+<Term name="Hole">A place in the tree where a Server Component cannot finish at build; the shell shows the fallback of the nearest Suspense there.</Term>
+<Term name="Shell">HTML that the SSR pass produces at build for the part of a route that does not depend on the request; stored as a file next to the postponed state.</Term>
 </Glossary>
