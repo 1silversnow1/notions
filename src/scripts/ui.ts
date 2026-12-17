@@ -3,6 +3,7 @@
  * разметка рендерится на сервере, скрипт только оживляет её.
  */
 import { initFlows } from './flow'
+import { initFilesBlocks } from './files'
 
 const root = document.documentElement
 
@@ -131,3 +132,4 @@ function initTocSpy() {
 initTabs()
 initTocSpy()
 initFlows()
+initFilesBlocks()

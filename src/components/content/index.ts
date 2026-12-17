@@ -14,6 +14,9 @@ import PageLink from './PageLink.astro'
 import Flow from './Flow.astro'
 import Img from './Img.astro'
 import Video from './Video.astro'
+import Files from './Files.astro'
+import File from './File.astro'
+import FileKind from './FileKind.astro'
 
 /**
  * Компоненты, доступные в любом .mdx без импортов.
@@ -38,6 +41,9 @@ export const mdxComponents = {
   Flow,
   Img,
   Video,
+  Files,
+  File,
+  FileKind,
   // Подмена HTML-элементов из Markdown
   table: Table,
 }

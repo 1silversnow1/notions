@@ -27,33 +27,57 @@ legend:
 
 В приложении есть всё сразу: статическая страница, динамическая страница, Client Component со state, `Suspense` со стримингом и промис, переданный через границу server и client.
 
-Дерево файлов. Рядом с твоими файлами лежит папка `node_modules` с упрощённым кодом того, что приложение импортирует и что на самом деле делает работу: `Link`, `cookies()` и `use()`.
+Слева дерево файлов, справа выбранный файл: сначала что это за тип файла, потом что делает именно этот файл и его код. Рядом с файлами приложения лежит папка `node_modules` с упрощённым кодом того, что приложение импортирует: `Link`, `cookies()` и `use()`.
 
-```text title="Дерево файлов" role="f"
-app/
-  layout.tsx                 Server: общая обёртка всех страниц
-  page.tsx                   Server: главная, статическая
-  notes/[id]/page.tsx        Server: страница заметки, динамическая
-components/
-  Header.tsx                 Server: шапка с Link
-  Expandable.tsx             Client: кнопка и state
-  Comments.tsx               Client: читает промис
-lib/
-  db.ts                      Server: запросы в базу
-  postgres.ts                Server: подключение к базе
-next.config.ts               конфиг
-tsconfig.json                конфиг
-node_modules/                то, что импортирует приложение (упрощённо)
-  next/link.tsx              Client
-  next/headers.ts            Server
-  react/use.ts               Client
-```
+<Files>
 
-### Страницы и layout
+<FileKind name="layout" title="layout.tsx">
 
-`app/layout.tsx` это общая обёртка всех страниц. Он выполняется только на сервере, поэтому в браузер не уходит.
+**layout.tsx** это обёртка вокруг страниц своей папки. Страница подставляется в `children`. Когда пользователь переходит между страницами внутри обёртки, сама обёртка не пересоздаётся: её state и DOM остаются. Корневой `app/layout.tsx` обязателен и содержит `<html>` и `<body>`. Layout выполняется только на сервере.
 
-```tsx title="app/layout.tsx" role="a"
+</FileKind>
+
+<FileKind name="page" title="page.tsx">
+
+**page.tsx** это файл, из-за которого папка становится адресом. Без него папка внутри `app/` только группирует файлы. Страница выполняется на сервере и получает `params`: значения из квадратных скобок в пути (`[id]`). Будет ли она готова на сборке или считаться на каждый запрос, зависит от того, читает ли она данные запроса (`cookies()`, `headers()`).
+
+</FileKind>
+
+<FileKind name="server-component" title="Server Component">
+
+**Server Component** это обычный компонент без директивы `'use client'`. Он выполняется только на сервере и в браузер не отправляется. Он может быть `async` и обращаться к базе напрямую.
+
+</FileKind>
+
+<FileKind name="client-component" title="Client Component">
+
+**Client Component** это компонент, у которого первой строкой стоит `'use client'`. Сервер выполняет его один раз ради HTML, а в браузере он выполняется снова при hydration. После этого он хранит state и обрабатывает клики. Его код отправляется в браузер.
+
+</FileKind>
+
+<FileKind name="server-only" title="серверный модуль">
+
+**Серверный модуль** это не компонент, а обычный код с `import 'server-only'` в начале. Если Client Component импортирует такой файл, сборка падает с ошибкой. Так доступ к базе и секреты не попадают в браузер.
+
+</FileKind>
+
+<FileKind name="config" title="конфигурация">
+
+**Конфигурация** это файлы настроек Next.js и TypeScript. Они читаются при сборке и запуске, а не при обработке запроса.
+
+</FileKind>
+
+<FileKind name="package" title="код из пакета">
+
+**Код из пакета** приложение импортирует из `node_modules`. Три таких файла здесь упрощены: настоящий код лежит в пакетах `next` и `react`, смысл тот же.
+
+</FileKind>
+
+<File path="app/layout.tsx" kind="layout" side="server">
+
+Общая обёртка всех страниц приложения. Она подключает `Header` и выполняется только на сервере, поэтому в браузер не уходит.
+
+```tsx role="a"
 import Header from '@/components/Header';
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -68,9 +92,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
 }
 ```
 
-`app/page.tsx` это главная. Она ничего не берёт из запроса (ни `cookies`, ни `headers`), поэтому на сборке рендерится целиком и становится статической.
+</File>
 
-```tsx title="app/page.tsx" role="a"
+<File path="app/page.tsx" kind="page" side="server">
+
+Главная страница. Она ничего не берёт из запроса (ни `cookies`, ни `headers`), поэтому на сборке рендерится целиком и становится статической.
+
+```tsx role="a"
 import Link from 'next/link';
 import { db } from '@/lib/db';
 
@@ -86,9 +114,13 @@ export default async function Home() {
 }
 ```
 
-`app/notes/[id]/page.tsx` это страница заметки. `cookies()` читает данные запроса, поэтому на сборке отрендерить её нельзя: она динамическая и выполняется на каждый запрос.
+</File>
 
-```tsx title="app/notes/[id]/page.tsx" role="a"
+<File path="app/notes/[id]/page.tsx" kind="page" side="server">
+
+Страница заметки. `cookies()` читает данные запроса, поэтому на сборке отрендерить её нельзя: она динамическая и выполняется на каждый запрос.
+
+```tsx role="a"
 import { Suspense } from 'react';
 import { cookies } from 'next/headers';
 import { db } from '@/lib/db';
@@ -116,11 +148,13 @@ export default async function NotePage({ params }: { params: Promise<{ id: strin
 }
 ```
 
-### Компоненты
+</File>
 
-`components/Header.tsx` это шапка. Сам компонент серверный, но `Link` внутри него клиентский (см. `node_modules/next/link.tsx` ниже).
+<File path="components/Header.tsx" kind="server-component" side="server">
 
-```tsx title="components/Header.tsx" role="a"
+Шапка сайта. Сам компонент серверный, но `Link` внутри него клиентский (см. `node_modules/next/link.tsx`).
+
+```tsx role="a"
 import Link from 'next/link';                 // Link — клиентский компонент из пакета next
 
 export default function Header() {
@@ -128,9 +162,13 @@ export default function Header() {
 }
 ```
 
-`components/Expandable.tsx` это Client Component со state. Он получает текст заметки как `children`: сам текст отрендерил сервер, а компонент решает, показывать его или нет.
+</File>
 
-```tsx title="components/Expandable.tsx" role="c"
+<File path="components/Expandable.tsx" kind="client-component" side="client">
+
+Client Component со state. Он получает текст заметки как `children`: сам текст отрендерил сервер, а компонент решает, показывать его или нет.
+
+```tsx role="c"
 'use client';
 import { useState } from 'react';
 
@@ -145,9 +183,13 @@ export default function Expandable({ children }: { children: React.ReactNode }) 
 }
 ```
 
-`components/Comments.tsx` это Client Component, который читает промис, пришедший с сервера. Пока промис не разрешён, ближайший `Suspense` показывает fallback.
+</File>
 
-```tsx title="components/Comments.tsx" role="c"
+<File path="components/Comments.tsx" kind="client-component" side="client">
+
+Client Component, который читает промис, пришедший с сервера. Пока промис не разрешён, ближайший `Suspense` показывает fallback.
+
+```tsx role="c"
 'use client';
 import { use } from 'react';
 
@@ -157,11 +199,13 @@ export default function Comments({ commentsPromise }: { commentsPromise: Promise
 }
 ```
 
-### Данные
+</File>
 
-`lib/db.ts` это запросы в базу. `import 'server-only'` делает ошибкой сборки любой импорт этого файла из Client Component.
+<File path="lib/db.ts" kind="server-only" side="server">
 
-```ts title="lib/db.ts" role="a"
+Запросы в базу. `import 'server-only'` делает ошибкой сборки любой импорт этого файла из Client Component.
+
+```ts role="a"
 import 'server-only';
 import { sql } from './postgres';
 
@@ -176,9 +220,13 @@ export const db = {
 };
 ```
 
-`lib/postgres.ts` это подключение к базе. Он лежит рядом с `db.ts` и тоже живёт только на сервере.
+</File>
 
-```ts title="lib/postgres.ts" role="a"
+<File path="lib/postgres.ts" kind="server-only" side="server">
+
+Подключение к базе. Лежит рядом с `db.ts` и тоже живёт только на сервере.
+
+```ts role="a"
 import 'server-only';
 import postgres from 'postgres';
 
@@ -186,20 +234,26 @@ import postgres from 'postgres';
 export const sql = postgres(process.env.DATABASE_URL!);
 ```
 
-### Конфиг
+</File>
 
-`next.config.ts` здесь пустой: всё работает по умолчанию. Опция `cacheComponents` появится в разделе про PPR.
+<File path="next.config.ts" kind="config" side="config">
 
-```ts title="next.config.ts" role="b"
+Здесь конфиг пустой: всё работает по умолчанию. Опция `cacheComponents` появится в разделе про PPR.
+
+```ts role="b"
 import type { NextConfig } from 'next';
 
 const config: NextConfig = {};
 export default config;
 ```
 
-В `tsconfig.json` нужна одна строка: алиас `@/`, из-за которого работают импорты вида `'@/lib/db'`.
+</File>
 
-```json title="tsconfig.json" role="b"
+<File path="tsconfig.json" kind="config" side="config">
+
+Нужна одна строка: алиас `@/`, из-за которого работают импорты вида `'@/lib/db'`.
+
+```json role="b"
 {
   "compilerOptions": {
     "jsx": "preserve",
@@ -209,13 +263,13 @@ export default config;
 }
 ```
 
-### Что приложение импортирует
+</File>
 
-Эти три файла упрощены. Настоящий код лежит в пакетах `next` и `react`, смысл тот же.
+<File path="node_modules/next/link.tsx" kind="package" side="client">
 
-`node_modules/next/link.tsx`: настоящий `next/link` тоже Client Component (`'use client'`) с тем же смыслом. Ссылка в HTML остаётся обычным `<a>`, а клик и предзагрузку берёт на себя роутер.
+Настоящий `next/link` тоже Client Component (`'use client'`) с тем же смыслом. Ссылка в HTML остаётся обычным `<a>`, а клик и предзагрузку берёт на себя роутер.
 
-```tsx title="node_modules/next/link.tsx" role="c"
+```tsx role="c"
 'use client';
 import { useContext, useEffect, useRef } from 'react';
 import { AppRouterContext } from './app-router-context';
@@ -240,9 +294,13 @@ export default function Link({ href, children }: { href: string; children: React
 }
 ```
 
-`node_modules/next/headers.ts` показывает, почему `cookies()` делает страницу динамической: на сборке запроса нет, и рендер прерывается.
+</File>
 
-```ts title="node_modules/next/headers.ts" role="a"
+<File path="node_modules/next/headers.ts" kind="package" side="server">
+
+Показывает, почему `cookies()` делает страницу динамической: на сборке запроса нет, и рендер прерывается.
+
+```ts role="a"
 import { workAsyncStorage } from './work-async-storage';
 import { requestStore } from './request-store';
 
@@ -256,9 +314,13 @@ export async function cookies() {
 }
 ```
 
-`node_modules/react/use.ts` показывает, как `use()` превращает «промис не готов» в приостановку рендера. Настоящая реализация лежит в `react-dom`.
+</File>
 
-```ts title="node_modules/react/use.ts" role="c"
+<File path="node_modules/react/use.ts" kind="package" side="client">
+
+Показывает, как `use()` превращает «промис не готов» в приостановку рендера. Настоящая реализация лежит в `react-dom`.
+
+```ts role="c"
 export function use<T>(promise: Promise<T> & { status?: string; value?: T; reason?: unknown }): T {
   if (promise.status === 'fulfilled') return promise.value!;     // уже готов → вернуть значение
   if (promise.status === 'rejected') throw promise.reason;       // ошибка → её поймает error boundary
@@ -270,6 +332,10 @@ export function use<T>(promise: Promise<T> & { status?: string; value?: T; reaso
   throw promise;   // «не готов»: React ловит бросок, показывает fallback ближайшего Suspense
 }                  // и перерисовывает компонент, когда промис завершится
 ```
+
+</File>
+
+</Files>
 
 ### Что будет происходить
 
