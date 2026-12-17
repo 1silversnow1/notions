@@ -3,7 +3,7 @@ title: Основы рендеринга
 icon: 📖
 order: 10
 status: draft
-description: "Как Next.js выбирает, где и когда рендерится каждая часть страницы: от статики до динамики, граница server и client, стриминг, навигация, кеши, PPR и миграция."
+description: "Как Next.js выбирает, где и когда рендерится каждая часть страницы: от статики до динамики, граница server и client, загрузка данных, стриминг, навигация, PPR, мутации и сборка."
 legend:
   - role: b
     label: "Сеть, кеш и стриминг: CDN, payload в пути, общее хранилище кеша, PPR"
@@ -15,7 +15,7 @@ legend:
     label: "Общее: настройка, вывод сборки, нейтральные блоки схем"
 ---
 
-Страница пересказывает документацию Next.js о рендеринге по порядку: от идеи «статика или динамика» до сборки, деплоя и отказа от сервера. Цвета на схемах и в блоках кода одинаковы по всей странице: сервер, браузер, сеть и кеш, общее. Расшифровка стоит в легенде страницы.
+Страница пересказывает документацию Next.js о рендеринге по порядку: от идеи «статика или динамика» до сборки. Кэш и деплой разобраны на отдельных страницах. Цвета на схемах и в блоках кода одинаковы по всей странице: сервер, браузер, сеть и кеш, общее. Расшифровка стоит в легенде страницы.
 
 ## Философия рендеринга: спектр от статики до динамики
 
@@ -568,163 +568,6 @@ const router = useRouter();
 
 Если после возврата форма должна быть пустой, её сбрасывают в эффекте или через `key`. Поведение, которое раньше давало размонтирование, теперь нужно описывать явно.
 
-## Кеширование
-
-Оригинал в документации: [Caching](https://nextjs.org/docs/app/getting-started/caching).
-
-В модели Cache Components (Next.js 16) по умолчанию ничего не кешируется. Кеш включается явно директивой `'use cache'` на функции, компоненте или целой странице.
-
-```ts title="next.config.ts" role="f"
-export default { cacheComponents: true };
-```
-
-```tsx role="b"
-import { cacheLife, cacheTag } from 'next/cache';
-
-async function getProducts() {
-  'use cache';
-  cacheLife('hours');            // сколько хранить
-  cacheTag('products');          // метка для точечного сброса
-  return db.product.findMany();
-}
-```
-
-### Слои кеша и где они живут
-
-<Figure>
-<svg width="720" height="230" viewBox="0 0 720 230" role="img" aria-label="Слои кеша">
-      <defs><marker id="a10" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
-      <rect x="10" y="20" width="200" height="190" rx="10" fill="none" stroke="var(--role-f)" stroke-width="1" stroke-dasharray="5 4"/><text x="24" y="42" fill="currentColor" font-size="13" font-weight="700">Браузер</text>
-      <rect x="250" y="20" width="460" height="190" rx="10" fill="none" stroke="var(--role-f)" stroke-width="1" stroke-dasharray="5 4"/><text x="264" y="42" fill="currentColor" font-size="13" font-weight="700">Сервер / CDN</text>
-      <rect x="26" y="64" width="168" height="62" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="110" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Клиентский кеш</text><text x="110" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">payload сегментов</text>
-      <rect x="266" y="64" width="200" height="62" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="366" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Готовые страницы</text><text x="366" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">HTML + payload</text>
-      <rect x="494" y="64" width="200" height="62" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="594" y="88" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Кеш данных</text><text x="594" y="106" text-anchor="middle" fill="var(--role-f)" font-size="11.5">'use cache', fetch</text>
-      <rect x="266" y="142" width="428" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="480" y="164" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Мемоизация одного рендера</text><text x="480" y="182" text-anchor="middle" fill="var(--role-f)" font-size="11.5">одинаковые fetch и React.cache внутри одного запроса</text>
-      <line x1="194" y1="95" x2="264" y2="95" marker-end="url(#a10)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-      <line x1="466" y1="95" x2="492" y2="95" marker-end="url(#a10)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-    </svg>
-</Figure>
-
-- **Ключ кеша** собирается из аргументов функции и замыканий: разные аргументы дают разные записи.
-- Внутри `'use cache'` нельзя читать `cookies()` и `headers()`: результат был бы общим для всех пользователей. Нужные значения передаются аргументами.
-- Всё, что не закешировано и при этом медленное, должно лежать внутри `Suspense`, иначе сборка выдаст ошибку.
-
-## Ревалидация: как обновить кеш
-
-Оригинал в документации: [Revalidating](https://nextjs.org/docs/app/getting-started/revalidating).
-
-Закешированные данные надо когда-то обновлять. Есть два способа: по времени и по событию.
-
-<Cols>
-
-**По времени.** `cacheLife('hours')` или свой профиль. После истечения следующий запрос получит старое значение, а сервер в фоне посчитает новое.
-
-**По событию.** После изменения данных сброс по тегу или по пути. Следующий запрос получит свежие данные.
-
-</Cols>
-
-```ts role="c"
-'use server';
-import { revalidateTag, updateTag, revalidatePath } from 'next/cache';
-
-export async function saveProduct(data) {
-  await db.product.update(data);
-  updateTag('products');            // пользователь сразу увидит своё изменение
-  // revalidateTag('products', 'max') — пометить устаревшим, обновить в фоне
-  // revalidatePath('/products')      — сбросить всё для пути
-}
-```
-
-- **`updateTag`** подходит для Server Actions: сброс сразу, следующий рендер ждёт свежие данные. Это нужно, когда пользователь должен увидеть результат своего действия.
-- **`revalidateTag`** помечает запись устаревшей по схеме stale-while-revalidate: пока считается новое, отдаётся старое.
-- **`revalidatePath`** это грубый инструмент: он сбрасывает всё, что относится к пути.
-
-## Публичные статические страницы
-
-Оригинал в документации: [Building public pages](https://nextjs.org/docs/app/guides/public-static-pages).
-
-Лендинги, каталоги, блоги, новости это страницы с одинаковыми для всех данными. Их выгодно считать заранее и отдавать с CDN: это SSG.
-
-```tsx title="app/blog/[slug]/page.tsx" role="c"
-export async function generateStaticParams() {
-  const posts = await db.post.findMany({ select: { slug: true } });
-  return posts.map(p => ({ slug: p.slug }));     // какие страницы собрать на сборке
-}
-
-export default async function Post({ params }) {
-  'use cache';
-  const { slug } = await params;
-  const post = await db.post.findUnique({ where: { slug } });
-  return <article><h1>{post.title}</h1>…</article>;
-}
-```
-
-- `generateStaticParams` перечисляет значения динамического сегмента. Для каждого Next отрендерит страницу на сборке.
-- Страницы, которых не было в списке, рендерятся при первом запросе и кешируются, поэтому сборку не нужно гонять на 100 000 товаров.
-- Если на странице нужно что-то персональное (корзина, имя пользователя), его выносят в отдельный компонент внутри `Suspense`, а остальная страница остаётся статичной.
-
-## ISR: статика с фоновым обновлением
-
-Оригинал в документации: [ISR](https://nextjs.org/docs/app/guides/incremental-static-regeneration), [ISR с Cache Components](https://nextjs.org/docs/app/guides/incremental-static-regeneration-cache-components).
-
-ISR это SSG, которая обновляется без пересборки. Страница отдаётся из кеша мгновенно, а устаревшая версия пересчитывается в фоне.
-
-<Figure>
-<svg width="720" height="250" viewBox="0 0 720 250" role="img" aria-label="Три случая ISR">
-      <defs><marker id="a13" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
-      <text x="20" y="30" fill="currentColor" font-size="13" font-weight="700">Запрос пришёл. Страница в кеше…</text>
-      <rect x="20" y="50" width="210" height="80" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="125" y="76" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">…и свежая</text><text x="125" y="96" text-anchor="middle" fill="var(--role-f)" font-size="11.5">отдать из кеша</text><text x="125" y="114" text-anchor="middle" fill="var(--role-f)" font-size="11.5">рендера нет</text>
-      <rect x="255" y="50" width="210" height="80" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="360" y="76" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">…но устарела</text><text x="360" y="96" text-anchor="middle" fill="var(--role-f)" font-size="11.5">отдать старую сразу</text><text x="360" y="114" text-anchor="middle" fill="var(--role-f)" font-size="11.5">+ пересчёт в фоне</text>
-      <rect x="490" y="50" width="210" height="80" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="595" y="76" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">…её нет</text><text x="595" y="96" text-anchor="middle" fill="var(--role-f)" font-size="11.5">рендер сейчас</text><text x="595" y="114" text-anchor="middle" fill="var(--role-f)" font-size="11.5">+ положить в кеш</text>
-      <rect x="255" y="170" width="210" height="56" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="360" y="194" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">кеш обновлён</text><text x="360" y="212" text-anchor="middle" fill="var(--role-f)" font-size="11.5">следующий получит новую</text>
-      <line x1="360" y1="130" x2="360" y2="168" marker-end="url(#a13)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
-    </svg>
-</Figure>
-
-```tsx role="b"
-// старая модель (без cacheComponents)
-export const revalidate = 60;              // секунд
-
-// с Cache Components
-async function getPost(slug: string) {
-  'use cache';
-  cacheLife({ revalidate: 60 });
-  cacheTag(`post-${slug}`);
-  return db.post.findUnique({ where: { slug } });
-}
-```
-
-- Первый пользователь после устаревания видит старую версию: это цена мгновенного ответа.
-- Обновление по событию: после правки в CMS вызывается `revalidateTag` из Server Action или route handler, на который ведёт вебхук.
-- ISR требует сервер: статический экспорт без сервера пересчитывать страницы не умеет.
-
-## Как устроена ревалидация
-
-Оригинал в документации: [How revalidation works](https://nextjs.org/docs/app/guides/how-revalidation-works).
-
-Ревалидация это не удаление записей, а пометка. Каждая запись кеша хранит свои теги и время создания. Сброс тега запоминает момент сброса, и при следующем чтении запись, созданная раньше этого момента, считается устаревшей.
-
-<Figure>
-<svg width="720" height="270" viewBox="0 0 720 270" role="img" aria-label="Ревалидация на нескольких инстансах">
-      <defs><marker id="a14" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
-      <rect x="20" y="30" width="170" height="56" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="105" y="54" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Админка</text><text x="105" y="72" text-anchor="middle" fill="var(--role-f)" font-size="11.5">сохранила товар</text>
-      <rect x="250" y="20" width="200" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="350" y="44" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Инстанс A</text><text x="350" y="62" text-anchor="middle" fill="var(--role-f)" font-size="11.5">revalidateTag('products')</text>
-      <rect x="250" y="110" width="200" height="56" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="350" y="134" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Инстанс B</text><text x="350" y="152" text-anchor="middle" fill="var(--role-f)" font-size="11.5">читает кеш</text>
-      <rect x="510" y="60" width="190" height="70" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="605" y="86" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Общее хранилище</text><text x="605" y="104" text-anchor="middle" fill="var(--role-f)" font-size="11.5">записи + время сброса</text><text x="605" y="120" text-anchor="middle" fill="var(--role-f)" font-size="11.5">тегов</text>
-      <rect x="250" y="200" width="450" height="50" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="475" y="222" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Без общего хранилища каждый инстанс помнит своё</text><text x="475" y="240" text-anchor="middle" fill="var(--role-f)" font-size="11.5">B продолжит отдавать старое — кеш рассогласован</text>
-      <line x1="190" y1="54" x2="248" y2="48" marker-end="url(#a14)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-      <path d="M450 48H480V80H508" marker-end="url(#a14)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-      <path d="M450 138H480V110H508" marker-end="url(#a14)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-    </svg>
-</Figure>
-
-### Что важно для системного дизайна
-
-- **Один инстанс.** Кеш в памяти и на диске работает из коробки.
-- **Несколько инстансов** за балансировщиком. Нужен общий кеш (Redis, S3 и т.п.) через собственный cache handler в `next.config`. Иначе сброс на одном инстансе не виден на других.
-- **CDN перед сервером.** У него свой кеш. Ревалидация в Next не чистит CDN сама: нужны корректные `Cache-Control` и, при необходимости, purge по событию.
-- **Теги дешевле путей.** Тег точно указывает, какие данные поменялись, а сброс по пути трогает всё, что связано с маршрутом.
-
 ## Статическая оболочка (PPR)
 
 Оригинал в документации: [Optimizing the static shell](https://nextjs.org/docs/app/guides/optimizing-the-static-shell).
@@ -766,41 +609,6 @@ export default function ProductPage({ params }) {
 - Обращения к данным запроса опускают как можно ниже по дереву: `cookies()` читается в маленьком компоненте, а не в странице.
 - `params` и промисы передают вниз, не делая `await` наверху: ожидание в layout делает динамическим всё, что под ним.
 - `Suspense` ставится вокруг самого маленького динамического куска, а fallback делается того же размера, что и содержимое.
-
-## Старая модель кеширования и переход на Cache Components
-
-Оригинал в документации: [Previous Model](https://nextjs.org/docs/app/guides/caching-without-cache-components), [Migrating](https://nextjs.org/docs/app/guides/migrating-to-cache-components).
-
-До Cache Components стратегия выбиралась на уровне маршрута и настраивалась экспортами из файла страницы. Многие проекты живут на этой модели.
-
-<Cols>
-
-**Старая модель.** Маршрут целиком статический или динамический. Одно обращение к `cookies()`, и динамическим становится весь маршрут. Настройка: `export const dynamic`, `revalidate`, опции `fetch`.
-
-**Cache Components.** Граница это `Suspense` внутри страницы. Ничего не кешируется по умолчанию, кеш включается `'use cache'`. Статика и динамика смешиваются в одной странице.
-
-</Cols>
-
-```tsx role="b"
-// старая модель
-export const dynamic = 'force-static';
-export const revalidate = 3600;
-const data = await fetch(url, { next: { revalidate: 3600, tags: ['posts'] } });
-
-// Cache Components
-async function getData() {
-  'use cache';
-  cacheLife('hours');
-  cacheTag('posts');
-  return fetch(url).then(r => r.json());
-}
-```
-
-### Порядок миграции
-
-1. Включить `cacheComponents: true` и запустить сборку: она укажет на данные без кеша вне `Suspense`.
-2. Для каждого такого места решить: закешировать (`'use cache'`) или обернуть в `Suspense`.
-3. Удалить экспорты `dynamic`, `revalidate` и опции кеша у `fetch`: их заменяют `'use cache'`, `cacheLife`, `cacheTag`.
 
 ## Мутации и Server Actions
 
@@ -890,88 +698,15 @@ import dynamic from 'next/dynamic';
 const Chart = dynamic(() => import('./Chart'), { loading: () => <p>Загрузка графика…</p> });
 ```
 
-## Деплой и инфраструктура
-
-Оригинал в документации: [Self-hosting](https://nextjs.org/docs/app/guides/self-hosting), [Platforms](https://nextjs.org/docs/app/guides/deploying-to-platforms), [CDN](https://nextjs.org/docs/app/guides/cdn-caching), [PPR platform](https://nextjs.org/docs/app/guides/ppr-platform-guide).
-
-Next.js-приложение в продакшене это Node.js-сервер (`next start`), перед которым обычно стоят CDN и балансировщик, а за ним базы данных, API и общее хранилище кеша.
-
-<Figure>
-<svg width="720" height="360" viewBox="0 0 720 360" role="img" aria-label="Инфраструктура вокруг Next.js">
-      <defs><marker id="a19" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor" /></marker></defs>
-      <rect x="10" y="140" width="110" height="70" rx="8" fill="var(--role-d-bg)" stroke="var(--role-d)" stroke-width="1.5"/><text x="65" y="170" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Браузер</text><text x="65" y="188" text-anchor="middle" fill="var(--role-f)" font-size="11.5">показ, гидратация</text>
-      <rect x="145" y="120" width="130" height="110" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="210" y="146" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">CDN</text><text x="210" y="166" text-anchor="middle" fill="var(--role-f)" font-size="11.5">/_next/static</text><text x="210" y="182" text-anchor="middle" fill="var(--role-f)" font-size="11.5">навсегда</text><text x="210" y="198" text-anchor="middle" fill="var(--role-f)" font-size="11.5">статика, оболочки</text><text x="210" y="214" text-anchor="middle" fill="var(--role-f)" font-size="11.5">по Cache-Control</text>
-      <rect x="300" y="140" width="150" height="70" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="375" y="170" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Балансировщик</text><text x="375" y="188" text-anchor="middle" fill="var(--role-f)" font-size="11.5">без буферизации</text>
-      <rect x="480" y="40" width="140" height="60" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="550" y="66" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">next start #1</text><text x="550" y="84" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Node.js</text>
-      <rect x="480" y="145" width="140" height="60" rx="8" fill="var(--role-c-bg)" stroke="var(--role-c)" stroke-width="1.5"/><text x="550" y="171" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">next start #2</text><text x="550" y="189" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Node.js</text>
-      <rect x="480" y="260" width="140" height="70" rx="8" fill="var(--role-b-bg)" stroke="var(--role-b)" stroke-width="1.5"/><text x="550" y="286" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">Общий кеш</text><text x="550" y="304" text-anchor="middle" fill="var(--role-f)" font-size="11.5">Redis / S3</text><text x="550" y="320" text-anchor="middle" fill="var(--role-f)" font-size="11.5">через cache handler</text>
-      <rect x="640" y="90" width="70" height="70" rx="8" fill="var(--role-f-bg)" stroke="var(--role-f)" stroke-width="1.5"/><text x="675" y="122" text-anchor="middle" fill="currentColor" font-size="13" font-weight="600">БД</text><text x="675" y="140" text-anchor="middle" fill="var(--role-f)" font-size="11.5">API</text>
-      <line x1="120" y1="175" x2="143" y2="175" marker-start="url(#a19)" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-      <line x1="275" y1="175" x2="298" y2="175" marker-start="url(#a19)" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-      <path d="M450 165H465V70H478" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><path d="M450 185H478" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-      <path d="M550 100V143" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/><path d="M550 205V258" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none" stroke-dasharray="5 4"/>
-      <path d="M620 70H660V88" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/><path d="M620 175H660V162" marker-end="url(#a19)" stroke="currentColor" stroke-opacity="0.7" stroke-width="1.4" fill="none"/>
-      <text x="20" y="40" fill="currentColor" font-size="13" font-weight="700">Что где хранится</text>
-      <text x="20" y="62" fill="var(--role-f)" font-size="11.5">JS-чанки — CDN, кеш навсегда (хеш в имени)</text>
-      <text x="20" y="80" fill="var(--role-f)" font-size="11.5">Готовые страницы и данные 'use cache' — общий кеш</text>
-      <text x="20" y="98" fill="var(--role-f)" font-size="11.5">Динамический рендер — инстансы next start</text>
-    </svg>
-</Figure>
-
-### Требования к окружению
-
-- **Node.js-сервер или Docker.** `output: 'standalone'` собирает минимальную папку с сервером и зависимостями, что удобно для контейнера.
-- **Стриминг.** Прокси и балансировщик не должны буферизовать ответы целиком, иначе `Suspense` и PPR теряют смысл.
-- **Несколько инстансов.** Нужен общий кеш через cache handler, иначе ISR и ревалидация рассогласуются. На всех инстансах должны совпадать build id и ключи шифрования Server Actions.
-- **CDN.** `/_next/static` отдаётся с `immutable`. HTML и payload отдаются по `Cache-Control`, который выставляет Next. Нужен заголовок `Vary: RSC`, чтобы CDN не путал HTML и payload одного URL.
-
-### Что нужно платформе для PPR
-
-1. Отдать закешированную оболочку немедленно: с CDN или из кеша origin.
-2. Параллельно запустить на origin RSC pass для всей страницы с postponed state и кешем `'use cache'`, а затем продолжить SSR pass с места в postponed state (resume). Подробности в <PageLink to="fullstack/nextjs/rsc-payload" />.
-3. Склеить: после оболочки продолжить тот же ответ потоком от origin.
-
-### Какие возможности требуют сервера
-
-<Cols>
-
-**Работает без сервера (static export).** Статические страницы, клиентские компоненты, клиентская навигация, загрузка данных в браузере.
-
-**Нужен сервер.** SSR, ISR и ревалидация, PPR, Server Actions, cookies и headers, middleware и proxy, оптимизация изображений по запросу.
-
-</Cols>
-
-## SPA и статический экспорт
-
-Оригинал в документации: [SPA](https://nextjs.org/docs/app/guides/single-page-applications), [Static Exports](https://nextjs.org/docs/app/guides/static-exports).
-
-Next.js можно использовать без сервера, как генератор статического сайта или как SPA. Тогда результат сборки это папка с HTML, JS и CSS, которую можно положить на любой статический хостинг.
-
-```ts title="next.config.ts" role="f"
-export default { output: 'export' };   // next build → папка out/
-```
-
-<Cols>
-
-**Что остаётся.** Server Components выполняются на сборке. Клиентские компоненты, `<Link>` и клиентская навигация работают. Каждая страница это свой HTML-файл.
-
-**Что теряется.** Всё, что требует запроса: cookies, headers, ISR, Server Actions, динамические маршруты без `generateStaticParams`, ревалидация.
-
-</Cols>
-
-### SPA на Next.js
-
-Если данные целиком клиентские (кабинет за логином), их можно грузить в клиентских компонентах через SWR или React Query, а Next использовать для роутинга, сборки и разбиения кода. Переход от SPA к серверным возможностям потом делается постепенно, страница за страницей.
-
 <Note title="Где искать термины">Если в документации встречается незнакомое слово, его стоит искать в [Next.js Glossary](https://nextjs.org/docs/app/glossary).</Note>
 
 ## Итог
 
 <Summary title="От запроса до экрана">
-<span data-role="f">Next.js решает отдельно для каждой части страницы, считать её заранее или на запрос:</span> <span data-role="c">данные запроса и некешированные данные делают часть динамической,</span> <span data-role="b">`'use cache'`, ревалидация и `Suspense` отделяют статическую оболочку от динамических дыр,</span> <span data-role="c">Server Components выполняются на сервере и отдают RSC Payload,</span> <span data-role="d">Client Components гидратируются в браузере, а клиентская навигация и кеш делают переходы быстрыми.</span>
+<span data-role="f">Next.js решает отдельно для каждой части страницы, считать её заранее или на запрос:</span> <span data-role="c">данные запроса и некешированные данные делают часть динамической,</span> <span data-role="b">`'use cache'` и `Suspense` отделяют статическую оболочку от динамических дыр,</span> <span data-role="c">Server Components выполняются на сервере и отдают RSC Payload,</span> <span data-role="d">Client Components гидратируются в браузере, а клиентская навигация и кеш делают переходы быстрыми.</span>
 </Summary>
 
-Версии по тексту документации: Next.js 16 с Cache Components, React 19.
+Версии по тексту документации: Next.js 16, React 19.
 
 ## Глоссарий
 
@@ -994,8 +729,6 @@ export default { output: 'export' };   // next build → папка out/
 <Term name="Activity">A React component that hides a page instead of unmounting it, so state and refs survive navigation.</Term>
 <Term name="Cache Components">The Next.js 16 caching model: nothing is cached by default, caching is enabled with `'use cache'`.</Term>
 <Term name="revalidation">Marking cache entries stale by tag or path instead of deleting them. A stale entry is recomputed on the next read.</Term>
-<Term name="stale-while-revalidate">Serve the old value immediately while the new one is computed in the background.</Term>
 <Term name="static shell">Ready HTML without Flight, built by <code>react-dom/server</code> at build time for the part of a page that does not depend on the request. It is stored next to a postponed state in <code>.meta</code>. Dynamic parts are appended to the same response.</Term>
-<Term name="cache handler">A custom module in `next.config` that stores cache entries in a shared store such as Redis or S3 for several instances.</Term>
 <Term name="static export">A build with `output: 'export'` that produces a folder of static files and needs no server.</Term>
 </Glossary>
